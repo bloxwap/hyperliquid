@@ -293,6 +293,10 @@ function walkObject(plan: ObjectPlan, value: Record<string, unknown>): Record<st
   const { keys, schemas, required, needsWalk, keyIndex } = plan;
   const len = keys.length;
   let position = 0;
+  // Whether the scan jumped over (optional) schema keys: those indices were never visited, so a
+  // rebuild cannot assume a value it finds there (e.g. an own key that comes later in the data) is
+  // canonical.
+  let skipped = false;
 
   for (const key in value) {
     if (!Object.hasOwn(value, key)) return reorderObject(plan, value);
@@ -306,13 +310,14 @@ function walkObject(plan: ObjectPlan, value: Record<string, unknown>): Record<st
       for (let p = position; p < mapped; p++) {
         if (required[p]) return reorderObject(plan, value);
       }
+      skipped = true;
       idx = mapped;
       position = mapped + 1;
     }
     if (needsWalk[idx]) {
       const orig = value[key];
       const walked = walk(schemas[idx], orig);
-      if (walked !== orig) return reorderObjectWithWalked(plan, value, idx, walked);
+      if (walked !== orig) return reorderObjectWithWalked(plan, value, idx, walked, skipped);
     }
   }
 
@@ -323,15 +328,22 @@ function walkObject(plan: ObjectPlan, value: Record<string, unknown>): Record<st
 }
 
 /**
- * Rebuilds an object once the fast scan found a child at `changedIdx` whose canonical form differs.
- * Keys before `changedIdx` are re-walked because optional keys skipped by the scan (present later
- * in the data) were never verified; walking an already-canonical child returns it unchanged.
+ * Rebuilds an object whose keys up through `changedIdx` were scanned by {@linkcode walkObject}:
+ * every key it VISITED before `changedIdx` was an own key in schema order whose child came back
+ * unchanged, so those values are copied without a second walk.
+ *
+ * When the scan jumped over optional keys (`skipped`), a value found at one of those earlier
+ * indices — an own key appearing later in the data, or an inherited one — was never walked, so
+ * earlier walkable keys are walked here exactly as {@linkcode reorderObject} would (re-walking a
+ * visited canonical child returns it unchanged). Copying such a value unwalked would keep its
+ * nested keys in their original, non-canonical order.
  */
 function reorderObjectWithWalked(
   plan: ObjectPlan,
   value: Record<string, unknown>,
   changedIdx: number,
   changedVal: unknown,
+  skipped: boolean,
 ): Record<string, unknown> {
   const { keys, schemas, required, needsWalk, keyIndex } = plan;
   // Still verify any remaining keys after `changedIdx` aren't undeclared.
@@ -345,9 +357,7 @@ function reorderObjectWithWalked(
   for (let i = 0; i < len; i++) {
     const key = keys[i];
     if (i < changedIdx) {
-      // An optional key earlier in the schema may appear later in the data, so the fast scan
-      // never visited it: walk it too. Already-canonical children come back unchanged.
-      if (key in value) result[key] = needsWalk[i] ? walk(schemas[i], value[key]) : value[key];
+      if (key in value) result[key] = skipped && needsWalk[i] ? walk(schemas[i], value[key]) : value[key];
     } else if (i === changedIdx) {
       result[key] = changedVal;
     } else if (key in value) {

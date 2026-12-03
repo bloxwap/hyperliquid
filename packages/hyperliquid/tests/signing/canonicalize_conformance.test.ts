@@ -875,6 +875,43 @@ describe("canonicalize: optional key earlier in schema, later in data", () => {
     const schema = v.object({ a: v.optional(xy), b: xy });
     const out = canonicalize(schema, { b: { y: 2, x: 1 }, a: { y: 4, x: 3 } });
     expect(JSON.stringify(out)).toBe('{"a":{"x":3,"y":4},"b":{"x":1,"y":2}}');
+  });
+});
+
+describe("rebuild after a changed child re-walks keys the fast scan skipped", () => {
+  const schema = v.object({
+    a: v.optional(v.object({ x: v.number(), y: v.number() })),
+    m: v.optional(v.string()),
+    b: v.array(v.object({ p: v.number(), q: v.number() })),
+  });
+
+  test("an optional key placed after the rebuilt key is canonicalized, not copied as-is", () => {
+    // The scan sees `b` first (jumping over optional `a`/`m`), rebuilds it, and only then meets
+    // `a`, whose nested keys are out of order too.
+    for (const input of [
+      { b: [{ q: 1, p: 2 }], a: { y: 1, x: 2 } },
+      { m: "s", b: [{ q: 1, p: 2 }], a: { y: 1, x: 2 } },
+    ]) {
+      const out = canonicalize(schema, input) as { a: object };
+      expect(Object.keys(out.a)).toEqual(["x", "y"]);
+      expect(shape(out)).toBe(shape(oracleWalk(schema as unknown as OracleNode, input)));
+    }
+  });
+
+  test("an inherited walkable key before the rebuilt key is canonicalized like the oracle", () => {
+    const input = Object.assign(Object.create({ a: { y: 1, x: 2 } }), { b: [{ q: 1, p: 2 }] });
+    const out = canonicalize(schema, input) as { a: object };
+    expect(Object.keys(out)).toEqual(["a", "b"]);
+    expect(Object.keys(out.a)).toEqual(["x", "y"]);
+    expect(shape(out)).toBe(shape(oracleWalk(schema as unknown as OracleNode, input)));
+  });
+
+  test("without a skip, already-verified earlier children are still shared by reference", () => {
+    const a = { x: 1, y: 2 };
+    const out = canonicalize(schema, { a, m: "s", b: [{ q: 1, p: 2 }] }) as { a: object };
+    expect(out.a).toBe(a);
+  });
+});
 
 describe("plan caches vs. schema mutation after first use", () => {
   test("an object schema's entries are frozen once a plan is cached: mutation throws, no stale plan", () => {
