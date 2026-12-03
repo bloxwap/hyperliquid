@@ -64,6 +64,58 @@ describe("shared HTTP rate limit", () => {
     assertEquals(stub.calls, 2);
   });
 
+  test("a subclass overriding acquire sees every request, even when the bucket covers it", async () => {
+    const clock = new FakeRuntime();
+    const stub = countingFetch();
+    const seen: number[] = [];
+    class AuditingLimiter extends TokenBucketRateLimiter {
+      override acquire(weight: number, signal?: AbortSignal): Promise<void> {
+        seen.push(weight);
+        return super.acquire(weight, signal);
+      }
+    }
+    const limiter = new AuditingLimiter(100, 60, clock); // plenty of budget: tryAcquire would succeed
+    const transport = new HttpTransport({
+      apiUrl: "https://subclass-acquire.example",
+      runtime: clock,
+      timeout: null,
+      fetch: stub.fetch,
+      rateLimit: limiter,
+    });
+
+    await transport.request("exchange", NOOP);
+    await transport.request("explorer", { type: "blockDetails", height: 1 });
+    assertEquals(stub.calls, 2);
+    assertEquals(seen, [1, 40]); // the synchronous probe never bypassed the override
+  });
+
+  test("a subclass overriding tryAcquire does not divert requests around acquire", async () => {
+    const clock = new FakeRuntime();
+    const stub = countingFetch();
+    let acquires = 0;
+    let probes = 0;
+    class Limiter extends TokenBucketRateLimiter {
+      override tryAcquire(weight: number): boolean {
+        probes++;
+        return super.tryAcquire(weight);
+      }
+      override acquire(weight: number, signal?: AbortSignal): Promise<void> {
+        acquires++;
+        return super.acquire(weight, signal);
+      }
+    }
+    const transport = new HttpTransport({
+      apiUrl: "https://subclass-try.example",
+      runtime: clock,
+      timeout: null,
+      fetch: stub.fetch,
+      rateLimit: new Limiter(100, 60, clock),
+    });
+
+    await transport.request("exchange", NOOP);
+    assertEquals([probes, acquires], [0, 1]);
+  });
+
   test("the default budget is one process-wide bucket per host", async () => {
     const clock = new FakeRuntime();
     const host = "https://default-share.example";
