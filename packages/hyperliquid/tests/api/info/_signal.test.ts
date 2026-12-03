@@ -33,3 +33,9 @@ describe("isAbortSignal", () => {
     expect(isAbortSignal("signal")).toBe(false);
   });
 });
+
+test("infoOptions(null) is treated as no options", async () => {
+  const { infoOptions } = await import("../../../src/api/info/_methods/_base/_options.ts");
+  // Plain-JS callers pass `null`.
+  expect(infoOptions(null as unknown as undefined)).toEqual({ signal: undefined, skipValidation: false });
+});

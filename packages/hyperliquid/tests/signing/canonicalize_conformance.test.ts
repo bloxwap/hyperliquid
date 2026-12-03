@@ -866,3 +866,94 @@ describe("canonicalize() fast-path variant and union checks", () => {
     expect(canonicalize(v.union(options), value)).toBe(value);
   });
 });
+
+describe("canonicalize: optional key earlier in schema, later in data", () => {
+  test("is reordered even when a later sibling forces a rebuild", async () => {
+    const v = await import("valibot");
+    const { canonicalize } = await import("../../src/signing/_canonicalize.ts");
+    const xy = v.object({ x: v.number(), y: v.number() });
+    const schema = v.object({ a: v.optional(xy), b: xy });
+    const out = canonicalize(schema, { b: { y: 2, x: 1 }, a: { y: 4, x: 3 } });
+    expect(JSON.stringify(out)).toBe('{"a":{"x":3,"y":4},"b":{"x":1,"y":2}}');
+  });
+});
+
+describe("rebuild after a changed child re-walks keys the fast scan skipped", () => {
+  const schema = v.object({
+    a: v.optional(v.object({ x: v.number(), y: v.number() })),
+    m: v.optional(v.string()),
+    b: v.array(v.object({ p: v.number(), q: v.number() })),
+  });
+
+  test("an optional key placed after the rebuilt key is canonicalized, not copied as-is", () => {
+    // The scan sees `b` first (jumping over optional `a`/`m`), rebuilds it, and only then meets
+    // `a`, whose nested keys are out of order too.
+    for (const input of [
+      { b: [{ q: 1, p: 2 }], a: { y: 1, x: 2 } },
+      { m: "s", b: [{ q: 1, p: 2 }], a: { y: 1, x: 2 } },
+    ]) {
+      const out = canonicalize(schema, input) as { a: object };
+      expect(Object.keys(out.a)).toEqual(["x", "y"]);
+      expect(shape(out)).toBe(shape(oracleWalk(schema as unknown as OracleNode, input)));
+    }
+  });
+
+  test("an inherited walkable key before the rebuilt key is canonicalized like the oracle", () => {
+    const input = Object.assign(Object.create({ a: { y: 1, x: 2 } }), { b: [{ q: 1, p: 2 }] });
+    const out = canonicalize(schema, input) as { a: object };
+    expect(Object.keys(out)).toEqual(["a", "b"]);
+    expect(Object.keys(out.a)).toEqual(["x", "y"]);
+    expect(shape(out)).toBe(shape(oracleWalk(schema as unknown as OracleNode, input)));
+  });
+
+  test("without a skip, already-verified earlier children are still shared by reference", () => {
+    const a = { x: 1, y: 2 };
+    const out = canonicalize(schema, { a, m: "s", b: [{ q: 1, p: 2 }] }) as { a: object };
+    expect(out.a).toBe(a);
+  });
+});
+
+describe("plan caches vs. schema mutation after first use", () => {
+  test("an object schema's entries are frozen once a plan is cached: mutation throws, no stale plan", () => {
+    const schema = v.object({ a: v.number(), b: v.number() });
+    canonicalize(schema, { b: 2, a: 1 });
+
+    expect(Object.isFrozen(schema.entries)).toBe(true);
+    expect(() => {
+      (schema.entries as Record<string, unknown>).c = v.number();
+    }).toThrow(TypeError);
+    expect(() => {
+      delete (schema.entries as Record<string, unknown>).a;
+    }).toThrow(TypeError);
+    // The schema valibot sees and the cached plan still agree.
+    expect(Object.keys(canonicalize(schema, { b: 2, a: 1 }))).toEqual(["a", "b"]);
+    expect(Object.keys(v.parse(schema, { b: 2, a: 1 }))).toEqual(["a", "b"]);
+  });
+
+  test("union and variant options arrays are frozen once indexed", () => {
+    const unionOptions = [v.object({ a: v.string() }), v.object({ b: v.string() })];
+    const variantOptions = [v.object({ type: v.literal("x"), a: v.string() })];
+    const schema = v.object({ u: v.union(unionOptions), w: v.variant("type", variantOptions) });
+    canonicalize(schema, { u: { a: "1" }, w: { a: "2", type: "x" } });
+
+    expect(() => unionOptions.push(v.object({ a: v.string() }))).toThrow(TypeError);
+    expect(() => variantOptions.push(v.object({ type: v.literal("x"), a: v.string() }))).toThrow(TypeError);
+    expect(() => {
+      (variantOptions[0].entries as Record<string, unknown>).type = v.literal("z");
+    }).toThrow(TypeError);
+  });
+
+  test("entries that refuse to freeze are re-planned on every walk, so mutations are honored", () => {
+    const target: Record<string, v.GenericSchema> = { a: v.number(), b: v.number() };
+    // A proxy whose `preventExtensions` trap refuses makes `Object.freeze` throw.
+    const entries = new Proxy(target, { preventExtensions: () => false });
+    const schema = { type: "object", entries } as unknown as v.GenericSchema;
+
+    expect(Object.keys(canonicalize(schema, { b: 2, a: 1 }) as object)).toEqual(["a", "b"]);
+    target.c = v.number();
+    expect(() => canonicalize(schema, { b: 2, a: 1 })).toThrow('Required key "c" exists in schema but not in data');
+    expect(Object.keys(canonicalize(schema, { c: 3, b: 2, a: 1 }) as object)).toEqual(["a", "b", "c"]);
+    delete target.a;
+    expect(() => canonicalize(schema, { c: 3, b: 2, a: 1 })).toThrow('Key "a" exists in data but not in schema');
+  });
+});

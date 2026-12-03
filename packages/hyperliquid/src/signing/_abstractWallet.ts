@@ -581,7 +581,18 @@ export async function signTypedData(args: {
         const filtered: Record<string, unknown> = {};
         for (const key in message) {
           if (Object.hasOwn(message, key) && fieldNames.has(key)) {
-            filtered[key] = message[key];
+            // Assignment is the fast path; a declared `__proto__` field would set the prototype
+            // instead of an own property, so only that key is defined explicitly.
+            if (key === "__proto__") {
+              Object.defineProperty(filtered, key, {
+                value: message[key],
+                enumerable: true,
+                configurable: true,
+                writable: true,
+              });
+            } else {
+              filtered[key] = message[key];
+            }
           }
         }
         message = filtered;

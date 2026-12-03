@@ -1,3 +1,4 @@
+import { HttpTransport, InfoClient } from "@bloxwap/hyperliquid";
 import { webData2, type WebData2Parameters, WebData2Request } from "@bloxwap/hyperliquid/api/info";
 import { runOfflineMethodTests } from "./_offlineMethodTests.ts";
 import * as v from "valibot";
@@ -10,6 +11,15 @@ const sourceFile = new URL("../../../src/api/info/_methods/webData2.ts", import.
 const responseSchema = typeToJsonSchema(sourceFile, "WebData2Response");
 const paramsSchema = valibotToJsonSchema(v.omit(WebData2Request, ["type"]));
 
+/**
+ * `perpsAtOpenInterestCap` is a network-wide toggle: webData2 carries it for every user while any
+ * perp on that network sits at its open interest cap, and omits it for every user otherwise. One
+ * network can therefore show only one of the two branches, so a mainnet sample joins the testnet
+ * ones (the networks usually differ: testnet rarely has a capped perp, mainnet usually does).
+ */
+const mainnetClient = new InfoClient({ transport: new HttpTransport({ timeout: 30_000 }) });
+const MAINNET_USER = "0x563C175E6f11582f65D6d9E360A618699DEe14a9";
+
 runTest({
   name: "webData2",
   codeTestFn: async (_t, client) => {
@@ -20,7 +30,20 @@ runTest({
       { user: "0x1defed46db35334232b9f5fd2e5c6180276fb99d" },
     ];
 
-    const data = await Promise.all(params.map((p) => client.webData2(p)));
+    const data = await Promise.all([
+      ...params.map((p) => client.webData2(p)),
+      mainnetClient.webData2({ user: MAINNET_USER }),
+    ]);
+
+    // Ignore only a `perpsAtOpenInterestCap` branch that no sample in THIS run can show, which
+    // happens only while both networks are in the same capped/uncapped state.
+    const capped = data.filter((d) => "perpsAtOpenInterestCap" in d).length;
+    const capIgnore =
+      capped === 0
+        ? ["#/properties/perpsAtOpenInterestCap/present"]
+        : capped === data.length
+          ? ["#/properties/perpsAtOpenInterestCap/missing"]
+          : [];
 
     schemaCoverage(paramsSchema, params);
     schemaCoverage(responseSchema, data, [
@@ -49,8 +72,7 @@ runTest({
       "#/properties/twapStates/items/items/1/properties/trigger/defined",
       "#/properties/twapStates/items/items/1/properties/stopPx/missing",
       "#/properties/twapStates/items/items/1/properties/stopPx/defined",
-      "#/properties/perpsAtOpenInterestCap/present",
-      "#/properties/perpsAtOpenInterestCap/missing",
+      ...capIgnore,
       "#/properties/agentAddress/defined",
       "#/properties/agentValidUntil/defined",
       "#/properties/openOrders/items/properties/children/*",

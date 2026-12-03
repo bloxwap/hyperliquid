@@ -355,6 +355,14 @@ export class WebSocketQuota {
   // ===========================================================================
 
   /**
+   * Synchronously deducts one outbound message token when pacing is disabled or the bucket can
+   * cover it immediately without stealing a queued waiter's turn.
+   */
+  tryAcquireSend(): boolean {
+    return this._limiter === null || this._limiter.tryAcquire(1);
+  }
+
+  /**
    * Waits until the outbound budget covers one message, then deducts it.
    *
    * Returns `undefined` — not a resolved promise — whenever the wait is unnecessary: when
@@ -378,14 +386,6 @@ export class WebSocketQuota {
    *
    * @param signal Abandons the wait; the caller's request fails rather than sending late.
    */
-  /**
-   * Synchronously deducts one outbound message token when pacing is disabled or the bucket can
-   * cover it immediately without stealing a queued waiter's turn.
-   */
-  tryAcquireSend(): boolean {
-    return this._limiter === null || this._limiter.tryAcquire(1);
-  }
-
   acquireSend(signal?: AbortSignal): Promise<void> | undefined {
     if (this._limiter === null) return undefined;
     // An already-aborted caller must not spend budget: its frame will never be sent, and

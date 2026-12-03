@@ -112,6 +112,113 @@ describe("HyperliquidEventTarget", () => {
     });
   });
 
+  describe("unlistened-channel frames", () => {
+    /** Runs `fn` while counting JSON.parse calls. */
+    function countParses(fn: () => void): number {
+      const original = JSON.parse;
+      let parses = 0;
+      JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+        parses++;
+        return original(text, reviver);
+      }) as typeof JSON.parse;
+      try {
+        fn();
+      } finally {
+        JSON.parse = original;
+      }
+      return parses;
+    }
+
+    test("a frame on a channel nobody listens to is not parsed", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      target.addEventListener("testChannel", () => {});
+
+      const parses = countParses(() => {
+        dispatchMessage(socket, '{"channel":"l2Book","data":{"coin":"BTC","levels":[[],[]]}}');
+        dispatchMessage(socket, '{"channel":"pong"}');
+      });
+      assertEquals(parses, 0);
+    });
+
+    test("frames on listened channels are still parsed and delivered", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      const received: unknown[] = [];
+      target.addEventListener("testChannel", (e) => received.push(e.detail));
+      target.addEventListener("pong", () => received.push("pong"));
+
+      const parses = countParses(() => {
+        dispatchMessage(socket, '{"channel":"testChannel","data":{"foo":"bar"}}');
+        dispatchMessage(socket, '{"channel":"pong"}');
+      });
+      assertEquals(parses, 2);
+      assertEquals(received, [{ foo: "bar" }, "pong"]);
+    });
+
+    test("the last listened channel's cached prefix never admits a longer name or a stale channel", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      let calls = 0;
+      const listener = (): void => {
+        calls++;
+      };
+      target.addEventListener("chan", listener);
+      const parses = countParses(() => {
+        dispatchMessage(socket, '{"channel":"chan","data":1}'); // parsed, primes the cache
+        dispatchMessage(socket, '{"channel":"chanX","data":2}'); // shares the prefix text, unlistened
+        target.removeEventListener("chan", listener);
+        dispatchMessage(socket, '{"channel":"chan","data":3}'); // cached, but no longer listened
+      });
+      assertEquals([parses, calls], [1, 1]);
+    });
+
+    test("a listener added later sees the channel's next frame", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      const frame = '{"channel":"testChannel","data":1}';
+      dispatchMessage(socket, frame); // skipped: nobody listening yet
+      const received: unknown[] = [];
+      const listener = (e: CustomEvent<unknown>): void => {
+        received.push(e.detail);
+      };
+      target.addEventListener("testChannel", listener);
+      dispatchMessage(socket, frame);
+      target.removeEventListener("testChannel", listener);
+      dispatchMessage(socket, frame); // skipped again once the last listener left
+      assertEquals(received, [1]);
+    });
+
+    test("ambiguous raw text falls back to the full parse and keeps delivery exact", () => {
+      // Every frame below names `testChannel` only after decoding or as a later duplicate key,
+      // so a peek that trusted the leading `{"channel":"...` would wrongly drop it.
+      const frames = [
+        '{"channel":"other","data":1,"channel":"testChannel"}', // duplicate key: the last wins
+        '{"channel":"other","data":2,"\\u0063hannel":"testChannel"}', // escaped duplicate key
+        '{"channel":"test\\u0043hannel","data":3}', // escaped channel value
+        '{ "channel":"testChannel","data":4}', // not compact
+        '{"data":5,"channel":"testChannel"}', // channel not the first key
+      ];
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      const received: unknown[] = [];
+      target.addEventListener("testChannel", (e) => received.push(e.detail));
+      for (const frame of frames) dispatchMessage(socket, frame);
+      assertEquals(received, [1, 2, 3, 4, 5]);
+    });
+
+    test("explorer arrays and non-JSON frames are unaffected", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      let blocks = 0;
+      target.addEventListener("explorerBlock_", () => blocks++);
+      dispatchMessage(socket, '{"channel":"unterminated');
+      dispatchMessage(socket, "not json");
+      dispatchMessage(socket, JSON.stringify(MESSAGES.explorerBlock));
+      assertEquals(blocks, 1);
+    });
+  });
+
   describe("routed dispatch", () => {
     test("a routed frame reaches only the matching route", () => {
       const socket = createFakeSocket();
@@ -363,6 +470,34 @@ describe("HyperliquidEventTarget", () => {
       target.addEventListener("testChannel", () => calls++, { signal });
       dispatchMessage(socket, JSON.stringify({ channel: "testChannel", data: {} }));
       assertEquals(calls, 0);
+    });
+
+    test("re-adding a registered listener with an already-aborted signal leaves it registered", () => {
+      // DOM semantics: an aborted signal makes the add a no-op, so the existing
+      // registration (plain or once) must survive — matching a native EventTarget.
+      for (const once of [false, true]) {
+        const socket = createFakeSocket();
+        const target = new HyperliquidEventTarget(socket);
+        const native = new EventTarget();
+        let calls = 0;
+        let nativeCalls = 0;
+        const listener = (): void => {
+          calls++;
+        };
+        const nativeListener = (): void => {
+          nativeCalls++;
+        };
+
+        target.addEventListener("testChannel", listener, { once });
+        target.addEventListener("testChannel", listener, { signal: AbortSignal.abort() });
+        native.addEventListener("testChannel", nativeListener, { once });
+        native.addEventListener("testChannel", nativeListener, { signal: AbortSignal.abort() });
+
+        dispatchMessage(socket, JSON.stringify({ channel: "testChannel", data: {} }));
+        native.dispatchEvent(new Event("testChannel"));
+        assertEquals(calls, 1, `once=${once}`);
+        assertEquals(calls, nativeCalls, `once=${once}`);
+      }
     });
 
     test("addEventListener signal abort detaches a live listener", () => {

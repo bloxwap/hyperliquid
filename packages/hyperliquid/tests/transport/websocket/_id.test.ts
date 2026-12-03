@@ -6,7 +6,13 @@
 
 import { describe, test } from "bun:test";
 import { assert, assertEquals, assertFalse } from "@jsr/std__assert";
-import { isSubset, normalize, requestToId, specificity } from "../../../src/transport/websocket/_id.ts";
+import {
+  isSubset,
+  normalize,
+  normalizedEquals,
+  requestToId,
+  specificity,
+} from "../../../src/transport/websocket/_id.ts";
 
 describe("requestToId", () => {
   test("sorts object keys recursively", () => {
@@ -67,6 +73,48 @@ describe("normalize", () => {
   test("output for ordinary inputs is byte-identical to a plain-object build", () => {
     const input = { z: { b: 1, a: [2, { d: 4, c: 3 }] }, a: "0xABC" };
     assertEquals(JSON.stringify(normalize(input)), '{"a":"0xabc","z":{"a":[2,{"c":3,"d":4}],"b":1}}');
+  });
+});
+
+describe("normalizedEquals", () => {
+  /** The property it must uphold: never `true` unless the ids agree. */
+  function check(request: unknown, echo: unknown): boolean {
+    const normalized = normalize(request);
+    const equal = normalizedEquals(normalized, echo);
+    if (equal) {
+      assertEquals(requestToId(echo), JSON.stringify(normalized), JSON.stringify(echo));
+      assert(isSubset(normalized, echo));
+    }
+    return equal;
+  }
+
+  test("agrees with requestToId on reordered keys and hex casing", () => {
+    assert(check({ coin: "BTC", type: "l2Book" }, { type: "l2Book", coin: "BTC" }));
+    assert(check({ type: "userFills", user: "0xabcdef" }, { user: "0xABCDEF", type: "userFills" }));
+    assert(check({ a: [1, "0xAB", { z: null, y: true }] }, { a: [1, "0xab", { y: true, z: null }] }));
+    assert(check({ n: -0 }, { n: 0 }));
+    assert(check(JSON.parse('{"__proto__":{"x":1}}'), JSON.parse('{"__proto__":{"x":1}}')));
+  });
+
+  test("refuses anything whose id differs", () => {
+    assertFalse(check({ coin: "BTC" }, { coin: "BTC", nSigFigs: null })); // extra key
+    assertFalse(check({ coin: "BTC", nSigFigs: 5 }, { coin: "BTC" })); // missing key
+    assertFalse(check({ coin: "BTC" }, { coin: "btc" })); // non-hex case is significant
+    assertFalse(check({ n: 1 }, { n: "1" }));
+    assertFalse(check({ a: [1, 2] }, { a: [1, 2, 3] }));
+    assertFalse(check({ a: [1] }, { a: { 0: 1 } }));
+    assertFalse(check({ a: {} }, { a: [] }));
+    assertFalse(check({ a: null }, { a: {} }));
+    const hidden = { coin: "BTC" };
+    Object.defineProperty(hidden, "type", { value: "l2Book", enumerable: false });
+    assertFalse(check({ coin: "BTC", type: "l2Book" }, hidden)); // not part of the echo's id
+  });
+
+  test("is conservative where serialization would coincide", () => {
+    // Both serialize as `null` in an id, but the structural walk does not reason about it.
+    assertFalse(normalizedEquals({ n: Number.NaN }, { n: null }));
+    assertFalse(normalizedEquals([undefined], [null]));
+    assertFalse(normalizedEquals({ d: {} }, { d: new Date(0) }));
   });
 });
 

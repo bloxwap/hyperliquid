@@ -6,7 +6,7 @@
  */
 
 import * as v from "valibot";
-import { FAST_ACCEPT, HyperliquidError } from "../_base.ts";
+import { FAST_ACCEPT, FAST_NORMALIZE, FAST_REJECT, HyperliquidError } from "../_base.ts";
 
 // ============================================================
 // Number
@@ -57,6 +57,7 @@ function stringOrNumberUnion(): StringOrNumberSchema {
 function withFastRun<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
   base: TSchema,
   accept: (value: unknown) => boolean,
+  normalize?: (value: unknown) => unknown,
 ): TSchema {
   type Run = TSchema["~run"];
   const run = base["~run"].bind(base) as Run;
@@ -71,7 +72,60 @@ function withFastRun<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<
   descriptors["~run"] = { ...descriptors["~run"], value: fastRun };
   const wrapped = Object.defineProperties({}, descriptors) as TSchema;
   Object.defineProperty(wrapped, FAST_ACCEPT, { value: accept, enumerable: false });
+  if (normalize !== undefined) Object.defineProperty(wrapped, FAST_NORMALIZE, { value: normalize, enumerable: false });
   return wrapped;
+}
+
+/**
+ * {@linkcode FAST_NORMALIZE} shortcut for a number passed to a decimal schema: the pipe would run
+ * `String(value)` and then `normalizeDecimalString`, which returns an already-canonical string
+ * unchanged (and the closing regex accepts it). So when `String(value)` is canonical it IS the
+ * output; anything else (`1e21`, `1e-7`, `NaN`, negative for unsigned) is left to the full pipe.
+ */
+function numberToCanonical(isCanonical: (value: unknown) => boolean): (value: unknown) => unknown {
+  return (value: unknown): unknown => {
+    if (typeof value !== "number") return undefined;
+    const str = String(value);
+    return isCanonical(str) ? str : undefined;
+  };
+}
+
+/**
+ * {@linkcode FAST_NORMALIZE} shortcut for strings passed to an integer schema, whose pipe runs
+ * `Number(value)` and then the safe-integer (and sign) checks:
+ * - A plain digit string (e.g. `"42"`) of at most 15 digits without leading zeros is always a safe
+ *   integer, with no radix prefix, whitespace or exponent for `Number` to read differently: its
+ *   output is `Number(value)`.
+ * - A `0x` string with 15 or more significant hex digits (e.g. a cloid in an `oid: UnsignedInteger |
+ *   Cloid` union) is above `2^53` whatever `Number` makes of it, so it is a definite reject — which
+ *   lets the union move straight on to `Cloid` without paying for `Number`'s hex parse.
+ * Anything else takes the full pipe.
+ */
+function stringToInteger(signed: boolean): (value: unknown) => unknown {
+  const pattern = signed ? /^-?(?:0|[1-9][0-9]{0,14})$/ : /^(?:0|[1-9][0-9]{0,14})$/;
+  return (value: unknown): unknown => {
+    if (typeof value !== "string") return undefined;
+    if (isUnsafeHexInteger(value)) return FAST_REJECT;
+    return pattern.test(value) ? Number(value) : undefined;
+  };
+}
+
+/**
+ * True when `value` is `0x`/`0X`, optional zeros, then at least 15 hex digits. `Number` then reads
+ * it as at least `16^14 > 2^53` — or as `NaN` if a later character is not hex or trailing
+ * whitespace — so it is never a safe integer, and only the first 15 significant digits need checking.
+ */
+function isUnsafeHexInteger(value: string): boolean {
+  const len = value.length;
+  if (len < 17 || value.charCodeAt(0) !== 48 /* '0' */ || (value.charCodeAt(1) | 32) !== 120 /* 'x' */) return false;
+  let start = 2;
+  while (start < len && value.charCodeAt(start) === 48) start++;
+  if (len - start < 15) return false;
+  for (let i = start; i < start + 15; i++) {
+    const c = value.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70))) return false;
+  }
+  return true;
 }
 
 /** True when `value` is an already-normalized unsigned decimal string (no leading/trailing zeros or exponent). */
@@ -163,6 +217,7 @@ export const UnsignedDecimal = /* @__PURE__ */ (() => {
       v.regex(/^[0-9]+(\.[0-9]+)?$/),
     ),
     isCanonicalUnsignedDecimal,
+    numberToCanonical(isCanonicalUnsignedDecimal),
   );
 })();
 export type UnsignedDecimal = v.InferOutput<typeof UnsignedDecimal>;
@@ -178,20 +233,34 @@ export const Decimal = /* @__PURE__ */ (() => {
       v.regex(/^-?[0-9]+(\.[0-9]+)?$/),
     ),
     isCanonicalDecimal,
+    numberToCanonical(isCanonicalDecimal),
   );
 })();
 export type Decimal = v.InferOutput<typeof Decimal>;
+
+/**
+ * Rejects `0x` / `0b` / `0o` strings before `v.toNumber()`, which would otherwise accept them via
+ * `Number()`. Without this, a 16-byte lowercase cloid in an `oid: UnsignedInteger | Cloid` union
+ * parses as an order id (e.g. `"0x…0a"` → `10`), so the order a modify targets would depend on
+ * the cloid's letter case.
+ */
+const noRadixPrefix = /* @__PURE__ */ v.check(
+  (value: string | number) => typeof value !== "string" || !/^\s*[+-]?0[xXbBoO]/.test(value),
+  "Expected a decimal integer, not a hex, binary, or octal string",
+);
 
 /** Safe integer number (>= Number.MIN_SAFE_INTEGER & <= Number.MAX_SAFE_INTEGER). */
 export const Integer = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
+      noRadixPrefix,
       v.toNumber(),
       v.number(), // HACK: for correct JSONSchema generation
       v.safeInteger(),
     ),
     (value): boolean => typeof value === "number" && Number.isSafeInteger(value),
+    stringToInteger(true),
   );
 })();
 export type Integer = v.InferOutput<typeof Integer>;
@@ -201,12 +270,14 @@ export const UnsignedInteger = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
+      noRadixPrefix,
       v.toNumber(),
       v.number(), // HACK: for correct JSONSchema generation
       v.safeInteger(),
       v.minValue(0),
     ),
     (value): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
+    stringToInteger(false),
   );
 })();
 export type UnsignedInteger = v.InferOutput<typeof UnsignedInteger>;

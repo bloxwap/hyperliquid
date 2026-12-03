@@ -5,7 +5,7 @@
  * @module
  */
 
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { assertEquals, assertThrows } from "@jsr/std__assert";
 import * as v from "valibot";
 
@@ -100,5 +100,26 @@ describe("cloidFromInt", () => {
     assertThrows(() => cloidFromInt(2 ** 53), HyperliquidError);
     assertThrows(() => cloidFromInt(Number.NaN), HyperliquidError);
     assertThrows(() => cloidFromInt(Number.POSITIVE_INFINITY), HyperliquidError);
+  });
+});
+
+describe("integer schemas reject radix-prefixed strings", () => {
+  test("hex/binary/octal strings fail; decimal strings and numbers pass", async () => {
+    const v = await import("valibot");
+    const { Integer, UnsignedInteger } = await import("../../src/api/_schemas.ts");
+    for (const schema of [Integer, UnsignedInteger]) {
+      for (const bad of ["0x0a", "0X0A", "0b1", "0o7", " 0x1"]) expect(v.safeParse(schema, bad).success).toBe(false);
+      expect(v.parse(schema, "12")).toBe(12);
+      expect(v.parse(schema, 12)).toBe(12);
+    }
+  });
+
+  test("a lowercase and an uppercase cloid in a modify oid resolve to the same cloid", async () => {
+    const { buildModify } = await import("../../src/api/exchange/_methods/modify.ts");
+    const order = { a: 0, b: true, p: "1", s: "1", r: false, t: { limit: { tif: "Gtc" as const } } };
+    const lower = buildModify({ oid: "0x0000000000000000000000000000000a", order }).payload as { oid: unknown };
+    const upper = buildModify({ oid: "0x0000000000000000000000000000000A", order }).payload as { oid: unknown };
+    expect(lower.oid).toBe("0x0000000000000000000000000000000a");
+    expect(upper.oid).toBe(lower.oid);
   });
 });

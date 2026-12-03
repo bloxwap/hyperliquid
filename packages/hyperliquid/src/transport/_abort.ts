@@ -243,7 +243,11 @@ export class TimeoutWheel {
     const head = this._entries[this._head];
     if (head === undefined) return;
     this._timerDeadline = head.deadline;
-    this._timer = this._runtime.setTimeout(() => this._onTimer(), head.deadline - this._runtime.monotonicNow());
+    // Clamp: a head already past due yields a negative delay, which Node warns about (TimeoutNegativeWarning).
+    this._timer = this._runtime.setTimeout(
+      () => this._onTimer(),
+      Math.max(0, head.deadline - this._runtime.monotonicNow()),
+    );
     // `unref` where the platform exposes it (Bun/Node timer objects); browser and fake timers
     // return a plain number, hence the guarded call — typed through `unknown` because the DOM
     // lib the TypeScript 7 gate compiles against types `setTimeout` as returning `number`.

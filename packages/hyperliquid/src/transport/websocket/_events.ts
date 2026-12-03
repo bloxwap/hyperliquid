@@ -85,6 +85,9 @@ interface HyperliquidEventMap {
   [key: string]: CustomEvent<any>;
 }
 
+/** The compact-JSON prefix of a `{ channel, ... }` envelope, as the server writes it. */
+const CHANNEL_PREFIX = '{"channel":"';
+
 /** Matches the `{ channel, data? }` envelope; `pong` is the only frame without `data`. */
 function isHyperliquidEvent(msg: unknown): msg is { channel: string; data?: unknown } {
   return typeof msg === "object" && msg !== null && "channel" in msg && typeof msg.channel === "string";
@@ -216,6 +219,11 @@ export class HyperliquidEventTarget {
    */
   private _generation = 0;
 
+  /** Raw `{"channel":"<name>"` prefix of the last frame peeked on a listened channel. */
+  private _listenedPrefix: string | undefined;
+  /** The channel name {@linkcode _listenedPrefix} spells. */
+  private _listenedChannel = "";
+
   addEventListener<K extends keyof HyperliquidEventMap>(
     type: K,
     listener: ((event: HyperliquidEventMap[K]) => void) | EventListenerObject | null,
@@ -228,6 +236,10 @@ export class HyperliquidEventTarget {
     options?: boolean | AddEventListenerOptions,
   ): void {
     if (listener === null) return;
+    // Per the DOM's "add an event listener": an already-aborted signal makes the whole call a
+    // no-op — it must neither register nor disturb an existing registration of `listener`.
+    const signal = typeof options === "object" && options !== null ? options.signal : undefined;
+    if (signal?.aborted) return;
 
     const existingOnce = this._onceWrappers?.get(type)?.get(listener);
     if (existingOnce !== undefined) return; // already registered as a once-listener
@@ -261,12 +273,7 @@ export class HyperliquidEventTarget {
     this._addRegistered(type, registered);
 
     // AbortSignal (when provided) detaches the same way EventTarget would.
-    if (typeof options === "object" && options !== null && options.signal !== undefined) {
-      const signal = options.signal;
-      if (signal.aborted) {
-        this.removeEventListener(type, listener);
-        return;
-      }
+    if (signal !== undefined) {
       signal.addEventListener("abort", () => this.removeEventListener(type, listener), { once: true });
     }
   }
@@ -528,8 +535,52 @@ export class HyperliquidEventTarget {
     }
   }
 
+  /**
+   * True only when `text` is provably a `{ channel, ... }` envelope whose channel has no listener,
+   * i.e. when parsing it could only end in the early return of {@linkcode _handleFrame}.
+   *
+   * The server writes compact JSON with `channel` as the first key, so the channel is read straight
+   * off a `{"channel":"` prefix. Anything that prefix read could get wrong falls back to the full
+   * parse instead:
+   * - no exact prefix (whitespace, another first key, an explorer array): not peeked at all;
+   * - a backslash inside the peeked value: escapes would make the raw text differ from the string;
+   * - a later `"channel"` key, or any `\u` escape (which could spell one): a duplicate key would
+   *   override the first in `JSON.parse`.
+   *
+   * A peeked channel WITH a listener costs only the prefix check, a short slice and one lookup —
+   * the scans for later keys run only on the skip path. Malformed text after the prefix is
+   * dropped either way: the parse would throw and the frame would be ignored too.
+   */
+  private _isUnlistenedChannelFrame(text: string): boolean {
+    // A run of frames on one listened channel (the common stream) is recognized by comparing
+    // the raw prefix against the last listened one, without slicing out and hashing the name.
+    // `false` is always the safe answer, so a stale cache can only cost the slow check below.
+    const listened = this._listenedPrefix;
+    if (listened !== undefined && text.startsWith(listened) && this._channels.has(this._listenedChannel)) {
+      return false;
+    }
+    if (!text.startsWith(CHANNEL_PREFIX)) return false;
+    const end = text.indexOf('"', CHANNEL_PREFIX.length);
+    if (end === -1) return false;
+    const channel = text.slice(CHANNEL_PREFIX.length, end);
+    if (channel.includes("\\")) return false;
+    if (this._channels.has(channel)) {
+      this._listenedChannel = channel;
+      // Through the closing quote, so `l2Book` never matches a frame on `l2BookX`.
+      this._listenedPrefix = text.slice(0, end + 1);
+      return false;
+    }
+    return text.indexOf('"channel"', end) === -1 && text.indexOf("\\u", end) === -1;
+  }
+
   /** Parses one raw inbound frame and dispatches it to the listeners that asked for it. */
   private _handleFrame(data: unknown): void {
+    // A frame on a channel nobody listens to — the SDK's own consumers (`subscriptionResponse`,
+    // `post`, `error`, `pong`) included, since they register here like any listener — would be
+    // parsed only to be dropped below. Skip the parse when the channel can be read off the raw
+    // text unambiguously (see `_isUnlistenedChannelFrame`).
+    if (typeof data === "string" && this._isUnlistenedChannelFrame(data)) return;
+
     let msg: unknown;
     try {
       msg = JSON.parse(data as string);

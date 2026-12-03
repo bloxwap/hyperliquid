@@ -510,6 +510,13 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
    * process-wide bucket for this transport's API host.
    */
   private readonly _rateLimit: TokenBucketRateLimiter | null;
+  /**
+   * Whether the synchronous {@linkcode TokenBucketRateLimiter.tryAcquire} probe may stand in
+   * for `acquire`. Only true for a limiter whose `acquire` and `tryAcquire` are the base-class
+   * implementations: a caller subclass that overrides either expects its `acquire` to see
+   * every request, so the probe must never bypass it. Resolved once at construction.
+   */
+  private readonly _rateLimitFastPath: boolean;
   /** Opt-in 429 retry policy; `null` throws {@linkcode HttpRateLimitError} on the first 429 (the default). */
   private readonly _retryOnRateLimit: { maxRetries: number; maxDelayMs: number } | null;
   /** Shared request-timeout scheduler: at most one armed native timer, however many requests are in flight. */
@@ -541,6 +548,10 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
     this.rpcUrl = options?.rpcUrl ?? (this.isTestnet ? TESTNET_RPC_URL : MAINNET_RPC_URL);
     this.fetchOptions = options?.fetchOptions ?? {};
     this._rateLimit = resolveHttpRateLimit(options?.rateLimit, this.apiUrl, this._runtime);
+    this._rateLimitFastPath =
+      this._rateLimit !== null &&
+      this._rateLimit.acquire === TokenBucketRateLimiter.prototype.acquire &&
+      this._rateLimit.tryAcquire === TokenBucketRateLimiter.prototype.tryAcquire;
     this._retryOnRateLimit = normalizeRetryOnRateLimit(options?.retryOnRateLimit);
     this._timeouts = new abort.TimeoutWheel(this._runtime);
   }
@@ -651,7 +662,11 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
           weight = requestWeight(endpoint, (snapshot = JSON.parse(body)));
         }
         if (controller?.signal.aborted) throw controller.signal.reason;
-        if (!rateLimit.tryAcquire(weight)) await rateLimit.acquire(weight, controller?.signal);
+        // The synchronous probe skips a promise for an uncontended bucket, but only on a
+        // limiter whose `acquire` is the base implementation (see `_rateLimitFastPath`).
+        if (!this._rateLimitFastPath || !rateLimit.tryAcquire(weight)) {
+          await rateLimit.acquire(weight, controller?.signal);
+        }
       }
 
       if (controller !== undefined && hasTimeout) timeout = this._timeouts.schedule(controller, timeoutMs);
