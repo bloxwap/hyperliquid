@@ -61,6 +61,17 @@ interface SchemaNode {
 // ============================================================
 // Compiled per-schema plans (weakly cached)
 // ============================================================
+//
+// Plans are keyed on a schema's `entries` object or `options` array, so they are only sound while
+// those containers do not change. Instead of re-validating a fingerprint on every walk (measured
+// at ~40% of a single-order `canonicalize`), each container is frozen when its plan is first
+// built: a later mutation of a runtime-built schema — a key added, removed or replaced, an option
+// pushed or swapped — then throws a `TypeError` at the mutation site (strict mode) or is ignored
+// (sloppy mode), and in both cases valibot and the cached plan keep seeing the same schema. Neither
+// valibot nor this SDK writes to `entries`/`options` after construction. A container that cannot
+// be frozen (e.g. a proxy that refuses) gets an uncached plan per walk. Schema NODES themselves
+// are not frozen and are assumed immutable, as valibot treats them: rewriting a node's own fields
+// in place (`node.type`, `node.wrapped`, …) after first use is not supported.
 
 interface ObjectPlan {
   readonly keys: readonly string[];
@@ -91,9 +102,20 @@ function schemaNeedsWalk(schema: SchemaNode): boolean {
   return t === "object" || t === "array" || t === "tuple" || t === "variant" || t === "union";
 }
 
+/** Freezes a plan's source container; `false` when it refuses (the plan must then not be cached). */
+function freezeContainer(container: object): boolean {
+  try {
+    Object.freeze(container);
+    return Object.isFrozen(container);
+  } catch {
+    return false;
+  }
+}
+
 function getObjectPlan(entries: Record<string, SchemaNode>): ObjectPlan {
   let plan = objectPlanCache.get(entries);
   if (plan === undefined) {
+    const cacheable = freezeContainer(entries);
     const keys = Object.keys(entries);
     const len = keys.length;
     const schemas: SchemaNode[] = new Array(len);
@@ -109,7 +131,7 @@ function getObjectPlan(entries: Record<string, SchemaNode>): ObjectPlan {
       keyIndex.set(key, i);
     }
     plan = { keys, schemas, required, needsWalk, keyIndex };
-    objectPlanCache.set(entries, plan);
+    if (cacheable) objectPlanCache.set(entries, plan);
   }
   return plan;
 }
@@ -119,9 +141,16 @@ function getVariantIndex(
   options: readonly SchemaNode[],
 ): Map<unknown, SchemaNode | readonly SchemaNode[]> {
   let byKey = variantIndexCache.get(options);
+  let cacheable = true;
   if (byKey === undefined) {
     byKey = new Map();
-    variantIndexCache.set(options, byKey);
+    cacheable = freezeContainer(options);
+    // The index also reads each option's `entries` (the discriminator literal).
+    for (let i = 0; cacheable && i < options.length; i++) {
+      const entries = options[i].entries;
+      if (entries !== undefined) cacheable = freezeContainer(entries);
+    }
+    if (cacheable) variantIndexCache.set(options, byKey);
   }
   let index = byKey.get(discriminatorKey);
   if (index === undefined) {
@@ -151,6 +180,7 @@ function getVariantIndex(
 function getUnionPlans(options: readonly SchemaNode[]): readonly (ObjectPlan | null)[] {
   let plans = unionPlanCache.get(options);
   if (plans === undefined) {
+    const cacheable = freezeContainer(options);
     const len = options.length;
     const built: (ObjectPlan | null)[] = new Array(len);
     for (let i = 0; i < len; i++) {
@@ -158,7 +188,11 @@ function getUnionPlans(options: readonly SchemaNode[]): readonly (ObjectPlan | n
       built[i] = option.type === "object" && option.entries ? getObjectPlan(option.entries) : null;
     }
     plans = built;
-    unionPlanCache.set(options, plans);
+    // Each option's own plan freezes its `entries`; an uncacheable one is rebuilt per walk anyway,
+    // so the union may cache plans only when every object option's plan was itself cached.
+    if (cacheable && built.every((plan, i) => plan === null || objectPlanCache.get(options[i].entries!) === plan)) {
+      unionPlanCache.set(options, plans);
+    }
   }
   return plans;
 }

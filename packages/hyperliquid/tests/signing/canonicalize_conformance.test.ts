@@ -875,5 +875,48 @@ describe("canonicalize: optional key earlier in schema, later in data", () => {
     const schema = v.object({ a: v.optional(xy), b: xy });
     const out = canonicalize(schema, { b: { y: 2, x: 1 }, a: { y: 4, x: 3 } });
     expect(JSON.stringify(out)).toBe('{"a":{"x":3,"y":4},"b":{"x":1,"y":2}}');
+
+describe("plan caches vs. schema mutation after first use", () => {
+  test("an object schema's entries are frozen once a plan is cached: mutation throws, no stale plan", () => {
+    const schema = v.object({ a: v.number(), b: v.number() });
+    canonicalize(schema, { b: 2, a: 1 });
+
+    expect(Object.isFrozen(schema.entries)).toBe(true);
+    expect(() => {
+      (schema.entries as Record<string, unknown>).c = v.number();
+    }).toThrow(TypeError);
+    expect(() => {
+      delete (schema.entries as Record<string, unknown>).a;
+    }).toThrow(TypeError);
+    // The schema valibot sees and the cached plan still agree.
+    expect(Object.keys(canonicalize(schema, { b: 2, a: 1 }))).toEqual(["a", "b"]);
+    expect(Object.keys(v.parse(schema, { b: 2, a: 1 }))).toEqual(["a", "b"]);
+  });
+
+  test("union and variant options arrays are frozen once indexed", () => {
+    const unionOptions = [v.object({ a: v.string() }), v.object({ b: v.string() })];
+    const variantOptions = [v.object({ type: v.literal("x"), a: v.string() })];
+    const schema = v.object({ u: v.union(unionOptions), w: v.variant("type", variantOptions) });
+    canonicalize(schema, { u: { a: "1" }, w: { a: "2", type: "x" } });
+
+    expect(() => unionOptions.push(v.object({ c: v.string() }))).toThrow(TypeError);
+    expect(() => variantOptions.push(v.object({ type: v.literal("x"), a: v.string() }))).toThrow(TypeError);
+    expect(() => {
+      (variantOptions[0].entries as Record<string, unknown>).type = v.literal("z");
+    }).toThrow(TypeError);
+  });
+
+  test("entries that refuse to freeze are re-planned on every walk, so mutations are honored", () => {
+    const target: Record<string, v.GenericSchema> = { a: v.number(), b: v.number() };
+    // A proxy whose `preventExtensions` trap refuses makes `Object.freeze` throw.
+    const entries = new Proxy(target, { preventExtensions: () => false });
+    const schema = { type: "object", entries } as unknown as v.GenericSchema;
+
+    expect(Object.keys(canonicalize(schema, { b: 2, a: 1 }) as object)).toEqual(["a", "b"]);
+    target.c = v.number();
+    expect(() => canonicalize(schema, { b: 2, a: 1 })).toThrow('Required key "c" exists in schema but not in data');
+    expect(Object.keys(canonicalize(schema, { c: 3, b: 2, a: 1 }) as object)).toEqual(["a", "b", "c"]);
+    delete target.a;
+    expect(() => canonicalize(schema, { c: 3, b: 2, a: 1 })).toThrow('Key "a" exists in data but not in schema');
   });
 });
