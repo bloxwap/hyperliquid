@@ -382,8 +382,9 @@ describe("WebSocketDispatcher", () => {
           results.map((result) => result.subscription.coin),
           coins,
         );
-        // One lazy index-build read and one subset-check read per entry, rather than N*(N+1)/2.
-        assertEquals(inspected, 2 * coins.length);
+        // One lazy index-build read, one subset-check read and one head-of-queue probe per entry
+        // (the reversed echo order makes every probe miss), rather than N*(N+1)/2.
+        assertEquals(inspected, 3 * coins.length);
         assertEquals((requester as unknown as { _echoCandidates: Map<string, unknown> })._echoCandidates.size, 0);
       });
 
@@ -561,6 +562,89 @@ describe("WebSocketDispatcher", () => {
 
           const result = (await promise) as Record<string, unknown>;
           assertEquals((result.subscription as Record<string, unknown>).user, "0xAbCdEf");
+        });
+
+        test("in-order echoes in server key order match the oldest request without normalizing", async () => {
+          const { socket, requester } = createRequester(null);
+          const coins = Array.from({ length: 50 }, (_, i) => `COIN${i}`);
+          const promises = coins.map((coin) => requester.request("subscribe", { type: "l2Book", coin }));
+          // Pre-serialized so the only JSON.stringify calls left are the dispatcher's own.
+          const frames = coins.map((coin) =>
+            JSON.stringify(RESPONSES.subscriptionResponse("subscribe", { type: "l2Book", coin: coin })),
+          );
+          const stringify = JSON.stringify;
+          let stringified = 0;
+          JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+            stringified++;
+            return stringify(...args);
+          }) as typeof JSON.stringify;
+          try {
+            for (const data of frames) socket.dispatchEvent(new MessageEvent("message", { data }));
+          } finally {
+            JSON.stringify = stringify;
+          }
+          const results = (await Promise.all(promises)) as { subscription: { coin: string } }[];
+          assertEquals(
+            results.map((result) => result.subscription.coin),
+            coins,
+          );
+          // One stringify per echo (the verbatim-bucket probe, which misses); no normalize-and-stringify.
+          assertEquals(stringified, coins.length);
+        });
+
+        test("a subscription that never settles does not pin every later settled one", async () => {
+          const { socket, requester } = createRequester(null);
+          void requester.request("subscribe", { type: "l2Book", coin: "STUCK" }).catch(() => {});
+          for (let i = 0; i < 2_000; i++) {
+            const payload = { type: "l2Book", coin: `C${i}` };
+            const promise = requester.request("subscribe", payload);
+            socket.mockMessage(RESPONSES.subscriptionResponse("subscribe", payload));
+            await promise;
+          }
+          const fifo = (requester as unknown as { _echoFifo: unknown[] })._echoFifo;
+          assert(fifo.length <= 64, `head-probe FIFO retained ${fifo.length} entries`);
+          socket.terminate();
+        });
+
+        test("identical echoes delivered in one task settle identical requests one each", async () => {
+          // A settled request leaves the queue at settlement, so the second echo of the same
+          // task reaches the second request instead of re-matching the first.
+          const { socket, requester } = createRequester(null);
+          const payload = { type: "l2Book", coin: "BTC" };
+          let settled = 0;
+          const first = requester.request("subscribe", payload).then(() => settled++);
+          const second = requester.request("subscribe", payload).then(() => settled++);
+          socket.mockMessage(RESPONSES.subscriptionResponse("subscribe", payload));
+          socket.mockMessage(RESPONSES.subscriptionResponse("subscribe", payload));
+          await Promise.all([first, second]);
+          assertEquals(settled, 2);
+        });
+
+        test("a looser oldest request never takes an echo that exactly matches a later one", async () => {
+          const { socket, requester } = createRequester();
+          const seen: string[] = [];
+          const loose = requester.request("subscribe", { type: "l2Book", coin: "BTC" }).then(() => seen.push("loose"));
+          const strict = requester
+            .request("subscribe", { type: "l2Book", coin: "BTC", nSigFigs: 5 })
+            .then(() => seen.push("strict"));
+
+          socket.mockMessage(RESPONSES.subscriptionResponse("subscribe", { type: "l2Book", coin: "BTC", nSigFigs: 5 }));
+          await drain();
+          assertEquals(seen, ["strict"]);
+          socket.mockMessage(RESPONSES.subscriptionResponse("subscribe", { type: "l2Book", coin: "BTC" }));
+          await Promise.all([loose, strict]);
+          assertEquals(seen, ["strict", "loose"]);
+        });
+
+        test("an oldest request behind a post still matches through the id lookup", async () => {
+          const { socket, requester } = createRequester();
+          const post = requester.request("post", { type: "info" });
+          const sub = requester.request("subscribe", { type: "userFills", user: "0xabcdef" });
+          socket.mockMessage(RESPONSES.subscriptionResponse("subscribe", { user: "0xABCDEF", type: "userFills" }));
+          const result = (await sub) as { subscription: { user: string } };
+          assertEquals(result.subscription.user, "0xABCDEF");
+          socket.mockMessage(RESPONSES.info(1, { ok: true }));
+          assertEquals(await post, { ok: true });
         });
       });
 

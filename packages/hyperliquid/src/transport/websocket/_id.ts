@@ -7,6 +7,7 @@
 const HEX_REGEX = /^0x[0-9a-f]+$/i;
 /** Matches any uppercase ASCII letter; lets hex normalization skip `toLowerCase()` when already lowercase. */
 const HAS_UPPERCASE = /[A-Z]/;
+const isEnumerableOwn: (this: object, key: PropertyKey) => boolean = Object.prototype.propertyIsEnumerable;
 
 /** True when `str` is a `0x`-prefixed hex string. */
 function isHexString(str: string): boolean {
@@ -53,6 +54,62 @@ export function specificity(value: unknown): number {
     if (Object.hasOwn(value, key)) sum += specificity((value as Record<string, unknown>)[key]);
   }
   return sum;
+}
+
+/**
+ * True only when `requestToId(value) === JSON.stringify(normalized)`, for a `normalized` that is
+ * already {@linkcode normalize} output — decided by a structural walk instead of normalizing and
+ * serializing `value`.
+ *
+ * Deliberately conservative: it may answer `false` where the ids would still agree (a non-finite
+ * number or an `undefined` array slot on the normalized side serializes as `null`), never `true`
+ * where they differ. Types must match exactly, objects must carry the same own keys (key order is
+ * irrelevant: the id sorts them), and a string in `value` matches when it normalizes to the one in
+ * `normalized` (hex compared case-folded). A `true` here also implies
+ * `isSubset(normalized, value)`, so a caller can skip that check.
+ *
+ * @example
+ * ```ts ignore
+ * normalizedEquals({ coin: "BTC", type: "l2Book" }, { type: "l2Book", coin: "BTC" }); // => true
+ * normalizedEquals({ user: "0xab" }, { user: "0xAB" }); // => true
+ * normalizedEquals({ coin: "BTC" }, { coin: "BTC", nSigFigs: null }); // => false
+ * ```
+ */
+export function normalizedEquals(normalized: unknown, value: unknown): boolean {
+  if (typeof normalized === "string") {
+    if (typeof value !== "string") return false;
+    return (
+      normalized === value || (isHexString(value) && HAS_UPPERCASE.test(value) && value.toLowerCase() === normalized)
+    );
+  }
+  if (typeof normalized === "number" || typeof normalized === "boolean") {
+    // Non-finite numbers would serialize as `null`: refuse rather than reason about them.
+    return normalized === value && (typeof normalized === "boolean" || Number.isFinite(normalized));
+  }
+  if (normalized === null) return value === null;
+  if (typeof normalized !== "object" || typeof value !== "object" || value === null) return false;
+  if (Array.isArray(normalized)) {
+    if (!Array.isArray(value) || normalized.length !== value.length) return false;
+    for (let i = 0; i < normalized.length; i++) {
+      if (!normalizedEquals(normalized[i], value[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(value)) return false;
+  // A prototype other than Object.prototype/null could carry `toJSON` or getters the id would see.
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const a = normalized as Record<string, unknown>;
+  const b = value as Record<string, unknown>;
+  let count = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    // Enumerable own only: `normalize` reads `Object.keys`, so a hidden key would not be in the id.
+    if (!isEnumerableOwn.call(b, key) || !normalizedEquals(a[key], b[key])) return false;
+    count++;
+  }
+  // Same own-key count plus every key of `normalized` present means the same key set.
+  return Object.keys(b).length === count;
 }
 
 /**

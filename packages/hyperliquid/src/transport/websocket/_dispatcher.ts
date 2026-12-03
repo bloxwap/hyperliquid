@@ -11,7 +11,7 @@ import { TransportError } from "../_base.ts";
 import { DOMException_, Promise_ } from "../_polyfills.ts";
 import { redactSignature, UNSERIALIZABLE_REQUEST } from "../_redact.ts";
 import type { HyperliquidEventTarget, PostResponse, SubscribeUnsubscribeResponse } from "./_events.ts";
-import { isSubset, normalize, requestToId, specificity } from "./_id.ts";
+import { isSubset, normalize, normalizedEquals, requestToId, specificity } from "./_id.ts";
 import type { WebSocketQuota } from "./_quota.ts";
 import { exchangeWireJSON } from "../_wire.ts";
 import type { Runtime } from "../runtime.ts";
@@ -190,6 +190,17 @@ export class WebSocketDispatcher {
   private _echoCandidates: Map<string, Set<PendingRequest>> | undefined;
   private _lastEchoOrder = 0;
   /**
+   * Subscription entries in enqueue order, for the `_findByEcho` head probe. Settled entries are
+   * skipped lazily from `_echoHead` and compacted away once they outnumber the live ones, so a
+   * request that never settles cannot pin every later settled entry. (The head of `_queue`
+   * itself is unusable for this: a `Set` keeps deleted slots ahead of its first live entry until
+   * it rehashes, so reaching the head after a burst of settlements costs a scan.)
+   */
+  private _echoFifo: PendingRequest[] = [];
+  private _echoHead = 0;
+  /** Subscription entries currently queued; bounds `_echoFifo` against settled garbage. */
+  private _echoLive = 0;
+  /**
    * Bumped by every disconnect fan-out. `request` compares it across its own `socket.send` to
    * notice a close that fired synchronously inside the send — before its entry was queued, so
    * the fan-out had nothing of this request's to reject.
@@ -244,6 +255,9 @@ export class WebSocketDispatcher {
       this._posts.clear();
       this._byEchoId.clear();
       this._echoCandidates?.clear();
+      this._echoFifo = [];
+      this._echoHead = 0;
+      this._echoLive = 0;
       for (const entry of abandoned) {
         entry.reject(
           frameError(
@@ -489,6 +503,8 @@ export class WebSocketDispatcher {
     this._queue.add(entry);
     if (entry.echo !== undefined) {
       entry.echo.order = ++this._lastEchoOrder;
+      this._echoFifo.push(entry);
+      this._echoLive++;
       if (this._echoCandidates !== undefined) this._indexEcho(entry);
     }
     if (typeof entry.id === "number") {
@@ -503,6 +519,16 @@ export class WebSocketDispatcher {
   /** Removes a request from the queue and from the id indexes. Idempotent. */
   private _dequeue(entry: PendingRequest): void {
     if (!this._queue.delete(entry)) return;
+    if (entry.echo !== undefined) {
+      this._echoLive--;
+      const fifo = this._echoFifo;
+      if (fifo.length - this._echoHead > 2 * this._echoLive + 32) {
+        // More settled than live entries past the head: keep only the live ones, in order.
+        const queue = this._queue;
+        this._echoFifo = fifo.slice(this._echoHead).filter((pending) => queue.has(pending));
+        this._echoHead = 0;
+      }
+    }
     const candidateKey = entry.echo?.indexKey;
     if (candidateKey !== undefined) {
       const candidates = this._echoCandidates?.get(candidateKey);
@@ -522,6 +548,23 @@ export class WebSocketDispatcher {
     }
   }
 
+  /** The earliest-enqueued subscription entry still in flight, skipping settled ones. */
+  private _oldestSubscription(): PendingRequest | undefined {
+    const fifo = this._echoFifo;
+    let head = this._echoHead;
+    while (head < fifo.length && !this._queue.has(fifo[head]!)) head++;
+    if (head === fifo.length) {
+      // Everything enqueued so far has settled: start the next burst from an empty array.
+      if (head > 0) {
+        this._echoFifo = [];
+        this._echoHead = 0;
+      }
+      return undefined;
+    }
+    this._echoHead = head;
+    return fifo[head];
+  }
+
   /** Adds one subscription to the secondary subset index. */
   private _indexEcho(entry: PendingRequest): void {
     if (entry.echo === undefined) return;
@@ -536,7 +579,13 @@ export class WebSocketDispatcher {
   // ===========================================================================
 
   private _handleSubscriptionResponse(detail: SubscribeUnsubscribeResponse): void {
-    this._findByEcho(detail)?.resolve(detail);
+    const pending = this._findByEcho(detail);
+    if (pending === undefined) return;
+    // Dequeue at settlement rather than in the request's `finally` microtask: a frame delivered
+    // in the same task (a burst of echoes) must see the next in-flight request at the queue
+    // head, not this already-settled one, and an `open` flush must not resend its frame.
+    this._dequeue(pending);
+    pending.resolve(detail);
   }
 
   private _handlePostResponse(detail: PostResponse): void {
@@ -680,6 +729,16 @@ export class WebSocketDispatcher {
         if (pending.echo !== undefined) return pending;
       }
     }
+    // Head probe, ahead of the normalized lookup: the server answers in request order, so during
+    // a (re)subscribe burst the echo almost always belongs to the OLDEST in-flight subscription.
+    // When `normalizedEquals` proves the echo's normalized id equals that entry's id, the lookup
+    // below would pick it too — it is the earliest subscription in flight, hence the earliest of
+    // that id's bucket, and `normalizedEquals` implies the `isSubset` check. This spares the
+    // normalize-and-stringify and the subset walk on every echo whose key order differs from the
+    // SDK's sorted one, which is what the server's echoes (`type` first) look like. A mismatch
+    // falls through unchanged.
+    const head = this._oldestSubscription();
+    if (head !== undefined && normalizedEquals(head.echo!.request, echo)) return head;
     const normBucket = this._byEchoId.get(requestToId(echo));
     if (normBucket !== undefined) {
       for (let i = 0; i < normBucket.length; i++) {
