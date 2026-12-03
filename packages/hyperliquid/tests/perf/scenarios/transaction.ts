@@ -301,3 +301,128 @@ scenario({
     await client.prepareRequest((c) => orderFn(c, { orders: [order(0)], grouping: "na" }));
   },
 });
+
+// --- Request validation on non-canonical inputs -------------------------------
+// The compiled parse fast path answers already-canonical leaves with one predicate; inputs a
+// caller commonly passes in another shape (numeric `p`/`s`, numeric-string asset ids, checksummed
+// mixed-case addresses, uppercase cloids) are normalized inline by the same pipe actions valibot
+// runs. These scenarios measure that path in isolation (parse only, no signing), plus actions whose
+// schemas mix `Percent`, regex pipes, JSON transforms and unions, so a change that pushes them
+// back onto the full `v.parse` walk shows up here. (Import declarations are hoisted.)
+
+import {
+  ConvertToMultiSigUserRequest,
+  ModifyRequest,
+  OrderRequest,
+  SendAssetRequest,
+  TrailingStopRequest,
+  UsdClassTransferRequest,
+} from "@bloxwap/hyperliquid/api/exchange";
+import { parse } from "../../../src/_base.ts";
+
+const PARSE_ORDER_COUNT = 100;
+const CHECKSUMMED_ADDRESS = "0x563C175E6f11582f65D6d9E360A618699DEe14a9";
+
+scenario({
+  name: "transaction/parse_order_numeric_inputs",
+  group: "transaction",
+  description:
+    `parse() of a ${PARSE_ORDER_COUNT}-order action whose p/s are numbers and asset ids numeric strings ` +
+    "(normalized inline rather than by a full v.parse), per order",
+  unit: "order",
+  unitsPerIteration: PARSE_ORDER_COUNT,
+  iterations: 50,
+  setup: () => ({
+    action: {
+      type: "order",
+      orders: Array.from({ length: PARSE_ORDER_COUNT }, (_, i) => ({
+        a: String(i % 200),
+        b: i % 2 === 0,
+        p: 30000 + i * 0.5,
+        s: 0.001,
+        r: false,
+        t: { limit: { tif: "Gtc" } },
+      })),
+      grouping: "na",
+    },
+  }),
+  run: ({ action }: { action: unknown }) => {
+    parse(OrderRequest.entries.action, action);
+  },
+});
+
+/** One `[schema, input]` pair of {@linkcode MIXED_ACTIONS}. */
+type ParseCase = readonly [Parameters<typeof parse>[0], unknown];
+
+/** Valid actions whose inputs need normalizing, or whose schemas combine unions, regex pipes and transforms. */
+const MIXED_ACTIONS: readonly ParseCase[] = [
+  [
+    SendAssetRequest.entries.action,
+    {
+      type: "sendAsset",
+      signatureChainId: "0x66eee",
+      hyperliquidChain: "Mainnet",
+      destination: CHECKSUMMED_ADDRESS,
+      sourceDex: "",
+      destinationDex: "spot",
+      token: "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
+      amount: 12.5,
+      nonce: 1_700_000_000_000,
+    },
+  ],
+  [
+    ModifyRequest.entries.action,
+    {
+      type: "modify",
+      oid: "0x1234567890ABCDEF1234567890ABCDEF",
+      order: { a: 0, b: true, p: "30000", s: "0.1", r: false, t: { limit: { tif: "Gtc" } } },
+    },
+  ],
+  [
+    TrailingStopRequest.entries.action,
+    {
+      type: "trailingStop",
+      asset: 0,
+      isBuy: true,
+      sz: "0.1",
+      reduceOnly: false,
+      retracement: { pct: "1.5%" },
+      activationPx: null,
+    },
+  ],
+  [
+    UsdClassTransferRequest.entries.action,
+    {
+      type: "usdClassTransfer",
+      signatureChainId: "0x66eee",
+      hyperliquidChain: "Mainnet",
+      amount: `10 subaccount:${CHECKSUMMED_ADDRESS}`,
+      toPerp: true,
+      nonce: 1_700_000_000_000,
+    },
+  ],
+  [
+    ConvertToMultiSigUserRequest.entries.action,
+    {
+      type: "convertToMultiSigUser",
+      signatureChainId: "0x66eee",
+      hyperliquidChain: "Mainnet",
+      signers: JSON.stringify({ authorizedUsers: [CHECKSUMMED_ADDRESS], threshold: 1 }),
+      nonce: 1_700_000_000_000,
+    },
+  ],
+];
+
+scenario({
+  name: "transaction/parse_mixed_actions",
+  group: "transaction",
+  description:
+    "parse() of sendAsset (checksummed destination, numeric amount), modify (uppercase cloid), trailingStop " +
+    "(Percent), usdClassTransfer (regex amount) and convertToMultiSigUser (JSON signers), per action",
+  unit: "action",
+  unitsPerIteration: MIXED_ACTIONS.length,
+  iterations: 2000,
+  run: () => {
+    for (let i = 0; i < MIXED_ACTIONS.length; i++) parse(MIXED_ACTIONS[i]![0], MIXED_ACTIONS[i]![1]);
+  },
+});

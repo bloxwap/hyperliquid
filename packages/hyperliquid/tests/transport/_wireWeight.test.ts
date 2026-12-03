@@ -48,7 +48,10 @@ async function assertWeight(payload: unknown, weight: number): Promise<string> {
 test("rate-limited owned actions walk their batch once without parsing across fresh envelopes", async () => {
   const action = buildOrder({ orders: Array.from({ length: 1000 }, () => order) }).payload;
   const parse = JSON.parse;
-  const iterate = Array.prototype[Symbol.iterator];
+  const isArray = Array.isArray;
+  // The weight walk classifies every element exactly once; counting those checks stays
+  // valid whether the walker iterates with `for...of` or by index.
+  const elements = new Set<unknown>(action.orders as readonly unknown[]);
   let batchElementsVisited = 0;
   const parsed: string[] = [];
   const bodies: string[] = [];
@@ -60,13 +63,10 @@ test("rate-limited owned actions walk their batch once without parsing across fr
       return Response.json({ ok: true });
     },
   });
-  Array.prototype[Symbol.iterator] = function* () {
-    for (const value of iterate.call(this)) {
-      if (this === action.orders) batchElementsVisited++;
-      yield value;
-    }
-    return undefined;
-  };
+  Array.isArray = ((value: unknown): value is unknown[] => {
+    if (elements.has(value)) batchElementsVisited++;
+    return isArray(value);
+  }) as typeof Array.isArray;
   JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown): unknown => {
     if (text.includes('"orders"')) parsed.push(text);
     return parse(text, reviver);
@@ -79,7 +79,7 @@ test("rate-limited owned actions walk their batch once without parsing across fr
     }
   } finally {
     JSON.parse = parse;
-    Array.prototype[Symbol.iterator] = iterate;
+    Array.isArray = isArray;
   }
   expect(parsed).toEqual([]);
   expect(batchElementsVisited).toBe(1000);

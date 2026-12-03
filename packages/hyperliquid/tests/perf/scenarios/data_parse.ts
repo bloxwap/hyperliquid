@@ -142,3 +142,23 @@ scenario({
     await client.metaAndAssetCtxs();
   },
 });
+
+// --- Checksummed address --------------------------------------------------
+// `info_request_validated` with the user's address checksummed (mixed case), as wallets and
+// block explorers display it. The `Address` leaf lowercases it inline instead of handing the
+// whole request to `v.parse`; the gap to `info_request_validated` is that normalization.
+
+scenario({
+  name: "data/info_request_checksummed_address",
+  group: "data",
+  description:
+    "InfoClient.clearinghouseState() with a checksummed mixed-case address (lowercased by validation), per call",
+  unit: "request",
+  iterations: 5_000,
+  samples: 25,
+  warmupSamples: 5,
+  setup: () => infoClient({ clearinghouseState: {} }),
+  run: async ({ client }: { client: InfoClient }) => {
+    await client.clearinghouseState({ user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9" });
+  },
+});

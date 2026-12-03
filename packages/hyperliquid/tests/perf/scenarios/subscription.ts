@@ -286,3 +286,132 @@ scenario({
     restoreWebSocket();
   },
 });
+
+scenario({
+  name: "subscription/unlistened_channel_frame_dispatch_e2e",
+  group: "subscription",
+  description:
+    `A raw ${BOOK_LEVELS}-level l2Book frame on a channel with no listener (the transport only ` +
+    `subscribes trades): frames the server still pushes after an unsubscribe, or for another consumer`,
+  unit: "frame",
+  unitsPerIteration: FRAMES,
+  iterations: 1,
+  samples: 10,
+  setup: async (): Promise<FrameDispatchContext> => {
+    installMockWebSocket();
+    const transport = new WebSocketTransport({ url: "wss://perf.local/ws", quota: new WebSocketQuota() });
+    await transport.ready();
+    const socket = lastMockWebSocket();
+
+    const counter = { delivered: 0 };
+    const client = new SubscriptionClient({ transport });
+    await client.trades({ coin: "BTC" }, () => counter.delivered++);
+
+    const level = (i: number): { px: string; sz: string; n: number } => ({ px: `${30_000 + i}`, sz: "1.5", n: i % 7 });
+    const frameText = JSON.stringify({
+      channel: "l2Book",
+      data: {
+        coin: "BTC",
+        time: 1_700_000_000_000,
+        levels: [
+          Array.from({ length: BOOK_LEVELS }, (_, i) => level(i)),
+          Array.from({ length: BOOK_LEVELS }, (_, i) => level(i + BOOK_LEVELS)),
+        ],
+      },
+    });
+
+    return { transport, socket, counter, frameText };
+  },
+  run: ({ socket, counter, frameText }: FrameDispatchContext) => {
+    counter.delivered = 0;
+    for (let i = 0; i < FRAMES; i++) {
+      socket.dispatchEvent(new MessageEvent("message", { data: frameText }));
+    }
+    return { deliveredPerTick: counter.delivered / FRAMES };
+  },
+  teardown: ({ transport }: FrameDispatchContext) => {
+    transport.close();
+    restoreWebSocket();
+  },
+});
+
+/** Subscriptions in flight during the subscription-cap echo bursts. */
+const MAX_BURST_SUBSCRIPTIONS = 1000;
+
+/**
+ * Registers an echo-matching burst at the subscription cap: {@linkcode MAX_BURST_SUBSCRIPTIONS}
+ * subscribe requests in flight, then one subscriptionResponse per request, pre-serialized and
+ * delivered synchronously, so echoNsPerFrame is the frame parse plus the echo match rather than
+ * the harness's own stringify and microtask flushes (compare reconnect_resubscribe_burst).
+ *
+ * @param toEcho Turns one SDK subscribe frame into the `data` text the server echoes for it.
+ */
+function echoBurstScenario(name: string, shape: string, toEcho: (frame: string) => string): void {
+  scenario({
+    name,
+    group: "subscription",
+    description:
+      `Echo matching at the subscription cap: ${MAX_BURST_SUBSCRIPTIONS} subscribe requests in flight, then ` +
+      `their subscriptionResponse frames (${shape}), pre-serialized and dispatched back to back; the echo ` +
+      `phase alone is reported as echoNsPerFrame`,
+    unit: "echo",
+    unitsPerIteration: MAX_BURST_SUBSCRIPTIONS,
+    iterations: 1,
+    samples: 10,
+    warmupSamples: 2,
+    setup: () => {
+      installMockWebSocket();
+    },
+    run: async () => {
+      const transport = new WebSocketTransport({
+        url: "wss://perf.local/ws",
+        timeout: null,
+        quota: new WebSocketQuota(),
+      });
+      await transport.ready();
+      const socket = lastMockWebSocket();
+      const frames: string[] = [];
+      socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView): void => {
+        const text = String(data);
+        if (text === '{"method":"ping"}') {
+          queueMicrotask(() => socket.serverSend({ channel: "pong" }));
+          return;
+        }
+        frames.push(text);
+      };
+
+      const client = new SubscriptionClient({ transport });
+      const subs = Array.from({ length: MAX_BURST_SUBSCRIPTIONS }, (_, i) =>
+        client.l2Book({ coin: `BURST${i}` }, () => {}),
+      );
+      while (frames.length < MAX_BURST_SUBSCRIPTIONS) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+
+      const echoes = frames.map((frame) => `{"channel":"subscriptionResponse","data":${toEcho(frame)}}`);
+      const echoStart = performance.now();
+      for (let i = 0; i < echoes.length; i++) {
+        socket.dispatchEvent(new MessageEvent("message", { data: echoes[i] }));
+      }
+      const echoNs = (performance.now() - echoStart) * 1e6;
+
+      await Promise.all(subs);
+      transport.close();
+      return { echoNsPerFrame: echoNs / echoes.length, echoes: echoes.length };
+    },
+    teardown: () => {
+      restoreWebSocket();
+    },
+  });
+}
+
+// The mock's frames are the SDK's own wire text, so splicing them in is a verbatim echo.
+echoBurstScenario("subscription/resubscribe_echo_burst_1000", "verbatim", (frame) => frame);
+
+// The documented server echo lists `type` first and keeps the other fields after it, so it is not
+// byte-identical to the SDK's key-sorted frame and must be matched through normalization.
+echoBurstScenario("subscription/resubscribe_echo_burst_1000_server_order", "server key order", (frame) => {
+  const { method, subscription } = JSON.parse(frame) as { method: string; subscription: Record<string, unknown> };
+  const { type, ...rest } = subscription;
+  return JSON.stringify({ method, subscription: { type, ...rest } });
+});
