@@ -101,6 +101,17 @@ let eccLoader: () => Promise<unknown> = importTinySecp256k1;
 /** One validated WASM backend per loader so constructing multiple wallets skips repeated KAT checks. */
 let validatedEccLoader: (() => Promise<unknown>) | undefined;
 let validatedEccPromise: Promise<TinySecp256k1 | undefined> | undefined;
+/**
+ * `Date.now()` after which a FAILED load may be attempted again; `0` while the cached promise is
+ * pending or succeeded (a success is cached for the life of the process).
+ */
+let eccRetryAfter = 0;
+/**
+ * How long a failed load stays cached before a new wallet retries it. Long enough that a hard
+ * failure (module absent) does not re-run the import and known-answer check for every wallet in a
+ * burst, short enough that a transient failure does not pin the process to the JS backend.
+ */
+const ECC_RETRY_BACKOFF_MS = 5_000;
 
 /**
  * Internal test hook: swaps the `tiny-secp256k1` loader (pass `undefined` to restore the real
@@ -113,6 +124,7 @@ export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unkno
   eccLoader = loader ?? importTinySecp256k1;
   validatedEccLoader = undefined;
   validatedEccPromise = undefined;
+  eccRetryAfter = 0;
 }
 
 /**
@@ -121,16 +133,34 @@ export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unkno
  * signature does not match ({@linkcode acceptTinySecp256k1}). A `false` `isPrivate` for the user
  * key is NOT handled here — that is an invalid key, not a broken module, and throws rather than
  * falling back.
+ *
+ * A validated module is cached for the process. A failure is cached only for
+ * {@linkcode ECC_RETRY_BACKOFF_MS}: wallets created within that window reuse the `undefined`
+ * (and fall back to JS) without re-importing, and the first wallet created after it retries the
+ * load. A wallet that already settled keeps its backend either way.
  */
 function loadWasmBackend(): Promise<TinySecp256k1 | undefined> {
-  if (validatedEccLoader === eccLoader && validatedEccPromise !== undefined) return validatedEccPromise;
+  if (
+    validatedEccLoader === eccLoader &&
+    validatedEccPromise !== undefined &&
+    (eccRetryAfter === 0 || Date.now() < eccRetryAfter)
+  ) {
+    return validatedEccPromise;
+  }
   const loader = eccLoader;
   validatedEccLoader = loader;
-  validatedEccPromise = Promise.resolve()
+  eccRetryAfter = 0;
+  const promise: Promise<TinySecp256k1 | undefined> = Promise.resolve()
     .then(() => loader())
     .then((mod) => acceptTinySecp256k1(mod))
-    .catch(() => undefined);
-  return validatedEccPromise;
+    .catch(() => undefined)
+    .then((ecc) => {
+      // Only the attempt still cached may arm the retry; a test-hook swap may have replaced it.
+      if (ecc === undefined && validatedEccPromise === promise) eccRetryAfter = Date.now() + ECC_RETRY_BACKOFF_MS;
+      return ecc;
+    });
+  validatedEccPromise = promise;
+  return promise;
 }
 
 // ============================================================

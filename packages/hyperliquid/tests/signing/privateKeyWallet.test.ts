@@ -15,7 +15,7 @@
  * @module
  */
 
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { privateKeyToAccount } from "viem/accounts";
@@ -315,6 +315,50 @@ describe("private key wallet WASM fallback", () => {
     const fallback = createPrivateKeyWallet(WELL_KNOWN_KEY);
     await preloadPrivateKeyWallet(fallback);
     expect(await _privateKeyWalletBackend(fallback)).toBe("js");
+  });
+
+  test("a failed load is retried after the backoff; a success stays cached", async () => {
+    // The real module, loaded once up front so the flaky loader can hand it back.
+    const realModule = await import(/* @vite-ignore */ "tiny-secp256k1" as string);
+    let calls = 0;
+    let fail = true;
+    _setPrivateKeyBackendLoaderForTests(() => {
+      calls++;
+      return fail ? Promise.reject(new Error("transient")) : Promise.resolve(realModule);
+    });
+    const start = Date.now();
+    try {
+      // First wallet: load fails → JS fallback, and signing still matches viem.
+      const first = createPrivateKeyWallet(WELL_KNOWN_KEY);
+      expect(await _privateKeyWalletBackend(first)).toBe("js");
+      const args = { action: { ...CANCEL }, nonce: NONCE, isTestnet: true } as const;
+      expect(await signL1Action({ wallet: first, ...args })).toEqual(
+        await signL1Action({ wallet: privateKeyToAccount(WELL_KNOWN_KEY), ...args }),
+      );
+      expect(calls).toBe(1);
+
+      // Within the backoff: the failure is reused, no re-import.
+      fail = false;
+      const second = createPrivateKeyWallet(WELL_KNOWN_KEY);
+      expect(await _privateKeyWalletBackend(second)).toBe("js");
+      expect(calls).toBe(1);
+
+      // After the backoff: the next wallet retries and settles on WASM.
+      setSystemTime(new Date(start + 60_000));
+      const third = createPrivateKeyWallet(WELL_KNOWN_KEY);
+      expect(await _privateKeyWalletBackend(third)).toBe("wasm");
+      expect(calls).toBe(2);
+      // Settled wallets keep their backend.
+      expect(await _privateKeyWalletBackend(first)).toBe("js");
+
+      // A success is cached for good, even long after.
+      setSystemTime(new Date(start + 3_600_000));
+      const fourth = createPrivateKeyWallet(WELL_KNOWN_KEY);
+      expect(await _privateKeyWalletBackend(fourth)).toBe("wasm");
+      expect(calls).toBe(2);
+    } finally {
+      setSystemTime();
+    }
   });
 });
 
