@@ -33,8 +33,8 @@ export const FAST_REJECT: unique symbol = Symbol("fastReject");
 
 /**
  * A compiled fast-parse function: returns exactly what `v.parse` would return on success, or one of
- * the two sentinels. Compiled functions never produce a symbol as a successful output (schemas that
- * could are not compiled), so `typeof result === "symbol"` is the one-check "miss" test.
+ * the two sentinels. Misses are tested by identity against both sentinels: in JSC two `===` checks
+ * measured cheaper on the hot path than one `typeof result === "symbol"`.
  */
 type FastParseFn = (value: unknown) => unknown;
 
@@ -171,6 +171,10 @@ function compilePipe(pipe: readonly ValibotNode[]): FastParseFn | null {
   const base = compileNode(pipe[0]!);
   if (base === null) return null;
   steps.push(base);
+  // Validation-only tails (e.g. `pipe(UnsignedDecimal, check(...))`) are the hot shape: run their
+  // predicates directly instead of through one wrapper closure per step.
+  const checks: ((value: unknown) => boolean)[] = [];
+  let onlyValidations = true;
   for (let i = 1; i < pipe.length; i++) {
     const item = pipe[i]!;
     if (item.kind === "metadata") continue;
@@ -178,11 +182,14 @@ function compilePipe(pipe: readonly ValibotNode[]): FastParseFn | null {
       const fn = compileNode(item);
       if (fn === null) return null;
       steps.push(fn);
+      onlyValidations = false;
     } else if (item.kind === "validation") {
       const check = compilePipeValidation(item);
       if (check === null) return null;
+      checks.push(check);
       steps.push((val: unknown): unknown => (check(val) ? val : FAST_REJECT));
     } else if (item.kind === "transformation") {
+      onlyValidations = false;
       const fn = compilePipeTransformation(item);
       if (fn === null) return null;
       steps.push(fn);
@@ -191,11 +198,18 @@ function compilePipe(pipe: readonly ValibotNode[]): FastParseFn | null {
     }
   }
   if (steps.length === 1) return base;
+  if (onlyValidations && checks.length === 1) {
+    const c0 = checks[0]!;
+    return (value: unknown): unknown => {
+      const out = base(value);
+      return out === FAST_REJECT || out === FAST_FALLBACK || c0(out) ? out : FAST_REJECT;
+    };
+  }
   if (steps.length === 2) {
     const s1 = steps[1]!;
     return (value: unknown): unknown => {
       const out = base(value);
-      return typeof out === "symbol" ? out : s1(out);
+      return out === FAST_REJECT || out === FAST_FALLBACK ? out : s1(out);
     };
   }
   const len = steps.length;
@@ -203,7 +217,7 @@ function compilePipe(pipe: readonly ValibotNode[]): FastParseFn | null {
     let out = value;
     for (let i = 0; i < len; i++) {
       out = steps[i]!(out);
-      if (typeof out === "symbol") return out;
+      if (out === FAST_REJECT || out === FAST_FALLBACK) return out;
     }
     return out;
   };
@@ -386,7 +400,7 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
         const out = new Array<unknown>(len);
         for (let i = 0; i < len; i++) {
           const parsed = fns[i]!(value[i]);
-          if (typeof parsed === "symbol") return parsed;
+          if (parsed === FAST_REJECT || parsed === FAST_FALLBACK) return parsed;
           out[i] = parsed;
         }
         return out;
@@ -401,7 +415,7 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
         const out = new Array<unknown>(len);
         for (let i = 0; i < len; i++) {
           const parsed = itemFn(value[i]);
-          if (typeof parsed === "symbol") return parsed;
+          if (parsed === FAST_REJECT || parsed === FAST_FALLBACK) return parsed;
           out[i] = parsed;
         }
         return out;
@@ -498,7 +512,10 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
           const raw = obj[k];
           const kd = kinds[i]!;
           let parsed: unknown;
-          if (raw === undefined) {
+          if (kd === KIND_REQUIRED) {
+            if (raw === undefined && !(k in obj)) return FAST_REJECT;
+            parsed = parsers[i]!(raw);
+          } else if (raw === undefined) {
             if (kd === KIND_DEFAULT) {
               parsed = parsers[i]!(defaults[i]);
             } else if (!(k in obj)) {
@@ -514,7 +531,7 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
           } else {
             parsed = parsers[i]!(raw);
           }
-          if (typeof parsed === "symbol") return parsed;
+          if (parsed === FAST_REJECT || parsed === FAST_FALLBACK) return parsed;
           out[k] = parsed;
         }
         return out;
@@ -577,7 +594,7 @@ export function parse<const TSchema extends v.BaseSchema<unknown, unknown, v.Bas
       // Whatever threw will throw (or be reported) the same way under `v.parse`.
       result = FAST_FALLBACK;
     }
-    if (typeof result !== "symbol") return result as v.InferOutput<TSchema>;
+    if (result !== FAST_REJECT && result !== FAST_FALLBACK) return result as v.InferOutput<TSchema>;
   }
   try {
     return v.parse(schema, input);
