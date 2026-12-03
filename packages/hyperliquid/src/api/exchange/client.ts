@@ -495,6 +495,20 @@ function getSymbolConverter(config: ExchangeConfig): Promise<SymbolConverter> {
   return promise;
 }
 
+function hasAnyCoin(entries: readonly ({ coin?: string } | null | undefined)[]): boolean {
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i]?.coin !== undefined) return true;
+  }
+  return false;
+}
+
+function hasAnyModifyCoin(entries: readonly ({ order?: { coin?: string } } | null | undefined)[]): boolean {
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i]?.order?.coin !== undefined) return true;
+  }
+  return false;
+}
+
 /**
  * Resolves `coin` symbols on `entries` to raw asset IDs written into `assetKey`. Entries without
  * `coin` pass through unchanged (same object reference); entries with `coin` are copied with
@@ -507,11 +521,16 @@ async function resolveCoinRefs<E extends { coin?: string }>(
   entries: readonly E[],
   assetKey: "a" | "asset",
 ): Promise<E[]> {
-  if (entries.every((entry) => entry.coin === undefined)) return [...entries];
+  if (!hasAnyCoin(entries)) return [...entries];
   const converter = await getSymbolConverter(config);
-  return entries.map((entry) => {
+  const out = new Array<E>(entries.length);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
     const coin = entry.coin;
-    if (coin === undefined) return entry;
+    if (coin === undefined) {
+      out[i] = entry;
+      continue;
+    }
     const assetId = converter.getAssetId(coin);
     if (assetId === undefined) {
       throw new HyperliquidError(
@@ -519,9 +538,15 @@ async function resolveCoinRefs<E extends { coin?: string }>(
           'builder-dex asset ("dex:ASSET"), or outcome-market slug — or pass the raw asset ID instead.',
       );
     }
-    const rest = Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "coin" && key !== assetKey));
-    return { [assetKey]: assetId, ...rest } as E;
-  });
+    const rebuilt: Record<string, unknown> = { [assetKey]: assetId };
+    for (const key in entry) {
+      if (Object.hasOwn(entry, key) && key !== "coin" && key !== assetKey) {
+        rebuilt[key] = (entry as Record<string, unknown>)[key];
+      }
+    }
+    out[i] = rebuilt as E;
+  }
+  return out;
 }
 
 // ============================================================
@@ -984,7 +1009,7 @@ export class ExchangeClient<C extends ExchangeConfig = ExchangeSingleWalletConfi
    * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#modify-multiple-orders
    */
   batchModify(params: CoinBatchModifyParameters, opts?: BatchModifyOptions): Promise<BatchModifySuccessResponse> {
-    if (!Array.isArray(params.modifies) || params.modifies.every((m) => m?.order?.coin === undefined)) {
+    if (!Array.isArray(params.modifies) || !hasAnyModifyCoin(params.modifies)) {
       return batchModify(this.config, params as BatchModifyParameters, opts);
     }
     return resolveCoinRefs(
@@ -1063,7 +1088,7 @@ export class ExchangeClient<C extends ExchangeConfig = ExchangeSingleWalletConfi
    * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#cancel-order-s
    */
   cancel(params: CoinCancelParameters, opts?: CancelOptions): Promise<CancelSuccessResponse> {
-    if (!Array.isArray(params.cancels) || params.cancels.every((c) => c?.coin === undefined)) {
+    if (!Array.isArray(params.cancels) || !hasAnyCoin(params.cancels)) {
       return cancel(this.config, params as CancelParameters, opts);
     }
     return resolveCoinRefs(this.config, params.cancels, "a").then((cancels) =>
@@ -1106,7 +1131,7 @@ export class ExchangeClient<C extends ExchangeConfig = ExchangeSingleWalletConfi
     params: CoinCancelByCloidParameters,
     opts?: CancelByCloidOptions,
   ): Promise<CancelByCloidSuccessResponse> {
-    if (!Array.isArray(params.cancels) || params.cancels.every((c) => c?.coin === undefined)) {
+    if (!Array.isArray(params.cancels) || !hasAnyCoin(params.cancels)) {
       return cancelByCloid(this.config, params as CancelByCloidParameters, opts);
     }
     return resolveCoinRefs(this.config, params.cancels, "asset").then((cancels) =>
@@ -1677,7 +1702,7 @@ export class ExchangeClient<C extends ExchangeConfig = ExchangeSingleWalletConfi
    * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#place-an-order
    */
   order(params: CoinOrderParameters, opts?: OrderOptions): Promise<OrderSuccessResponse> {
-    if (!Array.isArray(params.orders) || params.orders.every((o) => o?.coin === undefined)) {
+    if (!Array.isArray(params.orders) || !hasAnyCoin(params.orders)) {
       return order(this.config, params as OrderParameters, opts);
     }
     return resolveCoinRefs(this.config, params.orders, "a").then((orders) =>

@@ -5,6 +5,16 @@
 
 /** Matches a `0x`-prefixed hex string. */
 const HEX_REGEX = /^0x[0-9a-f]+$/i;
+/** Matches any uppercase ASCII letter; lets hex normalization skip `toLowerCase()` when already lowercase. */
+const HAS_UPPERCASE = /[A-Z]/;
+
+/** True when `str` is a `0x`-prefixed hex string. */
+function isHexString(str: string): boolean {
+  if (str.length <= 2 || str.charCodeAt(0) !== 48 /* "0" */) return false;
+  const second = str.charCodeAt(1);
+  // 120 = 'x', 88 = 'X'
+  return (second === 120 || second === 88) && HEX_REGEX.test(str);
+}
 
 /**
  * Builds a stable string identifier from an arbitrary value: payloads with
@@ -33,7 +43,16 @@ export function requestToId(value: unknown): string {
  */
 export function specificity(value: unknown): number {
   if (typeof value !== "object" || value === null) return 1;
-  return Object.values(value).reduce((sum: number, item) => sum + specificity(item), 0);
+  if (Array.isArray(value)) {
+    let sum = 0;
+    for (let i = 0; i < value.length; i++) sum += specificity(value[i]);
+    return sum;
+  }
+  let sum = 0;
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) sum += specificity((value as Record<string, unknown>)[key]);
+  }
+  return sum;
 }
 
 /**
@@ -48,9 +67,8 @@ export function specificity(value: unknown): number {
 export function isSubset(subset: unknown, superset: unknown): boolean {
   // Strings: compare hex addresses case-insensitively, others strictly
   if (typeof subset === "string" && typeof superset === "string") {
-    return HEX_REGEX.test(subset) && HEX_REGEX.test(superset)
-      ? subset.toLowerCase() === superset.toLowerCase()
-      : subset === superset;
+    if (subset === superset) return true;
+    return isHexString(subset) && isHexString(superset) && subset.toLowerCase() === superset.toLowerCase();
   }
 
   // Primitives or type mismatch
@@ -60,31 +78,73 @@ export function isSubset(subset: unknown, superset: unknown): boolean {
 
   // Arrays: must match element by element
   if (Array.isArray(subset)) {
-    return (
-      Array.isArray(superset) &&
-      subset.length === superset.length &&
-      subset.every((item, i) => isSubset(item, superset[i]))
-    );
+    if (!Array.isArray(superset) || subset.length !== superset.length) return false;
+    for (let i = 0; i < subset.length; i++) {
+      if (!isSubset(subset[i], superset[i])) return false;
+    }
+    return true;
   }
 
   // Objects: all keys in subset must exist in superset with matching values
   const sub = subset as Record<string, unknown>;
   const sup = superset as Record<string, unknown>;
-  return Object.keys(sub).every((key) => key in sup && isSubset(sub[key], sup[key]));
+  for (const key in sub) {
+    if (!Object.hasOwn(sub, key)) continue;
+    if (!(key in sup) || !isSubset(sub[key], sup[key])) return false;
+  }
+  return true;
 }
 
 /** Recursively sorts object keys and lowercases hex strings. */
 export function normalize(value: unknown): unknown {
-  if (typeof value === "string" && HEX_REGEX.test(value)) {
-    return value.toLowerCase();
+  if (typeof value === "string") {
+    return isHexString(value) && HAS_UPPERCASE.test(value) ? value.toLowerCase() : value;
   }
   if (Array.isArray(value)) {
-    return value.map(normalize);
+    const len = value.length;
+    const out = new Array<unknown>(len);
+    for (let i = 0; i < len; i++) out[i] = normalize(value[i]);
+    return out;
   }
   if (typeof value === "object" && value !== null) {
+    const keys = Object.keys(value);
+    const len = keys.length;
+    if (len === 2) {
+      if (keys[0]! > keys[1]!) {
+        const tmp = keys[0]!;
+        keys[0] = keys[1]!;
+        keys[1] = tmp;
+      }
+    } else if (len === 3) {
+      let a = keys[0]!;
+      let b = keys[1]!;
+      let c = keys[2]!;
+      if (a > b) {
+        const t = a;
+        a = b;
+        b = t;
+      }
+      if (b > c) {
+        const t = b;
+        b = c;
+        c = t;
+        if (a > b) {
+          const t2 = a;
+          a = b;
+          b = t2;
+        }
+      }
+      keys[0] = a;
+      keys[1] = b;
+      keys[2] = c;
+    } else if (len > 3) {
+      keys.sort();
+    }
+    const obj = value as Record<string, unknown>;
     const result: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const item = normalize((value as Record<string, unknown>)[key]);
+    for (let i = 0; i < len; i++) {
+      const key = keys[i]!;
+      const item = normalize(obj[key]);
       // Drop `undefined`-valued keys, matching what `JSON.stringify` does to this object on its
       // way to the wire. Keeping them would leave the id and the echo carrying a field the server
       // never receives and so can never echo back — and `isSubset` requires every key of the

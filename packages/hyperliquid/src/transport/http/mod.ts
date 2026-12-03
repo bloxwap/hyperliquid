@@ -514,8 +514,13 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
   private readonly _retryOnRateLimit: { maxRetries: number; maxDelayMs: number } | null;
   /** Shared request-timeout scheduler: at most one armed native timer, however many requests are in flight. */
   private readonly _timeouts: abort.TimeoutWheel;
-  /** Memoized endpoint URLs, keyed by base and endpoint; mutating `apiUrl`/`rpcUrl` simply misses the cache. */
-  private readonly _urlCache: Map<string, URL>;
+  /** Last `apiUrl` string form resolved for {@linkcode _cachedInfoUrl} / {@linkcode _cachedExchangeUrl}. */
+  private _lastApiBase: string | undefined;
+  private _cachedInfoUrl: URL | undefined;
+  private _cachedExchangeUrl: URL | undefined;
+  /** Last `rpcUrl` string form resolved for {@linkcode _cachedExplorerUrl}. */
+  private _lastRpcBase: string | undefined;
+  private _cachedExplorerUrl: URL | undefined;
   /** Clock, scheduler, and jitter source, resolved once at construction. */
   private readonly _runtime: Runtime;
   /** The injected fetch; `undefined` calls the global `fetch` at request time (so late polyfills apply). */
@@ -538,7 +543,6 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
     this._rateLimit = resolveHttpRateLimit(options?.rateLimit, this.apiUrl, this._runtime);
     this._retryOnRateLimit = normalizeRetryOnRateLimit(options?.retryOnRateLimit);
     this._timeouts = new abort.TimeoutWheel(this._runtime);
-    this._urlCache = new Map();
   }
 
   /**
@@ -580,7 +584,7 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
     // Mirrors the wheel's own disabling rule, so a null/non-finite timeout costs no entry either.
     const hasTimeout = timeoutMs !== null && Number.isFinite(timeoutMs);
     const controller = hasSignal || hasTimeout ? new AbortController() : undefined;
-    const detachRelay = controller !== undefined && hasSignal ? abort.relay([signal, fetchSignal], controller) : noop;
+    const detachRelay = controller !== undefined && hasSignal ? abort.relay2(signal, fetchSignal, controller) : noop;
     let timeout: ReturnType<abort.TimeoutWheel["schedule"]> | undefined;
     // The one serialization of the payload — wire form, weight source, and error snapshot all
     // derive from it, so getters/proxies/toJSON run exactly once per request.
@@ -646,7 +650,8 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
         } else {
           weight = requestWeight(endpoint, (snapshot = JSON.parse(body)));
         }
-        await rateLimit.acquire(weight, controller?.signal);
+        if (controller?.signal.aborted) throw controller.signal.reason;
+        if (!rateLimit.tryAcquire(weight)) await rateLimit.acquire(weight, controller?.signal);
       }
 
       if (controller !== undefined && hasTimeout) timeout = this._timeouts.schedule(controller, timeoutMs);
@@ -786,14 +791,29 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
   }
 
   /** Memoized {@link buildEndpointUrl}: the result only changes when `apiUrl`/`rpcUrl` does. */
-  private _endpointUrl(base: string | URL, endpoint: string): URL {
-    const key = `${base}${endpoint}`;
-    let url = this._urlCache.get(key);
-    if (url === undefined) {
-      url = buildEndpointUrl(base, endpoint);
-      this._urlCache.set(key, url);
+  private _endpointUrl(base: string | URL, endpoint: "info" | "exchange" | "explorer"): URL {
+    const baseStr = typeof base === "string" ? base : base.href;
+    if (endpoint === "info") {
+      if (this._lastApiBase !== baseStr) {
+        this._lastApiBase = baseStr;
+        this._cachedInfoUrl = undefined;
+        this._cachedExchangeUrl = undefined;
+      }
+      return (this._cachedInfoUrl ??= buildEndpointUrl(base, "info"));
     }
-    return url;
+    if (endpoint === "exchange") {
+      if (this._lastApiBase !== baseStr) {
+        this._lastApiBase = baseStr;
+        this._cachedInfoUrl = undefined;
+        this._cachedExchangeUrl = undefined;
+      }
+      return (this._cachedExchangeUrl ??= buildEndpointUrl(base, "exchange"));
+    }
+    if (this._lastRpcBase !== baseStr) {
+      this._lastRpcBase = baseStr;
+      this._cachedExplorerUrl = undefined;
+    }
+    return (this._cachedExplorerUrl ??= buildEndpointUrl(base, "explorer"));
   }
 }
 

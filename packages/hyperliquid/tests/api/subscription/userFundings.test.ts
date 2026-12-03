@@ -24,6 +24,9 @@ runTest({
     }, 10_000);
 
     schemaCoverage(paramsSchema, params);
-    schemaCoverage(responseSchema, data, ["#/properties/isSnapshot/missing"]);
+    schemaCoverage(responseSchema, data, [
+      "#/properties/fundings/items/properties/nSamples/defined",
+      "#/properties/isSnapshot/missing",
+    ]);
   },
 });

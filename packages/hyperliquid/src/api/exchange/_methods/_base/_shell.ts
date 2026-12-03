@@ -4,6 +4,7 @@
  */
 
 import { HyperliquidError } from "../../../../_base.ts";
+import { getWalletAddressSync } from "../../../../signing/_abstractWallet.ts";
 import { getWalletAddress, type Signature } from "../../../../signing/mod.ts";
 import { race } from "../../../../transport/_abort.ts";
 import { registerExchangeWireRequest } from "../../../../transport/_wire.ts";
@@ -11,7 +12,7 @@ import type { ExchangeConfig } from "./_config.ts";
 import { admitBounded, assertDetachedAllowed, assertOrderedAllowed, reserveDispatch } from "./_dispatch.ts";
 import { assertSuccessResponse } from "./errors.ts";
 import { globalNonceManager } from "./_nonce.ts";
-import { withLock } from "./_semaphore.ts";
+import { isLocked, withLock } from "./_semaphore.ts";
 import { actionClock, assertExpiresAfterTimestamp, assertNonceTimestamp } from "./_timestamp.ts";
 import { configWallet } from "./_wallet.ts";
 
@@ -161,12 +162,12 @@ const dispatchChains = new Map<string, Promise<void>>();
  */
 export async function executeWithShell<T>(
   config: ExchangeConfig,
-  build: (nonce: number) => Promise<BuildResult>,
+  build: (nonce: number) => BuildResult | Promise<BuildResult>,
   signal?: AbortSignal,
   prepareOnly = false,
 ): Promise<T> {
   const leader = "wallet" in config ? configWallet(config) : config.signers[0];
-  const walletAddress = await getWalletAddress(leader);
+  const walletAddress = getWalletAddressSync(leader) ?? (await getWalletAddress(leader));
 
   // Serialize nonce allocation per (wallet × testnet); the dispatch policy controls delivery order.
   // The key string is cached per (wallet × transport); it is rebuilt only when the wallet's
@@ -187,6 +188,123 @@ export async function executeWithShell<T>(
   }
   if (signal?.aborted) throw signal.reason;
   const policy = config.dispatchPolicy;
+
+  // Fast path: default synchronous `globalNonceManager` with no active async mutex on `key`.
+  // Everything from policy check through nonce issuance and slot claiming is 100% synchronous
+  // SDK code, so single-threaded JS guarantees atomicity without allocating a Mutex or yielding.
+  if (config.nonceManager === undefined && !isLocked(key)) {
+    let limits: ReturnType<typeof admitBounded> | undefined;
+    if (prepareOnly) {
+      assertDetachedAllowed(key, policy);
+    } else if (typeof policy === "object") {
+      if (dispatchChains.has(key)) {
+        throw new HyperliquidError("Cannot mix ordered and bounded calls for an active signer/network");
+      }
+      limits = admitBounded(key, policy);
+    } else {
+      assertOrderedAllowed(key);
+    }
+
+    const now = actionClock(config.runtime);
+    const nonce = globalNonceManager.getNonce(key);
+    assertNonceTimestamp(nonce, now);
+
+    const bounded = limits === undefined ? undefined : reserveDispatch(key, nonce, limits);
+    const ordered = !prepareOnly && bounded === undefined;
+    const predecessor = ordered ? dispatchChains.get(key) : undefined;
+
+    // Zero-hop fast path when there is no predecessor, no bounded lane, and signing is synchronous
+    // (warmed raw key or `createFastLocalWallet`): no dispatch gate Promise, no Map churn, no extra awaits.
+    if (ordered && predecessor === undefined) {
+      const built = build(nonce);
+      if (!(built instanceof Promise)) {
+        const { action, signature, extras } = built;
+        if (signal?.aborted) throw signal.reason;
+        const expiresAfter = extras?.expiresAfter;
+        if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, now);
+        const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
+        registerExchangeWireRequest(request, action);
+        const response = await config.transport.request<T>("exchange", request, signal);
+        assertSuccessResponse(response);
+        return response;
+      }
+      // Async signer with no predecessor yet: claim our dispatch gate synchronously before yielding.
+      let openGate!: () => void;
+      const dispatched = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
+      dispatchChains.set(key, dispatched);
+      let response: Promise<T>;
+      try {
+        const { action, signature, extras } = await race(built, signal);
+        if (signal?.aborted) throw signal.reason;
+        const expiresAfter = extras?.expiresAfter;
+        const dispatchNow = actionClock(config.runtime);
+        assertNonceTimestamp(nonce, dispatchNow);
+        if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, dispatchNow);
+        const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
+        registerExchangeWireRequest(request, action);
+        response = config.transport.request<T>("exchange", request, signal);
+      } finally {
+        openGate();
+        if (dispatchChains.get(key) === dispatched) dispatchChains.delete(key);
+      }
+      const resolved = await response;
+      assertSuccessResponse(resolved);
+      return resolved;
+    }
+
+    if (prepareOnly) {
+      const built = build(nonce);
+      const { action, signature, extras } = built instanceof Promise ? await race(built, signal) : built;
+      if (signal?.aborted) throw signal.reason;
+      const expiresAfter = extras?.expiresAfter;
+      if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, actionClock(config.runtime));
+      const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
+      registerExchangeWireRequest(request, action);
+      signingContexts.set(request, { key, isTestnet });
+      return request as T;
+    }
+
+    let openGate!: () => void;
+    const dispatched = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    if (ordered) dispatchChains.set(key, dispatched);
+
+    let response: Promise<T> | undefined;
+    try {
+      const built = build(nonce);
+      const { action, signature, extras } = built instanceof Promise ? await race(built, signal) : built;
+      if (signal?.aborted) throw signal.reason;
+      const expiresAfter = extras?.expiresAfter;
+      if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, actionClock(config.runtime));
+      if (predecessor !== undefined) await race(predecessor, signal);
+      if (bounded !== undefined) await bounded.wait(signal);
+      {
+        const dispatchNow = actionClock(config.runtime);
+        assertNonceTimestamp(nonce, dispatchNow);
+        if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, dispatchNow);
+      }
+      const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
+      registerExchangeWireRequest(request, action);
+      response = config.transport.request<T>("exchange", request, signal);
+      if (bounded !== undefined) {
+        const resolved = await response;
+        assertSuccessResponse(resolved);
+        return resolved;
+      }
+    } finally {
+      if (predecessor !== undefined) await predecessor;
+      bounded?.release();
+      openGate();
+      if (dispatchChains.get(key) === dispatched) dispatchChains.delete(key);
+    }
+    const resolved = await response;
+    assertSuccessResponse(resolved);
+    return resolved;
+  }
+
   const box = await withLock(key, async () => {
     // --- Check the dispatch policy -----------------------------
     // Before nonce allocation, so a rejected call consumes no nonce. Under the lock, so the checks
@@ -230,14 +348,15 @@ export async function executeWithShell<T>(
     const pending = (async (): Promise<T> => {
       let response: Promise<T> | undefined;
       try {
-        const { action, signature, extras } = await race(build(nonce), signal);
+        const built = build(nonce);
+        const { action, signature, extras } = built instanceof Promise ? await race(built, signal) : built;
         if (signal?.aborted) throw signal.reason;
         const expiresAfter = extras?.expiresAfter;
         // Before the wire, in every mode. A seconds-scale or already-past expiry used to be
         // signed and posted under the ordered policy; bounded mode was the only check.
         if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, actionClock(config.runtime));
         if (prepareOnly) {
-          const request = { action, signature, nonce, ...extras };
+          const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
           registerExchangeWireRequest(request, action);
           signingContexts.set(request, { key, isTestnet });
           return request as T;
@@ -254,7 +373,7 @@ export async function executeWithShell<T>(
         // `transport.request` runs synchronously up to its first await, so wire order is fixed
         // here. It is assigned rather than awaited so the gate below opens on dispatch, not on
         // the response.
-        const request = { action, signature, nonce, ...extras };
+        const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
         registerExchangeWireRequest(request, action);
         response = config.transport.request<T>("exchange", request, signal);
         // A bounded slot stays reserved until the response settles: until then the request may

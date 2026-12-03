@@ -9,6 +9,7 @@ const responseSchema = typeToJsonSchema(sourceFile, "LiquidatableResponse");
 
 runTest({
   name: "liquidatable",
+  isTestnet: false,
   codeTestFn: async (_t, client) => {
     const data = await Promise.all([client.liquidatable()]);
 

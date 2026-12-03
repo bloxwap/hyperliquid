@@ -4,6 +4,7 @@
  * @module
  */
 
+import { CustomEvent_ } from "../_polyfills.ts";
 import type { ReconnectingWebSocket } from "./_reconnectingSocket.ts";
 
 /**
@@ -67,7 +68,7 @@ export class WebSocketConnectionEvents extends EventTarget {
   private _setState(state: WebSocketConnectionState): void {
     if (state === this._state) return;
     this._state = state;
-    this.dispatchEvent(new CustomEvent("connectionstatechange", { detail: state }));
+    this.dispatchEvent(new CustomEvent_("connectionstatechange", { detail: state }));
   }
 
   addEventListener<K extends keyof WebSocketConnectionEventMap>(

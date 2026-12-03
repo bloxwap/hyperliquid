@@ -23,17 +23,24 @@ const metadata = new WeakMap<object, ActionMetadata>();
 
 /** Copy before freezing so callers retain ownership of their input; preserve key order. */
 export function immutableCopy<T>(value: T): T {
-  if (Array.isArray(value)) return Object.freeze(value.map(immutableCopy)) as T;
-  if (value !== null && typeof value === "object") {
-    const copy: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value)) {
-      // Assignment is cheaper than defining each key; only `__proto__` needs an explicit own property.
-      if (key === "__proto__") Object.defineProperty(copy, key, { value: immutableCopy(child), enumerable: true });
-      else copy[key] = immutableCopy(child);
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      out[i] = immutableCopy(value[i]);
     }
-    return Object.freeze(copy) as T;
+    return Object.freeze(out) as T;
   }
-  return value;
+  const src = value as Record<string, unknown>;
+  const copy: Record<string, unknown> = {};
+  for (const key in src) {
+    if (!Object.hasOwn(src, key)) continue;
+    // Assignment is cheaper than defining each key; only `__proto__` needs an explicit own property.
+    if (key === "__proto__") Object.defineProperty(copy, key, { value: immutableCopy(src[key]), enumerable: true });
+    else copy[key] = immutableCopy(src[key]);
+  }
+  return Object.freeze(copy) as T;
 }
 
 /** Internal factory used by validated operation builders. */

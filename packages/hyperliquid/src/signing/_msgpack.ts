@@ -55,6 +55,21 @@ export class Adjusted {
 }
 
 /**
+ * Opaque marker wrapping already-serialized MessagePack bytes for a subtree.
+ * {@linkcode MsgpackWriter.valueL1} and {@linkcode MsgpackWriter.value} copy the bytes verbatim
+ * via {@linkcode MsgpackWriter.raw}, letting multi-sig encode an action once and splice it into
+ * both its inner and outer hash preimages without re-traversing or re-encoding the action tree.
+ *
+ * Only meaningful inside L1 action-hash preimages — never place it in a wire payload.
+ */
+export class RawMsgpack {
+  readonly bytes: Uint8Array;
+  constructor(/** The pre-encoded MessagePack bytes. */ bytes: Uint8Array) {
+    this.bytes = bytes;
+  }
+}
+
+/**
  * Input shape of {@linkcode MsgpackWriter.valueL1}. Superset of {@linkcode MsgpackValue}: the L1
  * normalization it applies inline also tolerates `undefined` properties (dropped), exotic objects such as
  * class instances and `Uint8Array` (encoded as maps of their own enumerable properties — the two-pass
@@ -70,6 +85,7 @@ export type L1Value =
   | null
   | undefined
   | Adjusted
+  | RawMsgpack
   | (Uint8Array & { readonly [key: string]: L1Value })
   | readonly L1Value[]
   | { readonly [key: string]: L1Value };
@@ -149,8 +165,12 @@ export class MsgpackWriter {
     }
     if (typeof value === "object") {
       const prototype = Object.getPrototypeOf(value);
-      if (prototype === null || prototype === Object.prototype) {
+      if (prototype === Object.prototype || prototype === null) {
         this.map(value as { readonly [key: string]: MsgpackValue });
+        return;
+      }
+      if (value instanceof RawMsgpack) {
+        this.raw(value.bytes);
         return;
       }
     }
@@ -208,23 +228,23 @@ export class MsgpackWriter {
       return;
     }
     if (typeof value === "object") {
+      // Plain objects are the overwhelming hot path: test prototype before `instanceof` checks.
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype === Object.prototype || prototype === null) {
+        this.mapL1(value as { readonly [key: string]: L1Value });
+        return;
+      }
+      if (value instanceof RawMsgpack) {
+        this.raw(value.bytes);
+        return;
+      }
       if (value instanceof Adjusted) {
         // Pre-normalized subtree: no `undefined`s remain and wide integers are already `bigint`,
         // so the strict path reproduces the two-pass bytes with no per-node checks.
         this.value(value.value);
         return;
       }
-      // `adjust` passes plain objects through and rebuilds every exotic one into a plain object; both
-      // end up encoded as a map of their own enumerable keys, so the fused path maps them all. The
-      // prototype only decides which `adjust` artifact the map must reproduce. (The cast only drops
-      // the array arm `Array.isArray` cannot narrow out of a readonly tuple union.)
-      const prototype = Object.getPrototypeOf(value);
-      const map = value as { readonly [key: string]: L1Value };
-      if (prototype === null || prototype === Object.prototype) {
-        this.mapL1(map);
-      } else {
-        this.mapL1Exotic(map);
-      }
+      this.mapL1Exotic(value as { readonly [key: string]: L1Value });
       return;
     }
     // Unreachable for objects (handled above); this is `undefined` in an array or at the root, a
@@ -261,9 +281,13 @@ export class MsgpackWriter {
       this.dataView.setUint32(this.offset, Math.floor(value / 2 ** 32));
       this.dataView.setUint32(this.offset + 4, value % 2 ** 32);
     } else {
-      // Preserves the original error surface: `BigInt()` rejects non-integers and
-      // `setBigUint64` rejects out-of-range values with the same `RangeError`s as before.
-      this.dataView.setBigUint64(this.offset, BigInt(value));
+      // Enforce the unsigned 64-bit invariant explicitly: `DataView.setBigUint64` silently wraps
+      // negative and >= 2^64 BigInts modulo 2^64 instead of throwing.
+      const big = BigInt(value);
+      if (big < 0n || big >= BIGINT_UINT64_MAX) {
+        throw new RangeError(`Value out of uint64 range: ${value}`);
+      }
+      this.dataView.setBigUint64(this.offset, big);
     }
     this.offset += 8;
   }
@@ -395,14 +419,36 @@ export class MsgpackWriter {
    */
   private string(value: string): void {
     const length = value.length;
+    if (length < 32) {
+      // Fast path for fixstr (over 95% of Hyperliquid action keys and values).
+      this.ensure(1 + length);
+      const start = this.offset;
+      const bodyAt = start + 1;
+      const buf = this.buffer;
+      for (let i = 0; i < length; i++) {
+        const c = value.charCodeAt(i);
+        if (c > 0x7f) {
+          this.offset = start;
+          const bytes = TEXT_ENCODER.encode(value);
+          this.stringHeader(bytes.length);
+          this.raw(bytes);
+          return;
+        }
+        buf[bodyAt + i] = c;
+      }
+      buf[start] = 0xa0 | length;
+      this.offset = bodyAt + length;
+      return;
+    }
     if (length >= 4294967296) {
       throw new Error("Cannot safely encode string with size larger than 32 bits");
     }
-    // Header sizes match {@linkcode stringHeader}: fixstr / str8 / str16 / str32.
-    const headerSize = length < 32 ? 1 : length < 256 ? 2 : length < 65536 ? 3 : 5;
+    // Header sizes match {@linkcode stringHeader}: str8 / str16 / str32.
+    const headerSize = length < 256 ? 2 : length < 65536 ? 3 : 5;
     this.ensure(headerSize + length);
     const start = this.offset;
     const bodyAt = start + headerSize;
+    const buf = this.buffer;
 
     for (let i = 0; i < length; i++) {
       const c = value.charCodeAt(i);
@@ -415,20 +461,18 @@ export class MsgpackWriter {
         this.raw(bytes);
         return;
       }
-      this.buffer[bodyAt + i] = c;
+      buf[bodyAt + i] = c;
     }
 
     // All ASCII: backpatch the header and commit the body.
-    if (headerSize === 1) {
-      this.buffer[start] = 0xa0 | length;
-    } else if (headerSize === 2) {
-      this.buffer[start] = 0xd9;
-      this.buffer[start + 1] = length;
+    if (headerSize === 2) {
+      buf[start] = 0xd9;
+      buf[start + 1] = length;
     } else if (headerSize === 3) {
-      this.buffer[start] = 0xda;
+      buf[start] = 0xda;
       this.dataView.setUint16(start + 1, length);
     } else {
-      this.buffer[start] = 0xdb;
+      buf[start] = 0xdb;
       this.dataView.setUint32(start + 1, length);
     }
     this.offset = bodyAt + length;
@@ -522,7 +566,8 @@ export class MsgpackWriter {
     } else {
       throw new Error("Cannot safely encode map with size larger than 32 bits");
     }
-    for (const key of keys) {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       this.string(key);
       this.value(value[key]);
     }
@@ -577,7 +622,8 @@ export class MsgpackWriter {
     } else {
       throw new Error("Cannot safely encode array with size larger than 32 bits");
     }
-    for (const entry of value) {
+    for (let i = 0; i < length; i++) {
+      const entry = value[i];
       this.valueL1(entry);
     }
   }
@@ -601,7 +647,8 @@ export class MsgpackWriter {
     this.ensure(headerSize);
     const headerAt = this.offset;
     this.offset += headerSize;
-    for (const key of keys) {
+    for (let i = 0; i < length; i++) {
+      const key = keys[i];
       const entry = value[key];
       if (entry === undefined) {
         // A compact cold-path call keeps JSC from enlarging every ordinary map's call frame.

@@ -31,8 +31,14 @@ const DISABLED_TIMEOUT: { reason: Error; cancel: () => void } = Object.freeze({
   cancel: noop,
 });
 
+/** Target that a {@linkcode TimeoutWheel} or abort relay can abort. */
+export interface AbortableTarget {
+  /** Aborts the target with an optional reason. */
+  abort(reason?: unknown): void;
+}
+
 /** A pending timeout: one node of the {@linkcode TimeoutWheel}'s deadline-sorted queue. */
-interface TimeoutEntry {
+class TimeoutEntry {
   /**
    * Monotonic due time, `runtime.monotonicNow() + ms` stamped at schedule time. A delay beyond 2^31-1 ms is
    * clamped to 1 ms up front, mirroring the runtime's own clamp (Bun/Node fire such timers almost
@@ -40,16 +46,34 @@ interface TimeoutEntry {
    * CLAMPED deadline is what keeps a covered re-arm from re-clamping into a 1 ms spin.
    */
   deadline: number;
-  /** Controller aborted at the deadline; released immediately when cancelled or fired. */
-  target: AbortController | undefined;
+  /** Target aborted at the deadline; released immediately when cancelled or fired. */
+  target: AbortableTarget | undefined;
   /**
    * Memoized abort reason, created lazily: a request that settles before its deadline never needs
    * it, and callers classify timeouts by reference (`error === timeout.reason`), so the abort and
    * every `reason` read must observe the same object.
    */
-  reason?: Error;
+  private _reason: Error | undefined;
   /** Set by `cancel()`: the remaining tombstone is skipped or removed during compaction. */
-  cancelled: boolean;
+  cancelled = false;
+  /** Bound cancel callback owned by the scheduling wheel (allocated once per wheel, not per entry). */
+  private readonly _onCancel: (entry: TimeoutEntry) => void;
+
+  constructor(deadline: number, target: AbortableTarget, onCancel: (entry: TimeoutEntry) => void) {
+    this.deadline = deadline;
+    this.target = target;
+    this._onCancel = onCancel;
+  }
+
+  /** Lazily-created, memoized `TimeoutError` reason for reference classification. */
+  get reason(): Error {
+    return (this._reason ??= new DOMException_("Signal timed out.", "TimeoutError"));
+  }
+
+  /** Withdraws this timeout entry from its wheel. */
+  cancel(): void {
+    this._onCancel(this);
+  }
 }
 
 /**
@@ -84,12 +108,15 @@ export class TimeoutWheel {
   private _timerDeadline: number;
   /** Clock and scheduler, resolved once at construction; deadlines read its monotonic time. */
   private readonly _runtime: Runtime;
+  /** Shared cancel callback handed to every entry, avoiding a closure allocation per schedule. */
+  private readonly _cancelEntry: (entry: TimeoutEntry) => void;
 
   constructor(runtime?: Partial<Runtime>) {
     this._runtime = resolveRuntime(runtime);
     this._entries = [];
     this._timer = undefined;
     this._timerDeadline = 0;
+    this._cancelEntry = (entry: TimeoutEntry): void => this._cancel(entry);
   }
 
   /**
@@ -99,14 +126,13 @@ export class TimeoutWheel {
    * `null` — and any non-finite value — disables the timeout: no queue entry, no timer, just
    * the shared frozen DISABLED_TIMEOUT handle.
    */
-  schedule(target: AbortController, ms: number | null): { reason: Error; cancel: () => void } {
+  schedule(target: AbortableTarget, ms: number | null): { readonly reason: Error; cancel(): void } {
     if (ms === null || !Number.isFinite(ms)) return DISABLED_TIMEOUT;
-    const entry: TimeoutEntry = {
-      deadline: this._runtime.monotonicNow() + (ms > MAX_TIMEOUT_DELAY_MS ? 1 : ms),
+    const entry = new TimeoutEntry(
+      this._runtime.monotonicNow() + (ms > MAX_TIMEOUT_DELAY_MS ? 1 : ms),
       target,
-      reason: undefined,
-      cancelled: false,
-    };
+      this._cancelEntry,
+    );
     // Sorted insert: inserting after existing equals keeps equal deadlines FIFO.
     const entries = this._entries;
     if (entries.length === 0 || entries[entries.length - 1]!.deadline <= entry.deadline) {
@@ -124,12 +150,7 @@ export class TimeoutWheel {
     // Re-arm only when the entry out-ranks the armed timer; a timer armed for an earlier-or-equal
     // deadline covers it — the callback fires first and re-arms for what remains.
     if (this._timer === undefined || this._timerDeadline > entry.deadline) this._rearm();
-    return {
-      get reason(): Error {
-        return (entry.reason ??= new DOMException_("Signal timed out.", "TimeoutError"));
-      },
-      cancel: (): void => this._cancel(entry),
-    };
+    return entry;
   }
 
   /** Withdraws a live entry without retaining its controller until an earlier deadline. */
@@ -208,7 +229,7 @@ export class TimeoutWheel {
       // re-reads the head each pass, and the trailing _rearm settles the timer state either way.
       // Trim before callbacks so a reentrant schedule sees an empty wheel after its final entry.
       this._trim();
-      target.abort((head.reason ??= new DOMException_("Signal timed out.", "TimeoutError")));
+      target.abort(head.reason);
     }
     this._rearm();
   }
@@ -240,8 +261,51 @@ export function race<T>(promise: Promise<T>, signal: AbortSignal | undefined): P
   return Promise.race([promise, aborted.promise]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
+/** Relays abort events from up to two signals into `target` without allocating a sources array. */
+export function relay2(
+  a: AbortSignal | null | undefined,
+  b: AbortSignal | null | undefined,
+  target: AbortableTarget,
+): () => void {
+  if (!a) {
+    if (!b) return noop;
+    if (b.aborted) {
+      target.abort(b.reason);
+      return noop;
+    }
+    const onB = (): void => target.abort(b.reason);
+    b.addEventListener("abort", onB, { once: true });
+    return () => b.removeEventListener("abort", onB);
+  }
+  if (!b) {
+    if (a.aborted) {
+      target.abort(a.reason);
+      return noop;
+    }
+    const onA = (): void => target.abort(a.reason);
+    a.addEventListener("abort", onA, { once: true });
+    return () => a.removeEventListener("abort", onA);
+  }
+  if (a.aborted) {
+    target.abort(a.reason);
+    return noop;
+  }
+  if (b.aborted) {
+    target.abort(b.reason);
+    return noop;
+  }
+  const onA = (): void => target.abort(a.reason);
+  const onB = (): void => target.abort(b.reason);
+  a.addEventListener("abort", onA, { once: true });
+  b.addEventListener("abort", onB, { once: true });
+  return () => {
+    a.removeEventListener("abort", onA);
+    b.removeEventListener("abort", onB);
+  };
+}
+
 /** Relays abort events from `sources` into `target` and returns a detach function. */
-export function relay(sources: (AbortSignal | null | undefined)[], target: AbortController): () => void {
+export function relay(sources: (AbortSignal | null | undefined)[], target: AbortableTarget): () => void {
   // Fast paths avoid allocating the detach controller: no sources means nothing to
   // relay, and a single source can be detached with `removeEventListener` instead.
   let single: AbortSignal | undefined;

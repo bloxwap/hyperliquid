@@ -98,6 +98,9 @@ function importTinySecp256k1(): Promise<unknown> {
 
 /** The loader the WASM backend uses; replaced only by tests through {@linkcode _setPrivateKeyBackendLoaderForTests}. */
 let eccLoader: () => Promise<unknown> = importTinySecp256k1;
+/** One validated WASM backend per loader so constructing multiple wallets skips repeated KAT checks. */
+let validatedEccLoader: (() => Promise<unknown>) | undefined;
+let validatedEccPromise: Promise<TinySecp256k1 | undefined> | undefined;
 
 /**
  * Internal test hook: swaps the `tiny-secp256k1` loader (pass `undefined` to restore the real
@@ -108,6 +111,8 @@ let eccLoader: () => Promise<unknown> = importTinySecp256k1;
  */
 export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unknown>) | undefined): void {
   eccLoader = loader ?? importTinySecp256k1;
+  validatedEccLoader = undefined;
+  validatedEccPromise = undefined;
 }
 
 /**
@@ -117,12 +122,15 @@ export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unkno
  * key is NOT handled here — that is an invalid key, not a broken module, and throws rather than
  * falling back.
  */
-async function loadWasmBackend(): Promise<TinySecp256k1 | undefined> {
-  try {
-    return acceptTinySecp256k1(await eccLoader());
-  } catch {
-    return undefined;
-  }
+function loadWasmBackend(): Promise<TinySecp256k1 | undefined> {
+  if (validatedEccLoader === eccLoader && validatedEccPromise !== undefined) return validatedEccPromise;
+  const loader = eccLoader;
+  validatedEccLoader = loader;
+  validatedEccPromise = Promise.resolve()
+    .then(() => loader())
+    .then((mod) => acceptTinySecp256k1(mod))
+    .catch(() => undefined);
+  return validatedEccPromise;
 }
 
 // ============================================================
@@ -208,10 +216,20 @@ function wasmBackend(ecc: TinySecp256k1, keyBytes: Uint8Array): Backend {
     address: addressFromPoint(point),
     sign: (digest: Uint8Array): Signature => {
       const { signature, recoveryId } = ecc.signRecoverable(digest, keyBytes);
+      if (
+        !(signature instanceof Uint8Array) ||
+        signature.length !== 64 ||
+        (recoveryId !== 0 && recoveryId !== 1) ||
+        (recoveryId & ~1) !== 0
+      ) {
+        throw new AbstractWalletError(
+          "tiny-secp256k1 returned a signature that cannot be recovered (expected 64 bytes and recovery id 0 or 1)",
+        );
+      }
       return {
         r: `0x${bytesToHex(signature.subarray(0, 32))}`,
         s: `0x${bytesToHex(signature.subarray(32, 64))}`,
-        v: (27 + (recoveryId & 1)) as 27 | 28,
+        v: (27 + recoveryId) as 27 | 28,
       };
     },
   };
@@ -231,10 +249,21 @@ function jsBackend(secp256k1: NobleSecp256k1, keyBytes: Uint8Array): Backend {
     address: addressFromPoint(secp256k1.getPublicKey(keyBytes, false)),
     sign: (digest: Uint8Array): Signature => {
       const recovered = secp256k1.sign(digest, keyBytes, { prehash: false, lowS: true, format: "recovered" });
+      const recoveryId = recovered[0];
+      if (
+        !(recovered instanceof Uint8Array) ||
+        recovered.length !== 65 ||
+        (recoveryId !== 0 && recoveryId !== 1) ||
+        (recoveryId & ~1) !== 0
+      ) {
+        throw new AbstractWalletError(
+          "@noble/curves returned a signature that cannot be recovered (expected 65 bytes and recovery id 0 or 1)",
+        );
+      }
       return {
         r: `0x${bytesToHex(recovered.subarray(1, 33))}`,
         s: `0x${bytesToHex(recovered.subarray(33, 65))}`,
-        v: (27 + (recovered[0] & 1)) as 27 | 28,
+        v: (27 + recoveryId) as 27 | 28,
       };
     },
   };
@@ -294,11 +323,13 @@ export function createPrivateKeyWallet(privateKey: `0x${string}`): AbstractWalle
   // loader failure has already fallen back, so the only rejection left is an invalid key, which
   // must surface identically on every signing call rather than be retried into a different error.
   let initPromise: Promise<Backend> | undefined;
+  let settledBackend: Backend | undefined;
   const init = (): Promise<Backend> => {
     initPromise ??= (async (): Promise<Backend> => {
       const ecc = await loadWasmBackend();
-      if (ecc !== undefined) return wasmBackend(ecc, keyBytes);
-      return jsBackend(await loadJsBackend(), keyBytes);
+      const backend = ecc !== undefined ? wasmBackend(ecc, keyBytes) : jsBackend(await loadJsBackend(), keyBytes);
+      settledBackend = backend;
+      return backend;
     })();
     return initPromise;
   };
@@ -316,8 +347,18 @@ export function createPrivateKeyWallet(privateKey: `0x${string}`): AbstractWalle
 
   const signer: Signer = {
     kind: "local-key",
-    async signDigest(digest: Uint8Array): Promise<Signature> {
-      return (await init()).sign(digest);
+    signDigestSync(digest: Uint8Array): Signature | undefined {
+      return settledBackend?.sign(digest);
+    },
+    signDigest(digest: Uint8Array): Promise<Signature> {
+      if (settledBackend !== undefined) {
+        try {
+          return Promise.resolve(settledBackend.sign(digest));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      }
+      return init().then((backend) => backend.sign(digest));
     },
     async signTypedData(args: TypedDataArgs): Promise<Signature> {
       // Reached only when the SDK's hand-rolled digest cannot encode the action; sign exactly as

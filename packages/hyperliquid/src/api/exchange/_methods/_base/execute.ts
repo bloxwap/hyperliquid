@@ -12,6 +12,7 @@ import {
   signMultiSigUserSigned,
   signUserSignedAction,
 } from "../../../../signing/mod.ts";
+import { signL1ActionSync } from "../../../../signing/_l1.ts";
 import { userSignedPrimaryType } from "../../../../signing/_userSigned.ts";
 import { Address, Hex, UnsignedInteger } from "../../../_schemas.ts";
 import type { ExchangeConfig } from "./_config.ts";
@@ -113,34 +114,56 @@ function executeL1ActionResolved<T>(
   // and checking it here is a few comparisons before any signature work.
   if (expiresAfter !== undefined) assertExpiresAfterTimestamp(expiresAfter, actionClock(config.runtime));
 
+  const extras =
+    vaultAddress === undefined && expiresAfter === undefined
+      ? undefined
+      : vaultAddress !== undefined && expiresAfter !== undefined
+        ? { vaultAddress, expiresAfter }
+        : vaultAddress !== undefined
+          ? { vaultAddress }
+          : { expiresAfter };
+
   return executeWithShell<T>(
     config,
-    async (nonce) => {
+    (nonce) => {
       const wireAction =
         action.type === "createVault" || action.type === "agentSendAsset" ? { ...action, nonce } : action;
       if ("wallet" in config) {
-        const signature = await signL1Action({
-          wallet: configWallet(config),
+        const wallet = configWallet(config);
+        const isTestnet = config.transport.isTestnet;
+        const syncSig = signL1ActionSync({
+          wallet,
           action: wireAction,
           nonce,
-          isTestnet: config.transport.isTestnet,
+          isTestnet,
           vaultAddress,
           expiresAfter,
         });
-        return { action: wireAction, signature, extras: { vaultAddress, expiresAfter } };
-      } else {
+        if (syncSig !== undefined) {
+          return { action: wireAction, signature: syncSig, extras };
+        }
+        return signL1Action({
+          wallet,
+          action: wireAction,
+          nonce,
+          isTestnet,
+          vaultAddress,
+          expiresAfter,
+        }).then((signature) => ({ action: wireAction, signature, extras }));
+      }
+      return resolveSignatureChainId(config).then(async (signatureChainId) => {
         const { action: wrapper, signature } = await signMultiSigL1({
           signers: config.signers,
           multiSigUser: config.multiSigUser,
-          signatureChainId: await resolveSignatureChainId(config),
+          signatureChainId,
           action: wireAction,
           nonce,
           isTestnet: config.transport.isTestnet,
           vaultAddress,
           expiresAfter,
         });
-        return { action: wrapper, signature, extras: { vaultAddress, expiresAfter } };
-      }
+        return { action: wrapper, signature, extras };
+      });
     },
     options?.signal,
     prepareOnly,

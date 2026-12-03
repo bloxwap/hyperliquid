@@ -7,13 +7,16 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   type AbstractWallet,
   getWalletAddress,
+  getWalletAddressSync,
   type Signature,
   signRawDigestBytes,
   signTypedData,
 } from "./_abstractWallet.ts";
-import { createL1AgentDigestBytes, createMultiSigDigestBytes } from "./_fastDigest.ts";
-import { createL1ActionHashBytes, preadjustL1Action, signL1InnerBytes } from "./_l1.ts";
-import { createUserSignedInnerDigestThunk, signUserSignedInner } from "./_userSigned.ts";
+import { createL1AgentDigestBytes, createMultiSigDigestBytes, parseHexChainId } from "./_fastDigest.ts";
+import { createL1ActionHashBytes, signL1InnerBytes } from "./_l1.ts";
+import { encodeL1ActionBytes } from "./_l1Cache.ts";
+import { RawMsgpack } from "./_msgpack.ts";
+import { buildMultiSigInner, createUserSignedInnerDigestThunk, signUserSignedInner } from "./_userSigned.ts";
 import type { UserSignedActionTypes } from "./_userSignedShape.ts";
 
 /** EIP-712 types for the multi-sig outer wrapper. Primary type first; `hyperliquidChain` leads it. */
@@ -91,25 +94,27 @@ async function signMultiSigOuter(args: {
     expiresAfter,
   });
 
-  // `signatureChainId` is a `0x`-prefixed hex string, so radix 16 is the only correct base here:
-  // radix 10 would parse it as `0` and silently sign under the wrong EIP-712 domain.
-  const chainId = parseInt(wrapper.signatureChainId, 16);
+  const chainId = parseHexChainId(wrapper.signatureChainId);
 
   // Fast path: a wallet that can sign a raw digest (viem local accounts expose `sign`) signs the
   // hand-rolled SendMultiSig digest directly and skips viem's whole EIP-712 encoding. The digest
   // is byte-identical — the differential test pins it against viem's `hashTypedData`. The thunk
   // keeps it lazy: wallets without the capability (those that can only sign remotely) fall through to the
   // unchanged typed-data path without paying for a digest they would discard. A chain ID that did
-  // not parse to a uint256 word falls through too: viem rejects it, while the hand-rolled digest
-  // would silently sign under the wrong domain.
+  // not parse strictly to a safe uint256 word, or an invalid nonce, falls through too: viem rejects
+  // it, while the hand-rolled digest would silently sign under the wrong domain.
   const fast =
-    Number.isSafeInteger(chainId) && chainId >= 0
+    chainId !== undefined && Number.isSafeInteger(nonce) && nonce >= 0
       ? await signRawDigestBytes({
           wallet: leader,
           digest: () => createMultiSigDigestBytes(multiSigActionHashBytes, nonce, wrapper.signatureChainId, isTestnet),
         })
       : undefined;
   if (fast !== undefined) return fast;
+
+  if (chainId === undefined) {
+    throw new RangeError(`Invalid signatureChainId: ${String(wrapper.signatureChainId)}`);
+  }
 
   return await signTypedData({
     wallet: leader,
@@ -225,19 +230,20 @@ export async function signMultiSigL1(args: {
   expiresAfter?: number;
 }): Promise<{ action: MultiSigAction; signature: Signature }> {
   // --- Resolve leader (outer signer) address ---------------
-  const outerSigner = await getWalletAddress(args.signers[0]);
+  const outerSigner = getWalletAddressSync(args.signers[0]) ?? (await getWalletAddress(args.signers[0]));
 
-  // --- Normalize the action once for both hashes -----------
+  // --- Encode the action ONCE for both hashes --------------
   // The action sits in two preimages — the inner payload every signer signs and the outer
-  // wrapper the leader signs. Adjust it up front and hand the marker to both, so the second
-  // hash reuses the adjusted subtree instead of re-traversing it. The wrapper that goes on
-  // the wire keeps the caller's original action object.
-  const adjustedAction = preadjustL1Action(args.action);
+  // wrapper the leader signs. Encode it once (or reuse cached bytes for an immutable SDK action)
+  // and splice the raw MessagePack bytes into both preimages instead of walking & encoding the
+  // action tree three times. The wrapper that goes on the wire keeps the caller's original action.
+  const encodedAction = new RawMsgpack(encodeL1ActionBytes(args.action));
+  const multiSigUserLower = args.multiSigUser.toLowerCase() as `0x${string}`;
 
   // --- Hash the inner payload (identical for every signer) -
   // Bytes end-to-end: the hash feeds straight into the per-signer digests without a hex round trip.
   const innerActionHashBytes = createL1ActionHashBytes({
-    action: [args.multiSigUser.toLowerCase(), outerSigner.toLowerCase(), adjustedAction],
+    action: [multiSigUserLower, outerSigner.toLowerCase(), encodedAction],
     nonce: args.nonce,
     vaultAddress: args.vaultAddress,
     expiresAfter: args.expiresAfter,
@@ -267,7 +273,7 @@ export async function signMultiSigL1(args: {
     signatureChainId: args.signatureChainId,
     signatures: innerSignatures,
     payload: {
-      multiSigUser: args.multiSigUser.toLowerCase() as `0x${string}`,
+      multiSigUser: multiSigUserLower,
       outerSigner,
       action: args.action,
     },
@@ -277,7 +283,7 @@ export async function signMultiSigL1(args: {
   const signature = await signMultiSigOuter({
     leader: args.signers[0],
     wrapper,
-    adjustedAction,
+    adjustedAction: encodedAction,
     nonce: args.nonce,
     isTestnet: args.isTestnet,
     vaultAddress: args.vaultAddress,
@@ -387,16 +393,23 @@ export async function signMultiSigUserSigned(args: {
   types: Record<string, readonly { name: string; type: string }[]>;
 }): Promise<{ action: MultiSigAction; signature: Signature }> {
   // --- Resolve leader (outer signer) address ---------------
-  const outerSigner = await getWalletAddress(args.signers[0]);
+  const outerSigner = getWalletAddressSync(args.signers[0]) ?? (await getWalletAddress(args.signers[0]));
 
   // --- Collect inner signatures from all signers -----------
-  // Every inner signer commits to the SAME digest, so share one memoized thunk: it computes at
-  // most once per call, and only if some signer can actually sign a raw digest.
+  // Build the multi-sig-extended inner pair ONCE and share it across all signers and the lazy digest
+  // thunk, avoiding N+1 object spreads and address lowercasings.
+  const inner = buildMultiSigInner({
+    action: args.action,
+    types: args.types,
+    multiSigUser: args.multiSigUser,
+    outerSigner,
+  });
   const innerDigestThunk = createUserSignedInnerDigestThunk({
     action: args.action,
     types: args.types,
     multiSigUser: args.multiSigUser,
     outerSigner,
+    inner,
   });
   const innerSignatures = await Promise.all(
     args.signers.map((signer) =>
@@ -407,6 +420,7 @@ export async function signMultiSigUserSigned(args: {
         multiSigUser: args.multiSigUser,
         outerSigner,
         digestThunk: innerDigestThunk,
+        inner,
       }),
     ),
   );
@@ -434,11 +448,17 @@ export async function signMultiSigUserSigned(args: {
   return { action: wrapper, signature };
 }
 
+/** Removes leading zeros from a `0x`-prefixed hex scalar without regex on the 15/16 common case. */
+function trimHexScalar(hex: `0x${string}`): `0x${string}` {
+  if (hex.charCodeAt(2) !== 48 /* '0' */) return hex;
+  let i = 3;
+  while (i < hex.length && hex.charCodeAt(i) === 48) i++;
+  return `0x${hex.slice(i)}` as `0x${string}`;
+}
+
 /** Removes leading zeros from signature `r` and `s` (required for multi-sig signatures). */
 export function trimSignature(sig: Signature): Signature {
-  return {
-    r: sig.r.replace(/^0x0+/, "0x") as `0x${string}`,
-    s: sig.s.replace(/^0x0+/, "0x") as `0x${string}`,
-    v: sig.v,
-  };
+  const r = trimHexScalar(sig.r);
+  const s = trimHexScalar(sig.s);
+  return { r, s, v: sig.v };
 }

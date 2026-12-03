@@ -62,7 +62,23 @@ function isDataError(r: unknown): r is ApiDataErrorResponse {
 export function isErrorResponse(
   r: unknown,
 ): r is ApiTopLevelErrorResponse | ApiBulkErrorResponse | ApiSingleErrorResponse | ApiDataErrorResponse {
-  return isTopLevelError(r) || isBulkError(r) || isSingleError(r) || isDataError(r);
+  if (typeof r !== "object" || r === null) return false;
+  const obj = r as {
+    status?: unknown;
+    response?: { type?: unknown; data?: { statuses?: unknown[]; status?: unknown; error?: unknown } };
+  };
+  if (obj.status === "err") return true;
+  const response = obj.response;
+  if (typeof response !== "object" || response === null) return false;
+  const data = response.data;
+  if (typeof data !== "object" || data === null) return false;
+  const statuses = data.statuses;
+  if (typeof response.type === "string" && Array.isArray(statuses)) {
+    for (let i = 0; i < statuses.length; i++) {
+      if (hasErrorField(statuses[i])) return true;
+    }
+  }
+  return hasErrorField(data.status) || hasErrorField(data);
 }
 
 // ============================================================

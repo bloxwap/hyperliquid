@@ -6,7 +6,7 @@
  */
 
 import * as v from "valibot";
-import { HyperliquidError } from "../_base.ts";
+import { FAST_ACCEPT, HyperliquidError } from "../_base.ts";
 
 // ============================================================
 // Number
@@ -48,49 +48,165 @@ function stringOrNumberUnion(): StringOrNumberSchema {
   return v.union([v.string(), v.number()]);
 }
 
+/**
+ * Clones a valibot schema's property descriptors with a short-circuited `~run` fast path.
+ * Preserves `type`, `pipe`, `options`, `expects`, and the lazy `~standard` getter so JSON Schema
+ * generation and introspection remain identical, while invalid or non-canonical inputs fall back
+ * to the original `~run` so Valibot issues and messages are unchanged.
+ */
+function withFastRun<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
+  base: TSchema,
+  accept: (value: unknown) => boolean,
+): TSchema {
+  type Run = TSchema["~run"];
+  const run = base["~run"].bind(base) as Run;
+  const fastRun = ((dataset: Parameters<Run>[0], config: Parameters<Run>[1]): ReturnType<Run> => {
+    const value = dataset.value;
+    if (accept(value)) {
+      return { typed: true, value } as ReturnType<Run>;
+    }
+    return run(dataset, config) as ReturnType<Run>;
+  }) as Run;
+  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(base);
+  descriptors["~run"] = { ...descriptors["~run"], value: fastRun };
+  const wrapped = Object.defineProperties({}, descriptors) as TSchema;
+  Object.defineProperty(wrapped, FAST_ACCEPT, { value: accept, enumerable: false });
+  return wrapped;
+}
+
+/** True when `value` is an already-normalized unsigned decimal string (no leading/trailing zeros or exponent). */
+function isCanonicalUnsignedDecimal(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const len = value.length;
+  if (len === 0) return false;
+  const first = value.charCodeAt(0);
+  if (first === 48 /* '0' */) {
+    if (len === 1) return true;
+    if (value.charCodeAt(1) !== 46 /* '.' */ || len === 2) return false;
+    if (value.charCodeAt(len - 1) === 48) return false; // trailing zero
+    for (let i = 2; i < len; i++) {
+      const c = value.charCodeAt(i);
+      if (c < 48 || c > 57) return false;
+    }
+    return true;
+  }
+  if (first < 49 || first > 57) return false; // must start with '1'-'9'
+  let dot = -1;
+  for (let i = 1; i < len; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 46 /* '.' */) {
+      if (dot !== -1 || i === len - 1) return false;
+      dot = i;
+    } else if (c < 48 || c > 57) {
+      return false;
+    }
+  }
+  return dot === -1 || value.charCodeAt(len - 1) !== 48;
+}
+
+/** True when `value` is an already-normalized signed decimal string (excluding `"-0"`). */
+function isCanonicalDecimal(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const len = value.length;
+  if (len === 0) return false;
+  let start = 0;
+  if (value.charCodeAt(0) === 45 /* '-' */) {
+    if (len === 1 || value === "-0") return false;
+    start = 1;
+  }
+  const first = value.charCodeAt(start);
+  if (first === 48 /* '0' */) {
+    if (len === start + 1) return start === 0; // "0" ok, "-0" rejected
+    if (value.charCodeAt(start + 1) !== 46 || len === start + 2) return false;
+    if (value.charCodeAt(len - 1) === 48) return false;
+    for (let i = start + 2; i < len; i++) {
+      const c = value.charCodeAt(i);
+      if (c < 48 || c > 57) return false;
+    }
+    return true;
+  }
+  if (first < 49 || first > 57) return false;
+  let dot = -1;
+  for (let i = start + 1; i < len; i++) {
+    const c = value.charCodeAt(i);
+    if (c === 46) {
+      if (dot !== -1 || i === len - 1) return false;
+      dot = i;
+    } else if (c < 48 || c > 57) {
+      return false;
+    }
+  }
+  return dot === -1 || value.charCodeAt(len - 1) !== 48;
+}
+
+/** True when `value` is a lowercase `0x`-prefixed hex string (with optional exact length). */
+function isLowerHex(value: unknown, exactLength?: number): boolean {
+  if (typeof value !== "string") return false;
+  const len = value.length;
+  if (exactLength !== undefined ? len !== exactLength : len < 3) return false;
+  if (value.charCodeAt(0) !== 48 /* '0' */ || value.charCodeAt(1) !== 120 /* 'x' */) return false;
+  for (let i = 2; i < len; i++) {
+    const c = value.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return false;
+  }
+  return true;
+}
+
 /** Unsigned decimal number as a string (e.g., "123.45"). */
 export const UnsignedDecimal = /* @__PURE__ */ (() => {
-  return v.pipe(
-    stringOrNumber(),
-    v.toString(),
-    v.string(), // HACK: for correct JSONSchema generation
-    v.transform((value) => normalizeDecimalString(value)),
-    v.regex(/^[0-9]+(\.[0-9]+)?$/),
+  return withFastRun(
+    v.pipe(
+      stringOrNumber(),
+      v.toString(),
+      v.string(), // HACK: for correct JSONSchema generation
+      v.transform((value) => normalizeDecimalString(value)),
+      v.regex(/^[0-9]+(\.[0-9]+)?$/),
+    ),
+    isCanonicalUnsignedDecimal,
   );
 })();
 export type UnsignedDecimal = v.InferOutput<typeof UnsignedDecimal>;
 
 /** Decimal number as a string, can be negative (e.g., "-123.45"). */
 export const Decimal = /* @__PURE__ */ (() => {
-  return v.pipe(
-    stringOrNumber(),
-    v.toString(),
-    v.string(), // HACK: for correct JSONSchema generation
-    v.transform((value) => normalizeDecimalString(value)),
-    v.regex(/^-?[0-9]+(\.[0-9]+)?$/),
+  return withFastRun(
+    v.pipe(
+      stringOrNumber(),
+      v.toString(),
+      v.string(), // HACK: for correct JSONSchema generation
+      v.transform((value) => normalizeDecimalString(value)),
+      v.regex(/^-?[0-9]+(\.[0-9]+)?$/),
+    ),
+    isCanonicalDecimal,
   );
 })();
 export type Decimal = v.InferOutput<typeof Decimal>;
 
 /** Safe integer number (>= Number.MIN_SAFE_INTEGER & <= Number.MAX_SAFE_INTEGER). */
 export const Integer = /* @__PURE__ */ (() => {
-  return v.pipe(
-    stringOrNumber(),
-    v.toNumber(),
-    v.number(), // HACK: for correct JSONSchema generation
-    v.safeInteger(),
+  return withFastRun(
+    v.pipe(
+      stringOrNumber(),
+      v.toNumber(),
+      v.number(), // HACK: for correct JSONSchema generation
+      v.safeInteger(),
+    ),
+    (value): boolean => typeof value === "number" && Number.isSafeInteger(value),
   );
 })();
 export type Integer = v.InferOutput<typeof Integer>;
 
 /** Unsigned safe integer number (>= 0 & <= Number.MAX_SAFE_INTEGER). */
 export const UnsignedInteger = /* @__PURE__ */ (() => {
-  return v.pipe(
-    stringOrNumber(),
-    v.toNumber(),
-    v.number(), // HACK: for correct JSONSchema generation
-    v.safeInteger(),
-    v.minValue(0),
+  return withFastRun(
+    v.pipe(
+      stringOrNumber(),
+      v.toNumber(),
+      v.number(), // HACK: for correct JSONSchema generation
+      v.safeInteger(),
+      v.minValue(0),
+    ),
+    (value): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
   );
 })();
 export type UnsignedInteger = v.InferOutput<typeof UnsignedInteger>;
@@ -144,17 +260,23 @@ function normalizeDecimalString(value: string): string {
   return sign === "-" && body !== "0" ? `-${body}` : body;
 }
 
+/** Maximum exponent magnitude expanded to plain digits; larger exponents stay unexpanded and fail validation cleanly instead of throwing RangeError/OOM in String.prototype.repeat. */
+const MAX_DECIMAL_EXPONENT = 1000;
+
 /**
  * Expand exponent notation (e.g. `"1e-8"`, `"1.5E+3"`) to plain decimal digits.
- * A string that is not exponent notation is returned unchanged.
+ * A string that is not exponent notation (or exceeds {@linkcode MAX_DECIMAL_EXPONENT}) is returned unchanged.
  */
 function expandExponentNotation(value: string): string {
   const match = value.match(/^(-?)([0-9]+)(?:\.([0-9]+))?[eE]([+-]?[0-9]+)$/);
   if (!match) return value;
   const [, sign, intPart, fracPart = "", expPart] = match;
 
+  const exp = Number(expPart);
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > MAX_DECIMAL_EXPONENT) return value;
+
   const digits = intPart + fracPart;
-  const point = intPart.length + Number(expPart); // decimal point position relative to `digits` start
+  const point = intPart.length + exp; // decimal point position relative to `digits` start
   if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
   if (point >= digits.length) return `${sign}${digits}${"0".repeat(point - digits.length)}`;
   return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
@@ -166,23 +288,26 @@ function expandExponentNotation(value: string): string {
 
 /** Hexadecimal string starting with "0x". */
 export const Hex = /* @__PURE__ */ (() => {
-  return v.pipe(
-    v.string(),
-    v.regex(/^0[xX][0-9a-fA-F]+$/),
-    v.transform((value) => value.toLowerCase() as `0x${string}`),
+  return withFastRun(
+    v.pipe(
+      v.string(),
+      v.regex(/^0[xX][0-9a-fA-F]+$/),
+      v.transform((value) => value.toLowerCase() as `0x${string}`),
+    ),
+    (value): boolean => isLowerHex(value),
   );
 })();
 export type Hex = v.InferOutput<typeof Hex>;
 
 /** Ethereum address (42 characters hex string). */
 export const Address = /* @__PURE__ */ (() => {
-  return v.pipe(Hex, v.length(42));
+  return withFastRun(v.pipe(Hex, v.length(42)), (value): boolean => isLowerHex(value, 42));
 })();
 export type Address = v.InferOutput<typeof Address>;
 
 /** Client order ID (34 characters hex string). */
 export const Cloid = /* @__PURE__ */ (() => {
-  return v.pipe(Hex, v.length(34));
+  return withFastRun(v.pipe(Hex, v.length(34)), (value): boolean => isLowerHex(value, 34));
 })();
 export type Cloid = v.InferOutput<typeof Cloid>;
 

@@ -37,6 +37,8 @@ import {
   AbstractWalletError,
   type DigestBytesCapable,
   SIGN_DIGEST_BYTES,
+  SIGN_DIGEST_PARSED,
+  type Signature,
 } from "./_abstractWallet.ts";
 import { acceptTinySecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
 
@@ -319,7 +321,7 @@ export async function createFastLocalWallet(
   // Those are not Ethereum signatures (`v` is only 27/28); sending them would authorize nothing
   // and point nowhere. `(recoveryId & ~1) === 0` is the overflow-bit check, and the strict
   // `0`/`1` test rejects values whose ToInt32 coercion would otherwise pass the mask.
-  const signDigestBytes = (digest: Uint8Array): `0x${string}` => {
+  const signDigestRaw = (digest: Uint8Array): { signature: Uint8Array; recoveryId: number } => {
     const { signature, recoveryId } = ecc.signRecoverable(digest, privateKeyBytes);
     if (
       !(signature instanceof Uint8Array) ||
@@ -331,16 +333,33 @@ export async function createFastLocalWallet(
         "tiny-secp256k1 returned a signature that cannot be recovered (expected 64 bytes and recovery id 0 or 1)",
       );
     }
+    return { signature, recoveryId };
+  };
+
+  const signDigestBytes = (digest: Uint8Array): `0x${string}` => {
+    const { signature, recoveryId } = signDigestRaw(digest);
     return `0x${bytesToHex(signature)}${(27 + (recoveryId & 1)).toString(16)}`;
   };
+
+  const signDigestParsed = (digest: Uint8Array): Signature => {
+    const { signature, recoveryId } = signDigestRaw(digest);
+    return {
+      r: `0x${bytesToHex(signature.subarray(0, 32))}`,
+      s: `0x${bytesToHex(signature.subarray(32, 64))}`,
+      v: (27 + recoveryId) as 27 | 28,
+    };
+  };
+
+  const signDigestBytesAsync = async (digest: Uint8Array): Promise<`0x${string}`> => signDigestBytes(digest);
 
   const account: AbstractViemLocalAccount & DigestBytesCapable = {
     address,
     async sign({ hash }: { hash: `0x${string}` }): Promise<`0x${string}`> {
       return signDigestBytes(hexToBytes(hash.slice(2)));
     },
-    // Bytes-level capability the L1 path prefers over hex `sign` (see SIGN_DIGEST_BYTES).
-    [SIGN_DIGEST_BYTES]: async (digest: Uint8Array): Promise<`0x${string}`> => signDigestBytes(digest),
+    // Bytes-level capability kept for direct callers/tests; L1 prefers SIGN_DIGEST_PARSED when unpatched.
+    [SIGN_DIGEST_BYTES]: signDigestBytesAsync,
+    [SIGN_DIGEST_PARSED]: { originalBytes: signDigestBytesAsync, sign: signDigestParsed },
     async signTypedData(params: never, _options?: unknown): Promise<`0x${string}`> {
       return (await viemDelegate()).signTypedData(params);
     },

@@ -11,7 +11,7 @@ import {
   signRawDigestBytes,
   signTypedData,
 } from "./_abstractWallet.ts";
-import { createUserSignedDigestBytes } from "./_fastDigest.ts";
+import { createUserSignedDigestBytes, parseHexChainId } from "./_fastDigest.ts";
 import { trimSignature } from "./_multiSig.ts";
 
 /** EIP-712 type definitions; the hash depends on key and field order. */
@@ -189,14 +189,17 @@ async function signUserSignedActionDigest(args: {
     }
   }
 
+  const chainId = parseHexChainId(action.signatureChainId);
+  if (chainId === undefined) {
+    throw new RangeError(`Invalid signatureChainId: ${String(action.signatureChainId)}`);
+  }
+
   return await signTypedData({
     wallet,
     domain: {
       name: "HyperliquidSignTransaction",
       version: "1",
-      // `signatureChainId` is a `0x`-prefixed hex string, so radix 16 is the only correct base here:
-      // radix 10 would parse it as `0` and silently sign under the wrong EIP-712 domain.
-      chainId: parseInt(action.signatureChainId, 16),
+      chainId,
       verifyingContract: "0x0000000000000000000000000000000000000000",
     },
     types,
@@ -211,7 +214,7 @@ async function signUserSignedActionDigest(args: {
  * and {@linkcode createUserSignedInnerDigestThunk} so the digest and any typed-data fallback can
  * never diverge.
  */
-function buildMultiSigInner(args: {
+export function buildMultiSigInner(args: {
   action: { signatureChainId: `0x${string}`; [key: string]: unknown };
   types: Record<string, readonly { name: string; type: string }[]>;
   multiSigUser: `0x${string}`;
@@ -221,12 +224,13 @@ function buildMultiSigInner(args: {
   types: Record<string, readonly { name: string; type: string }[]>;
 } {
   return {
-    // Inject fields for multi-sig; shared across signers of one action, see the memo above.
+    // Inject fields for multi-sig after spreading `args.action` so caller-provided keys cannot
+    // overwrite `payloadMultiSigUser` or `outerSigner`.
     types: getMultiSigExtendedTypes(args.types),
     action: {
+      ...args.action,
       payloadMultiSigUser: args.multiSigUser.toLowerCase(),
       outerSigner: args.outerSigner.toLowerCase(),
-      ...args.action,
     },
   };
 }
@@ -236,7 +240,8 @@ function buildMultiSigInner(args: {
  * commits to — they all sign the SAME digest, so the thunk computes it on first invocation and
  * memoizes. Invoked only for signers that can actually sign a raw digest (see
  * {@linkcode signUserSignedActionDigest}): when no signer can, the digest is never computed.
- * Package-internal — not re-exported from `mod.ts`.
+ * Each invocation returns an independent copy so a custom wallet mutating its digest buffer cannot
+ * corrupt subsequent signers. Package-internal — not re-exported from `mod.ts`.
  *
  * @param args The action, types, and multi-sig parameters (as passed to {@linkcode signUserSignedInner}).
  * @return A memoized thunk producing the 32-byte digest, or `undefined` when the shape is unsupported.
@@ -250,14 +255,19 @@ export function createUserSignedInnerDigestThunk(args: {
   multiSigUser: `0x${string}`;
   /** The leader address (address of the wallet that signs the outer wrapper). */
   outerSigner: `0x${string}`;
+  /** Prebuilt inner pair when already constructed by the caller. */
+  inner?: {
+    action: { signatureChainId: `0x${string}`; [key: string]: unknown };
+    types: Record<string, readonly { name: string; type: string }[]>;
+  };
 }): () => Uint8Array | undefined {
   let digest: Uint8Array | null | undefined;
   return () => {
     if (digest === undefined) {
-      const inner = buildMultiSigInner(args);
+      const inner = args.inner ?? buildMultiSigInner(args);
       digest = createUserSignedDigestBytes(inner.action, inner.types, inner.action.signatureChainId) ?? null;
     }
-    return digest ?? undefined;
+    return digest === null ? undefined : digest.slice();
   };
 }
 
@@ -290,8 +300,13 @@ export async function signUserSignedInner(args: {
    * the digest is computed per call.
    */
   digestThunk?: () => Uint8Array | undefined;
+  /** Prebuilt inner pair when already constructed by the caller. */
+  inner?: {
+    action: { signatureChainId: `0x${string}`; [key: string]: unknown };
+    types: Record<string, readonly { name: string; type: string }[]>;
+  };
 }): Promise<Signature> {
-  const inner = buildMultiSigInner(args);
+  const inner = args.inner ?? buildMultiSigInner(args);
   const signature = await signUserSignedActionDigest({
     wallet: args.signer,
     action: inner.action,

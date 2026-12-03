@@ -53,6 +53,7 @@ runTest({
       "#/anyOf/0/properties/order/properties/order/properties/orderType/enum/6",
       "#/anyOf/0/properties/order/properties/order/properties/orderType/enum/7",
       "#/anyOf/0/properties/order/properties/order/properties/orderType/enum/8",
+      "#/anyOf/0/properties/order/properties/order/properties/orderType/enum/9",
       "#/anyOf/0/properties/order/properties/order/properties/children/*",
       "#/anyOf/0/properties/order/properties/order/properties/tif/enum/5",
       "#/anyOf/0/properties/order/properties/status/enum/3",

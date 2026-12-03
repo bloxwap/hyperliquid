@@ -7,7 +7,7 @@
  * @module
  */
 
-import { frameEventType, frameFallbackEventType, isBareChannel, primaryFallbackChannel } from "./_routing.ts";
+import { type ChannelRoute, getChannelRoute, KEY_SEPARATOR } from "./_routing.ts";
 
 /**
  * Confirmation frame of a `subscribe` / `unsubscribe` request.
@@ -161,6 +161,20 @@ interface EventShell {
  */
 type Listeners = EventListenerOrEventListenerObject | EventListenerOrEventListenerObject[];
 
+/** Stored registration slot for a concrete event type (preserves `event.type` without re-concatenating). */
+interface EventSlot {
+  readonly type: string;
+  listeners: Listeners | undefined;
+}
+
+/** Per-channel dispatch table avoiding string concatenation and intern-cache lookups on every frame. */
+interface ChannelDispatch {
+  readonly route: ChannelRoute | undefined;
+  bare: EventSlot | undefined;
+  primary: Map<string, EventSlot> | undefined;
+  compound: Map<string, Map<string, EventSlot>> | undefined;
+}
+
 /**
  * Re-dispatches every frame as a typed event.
  *
@@ -169,46 +183,36 @@ type Listeners = EventListenerOrEventListenerObject | EventListenerOrEventListen
  * something is listening there, which keeps broadcast semantics for unroutable frames, unrouted
  * channels and unkeyed subscriptions.
  *
- * Dispatch is implemented with a direct listener map rather than `EventTarget.dispatchEvent`: a
- * `CustomEvent` per frame was the dominant cost of multi-subscription fan-out after routing already
- * cut invocations to one. Listeners still receive an object with `type` and `detail` (the only
- * fields they read); throws are swallowed per listener so one bad callback cannot starve the rest
- * or kill the process (Bun/Node raise uncaught listener errors, unlike the DOM).
+ * Dispatch is implemented with a direct per-channel table rather than `EventTarget.dispatchEvent`:
+ * a `CustomEvent` per frame and string-interned key composition were the dominant costs of
+ * multi-subscription fan-out after routing already cut invocations to one. Listeners still receive
+ * an object with `type` and `detail` (the only fields they read); throws are swallowed per listener
+ * so one bad callback cannot starve the rest or kill the process (Bun/Node raise uncaught listener
+ * errors, unlike the DOM).
  */
 export class HyperliquidEventTarget {
-  /**
-   * Channels that have had bare listeners (bit 1) or primary compound-route listeners (bit 2).
-   * One lookup tells a routed frame which fallback dispatches may be observed.
-   *
-   * Entries are never removed: the set exists only to skip a dispatch nobody would observe, so a
-   * stale entry costs one such dispatch, while a missing entry would silently drop frames. Growth
-   * is bounded by the number of channels.
-   */
-  private readonly _channelFallbacks: Map<string, number> = new Map();
+  /** Direct per-channel dispatch table: channel name -> bare, primary, and compound listener slots. */
+  private readonly _channels: Map<string, ChannelDispatch> = new Map();
 
   /**
-   * Live listeners per event type. The original listener reference is stored so
-   * `removeEventListener` can match by identity the way `EventTarget` does.
-   *
-   * A lone listener is stored unboxed and only promoted to an array on the second registration —
-   * one listener per routed type is the common case after `_routing.ts` keys the channel, and the
-   * unboxed form dispatches with a `typeof` check instead of a `Set` iterator. The arrays are
-   * copy-on-write (see {@linkcode _addTo} / {@linkcode _removeFrom}), which is what lets `_emit`
-   * iterate one by index with no defensive snapshot: a registration change during dispatch installs
-   * a new array and leaves the one being walked untouched.
+   * Lazily allocated map of `{ once: true }` wrappers (`type -> originalListener -> wrapper`),
+   * so `removeEventListener(type, originalListener)` can cancel an unfired once-listener and
+   * duplicate registrations with the same original listener are suppressed per `EventTarget`.
    */
-  private readonly _listeners = new Map<string, Listeners>();
+  private _onceWrappers: Map<string, Map<EventListenerOrEventListenerObject, EventListener>> | undefined;
 
   /**
    * Single recycled event shell. Filled in immediately before each listener call and valid only for
-   * the duration of that call — see {@linkcode EventShell}.
+   * the duration of that call — see {@linkcode EventShell}. Re-entrant `_emit` allocates a fresh
+   * shell while `_shellBusy` is true so nested dispatch cannot clobber the outer event.
    */
   private readonly _shell: EventShell = { type: "", detail: undefined };
+  private _shellBusy = false;
 
   /**
-   * Bumped by every registration change. `_emit` snapshots it and re-checks liveness only when it
-   * moves, so the common dispatch (nobody subscribes or unsubscribes from inside a callback) pays
-   * one integer compare per listener instead of a lookup.
+   * Bumped by every registration change. `_emitSlot` snapshots it and re-checks liveness only when
+   * it moves, so the common dispatch (nobody subscribes or unsubscribes from inside a callback)
+   * pays one integer compare per listener instead of a lookup.
    */
   private _generation = 0;
 
@@ -217,148 +221,297 @@ export class HyperliquidEventTarget {
     listener: ((event: HyperliquidEventMap[K]) => void) | EventListenerObject | null,
     options?: boolean | AddEventListenerOptions,
   ): void;
-  /** Records bare-channel registrations and stores the listener for direct dispatch. */
+  /** Registers `listener` in the direct per-channel dispatch table. */
   addEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
     options?: boolean | AddEventListenerOptions,
   ): void {
     if (listener === null) return;
-    if (isBareChannel(type)) this._channelFallbacks.set(type, (this._channelFallbacks.get(type) ?? 0) | 1);
-    else {
-      const channel = primaryFallbackChannel(type);
-      if (channel !== undefined) this._channelFallbacks.set(channel, (this._channelFallbacks.get(channel) ?? 0) | 2);
-    }
+
+    const existingOnce = this._onceWrappers?.get(type)?.get(listener);
+    if (existingOnce !== undefined) return; // already registered as a once-listener
 
     // `once` is rare on this path (the package never uses it for Hyperliquid frames) but the
-    // EventTarget contract still requires it: wrap so the first firing removes the wrapper.
+    // EventTarget contract still requires it: wrap so the first firing removes the wrapper, and
+    // track it so `removeEventListener(type, listener)` detaches it before firing.
     let registered: EventListenerOrEventListenerObject = listener;
     if (typeof options === "object" && options !== null && options.once === true) {
-      const onceWrapper: EventListener = (event: Event) => {
-        this.removeEventListener(type, onceWrapper);
+      if (this._hasRegistered(type, listener)) return; // already registered directly
+      const onceWrapper: EventListener = (event: Event): void => {
+        const byType = this._onceWrappers?.get(type);
+        if (byType !== undefined) {
+          byType.delete(listener);
+          if (byType.size === 0) this._onceWrappers!.delete(type);
+        }
+        this._removeRegistered(type, onceWrapper);
         if (typeof listener === "function") listener.call(this, event);
         else listener.handleEvent(event);
       };
+      this._onceWrappers ??= new Map();
+      let byType = this._onceWrappers.get(type);
+      if (byType === undefined) {
+        byType = new Map();
+        this._onceWrappers.set(type, byType);
+      }
+      byType.set(listener, onceWrapper);
       registered = onceWrapper;
     }
 
-    this._addTo(type, registered);
+    this._addRegistered(type, registered);
 
     // AbortSignal (when provided) detaches the same way EventTarget would.
     if (typeof options === "object" && options !== null && options.signal !== undefined) {
       const signal = options.signal;
       if (signal.aborted) {
-        this.removeEventListener(type, registered);
+        this.removeEventListener(type, listener);
         return;
       }
-      signal.addEventListener("abort", () => this.removeEventListener(type, registered), { once: true });
+      signal.addEventListener("abort", () => this.removeEventListener(type, listener), { once: true });
     }
+  }
+
+  /** Returns the existing slot for `type`, or `undefined` if none is registered. */
+  private _getSlot(type: string): EventSlot | undefined {
+    const sep1 = type.indexOf(KEY_SEPARATOR);
+    if (sep1 === -1) return this._channels.get(type)?.bare;
+    const channel = type.slice(0, sep1);
+    const dispatch = this._channels.get(channel);
+    if (dispatch === undefined) return undefined;
+    if (dispatch.route?.secondaryEvent !== undefined) {
+      const sep2 = type.indexOf(KEY_SEPARATOR, sep1 + 1);
+      if (sep2 !== -1) {
+        return dispatch.compound?.get(type.slice(sep1 + 1, sep2))?.get(type.slice(sep2 + 1));
+      }
+    }
+    return dispatch.primary?.get(type.slice(sep1 + 1));
+  }
+
+  /** Whether `listener` is currently registered in the slot for `type`. */
+  private _hasRegistered(type: string, listener: EventListenerOrEventListenerObject): boolean {
+    const entry = this._getSlot(type)?.listeners;
+    if (entry === undefined) return false;
+    return Array.isArray(entry) ? entry.indexOf(listener) !== -1 : entry === listener;
   }
 
   /**
    * Registers `listener` for `type`, ignoring an exact duplicate the way `EventTarget` does.
-   *
-   * Writes a fresh array rather than mutating in place so an in-flight `_emit` keeps walking the
-   * registration list it started with.
+   * Writes a fresh array rather than mutating in place so an in-flight `_emitSlot` keeps walking
+   * the registration list it started with.
    */
-  private _addTo(type: string, listener: EventListenerOrEventListenerObject): void {
-    const entry = this._listeners.get(type);
+  private _addRegistered(type: string, listener: EventListenerOrEventListenerObject): void {
+    const sep1 = type.indexOf(KEY_SEPARATOR);
+    const channel = sep1 === -1 ? type : type.slice(0, sep1);
+    let dispatch = this._channels.get(channel);
+    if (dispatch === undefined) {
+      dispatch = { route: getChannelRoute(channel), bare: undefined, primary: undefined, compound: undefined };
+      this._channels.set(channel, dispatch);
+    }
+
+    let slot: EventSlot | undefined;
+    if (sep1 === -1) {
+      slot = dispatch.bare;
+      if (slot === undefined) {
+        dispatch.bare = { type, listeners: listener };
+        this._generation++;
+        return;
+      }
+    } else if (dispatch.route?.secondaryEvent !== undefined) {
+      const sep2 = type.indexOf(KEY_SEPARATOR, sep1 + 1);
+      if (sep2 !== -1) {
+        const primaryKey = type.slice(sep1 + 1, sep2);
+        const secondaryKey = type.slice(sep2 + 1);
+        dispatch.compound ??= new Map();
+        let bySecondary = dispatch.compound.get(primaryKey);
+        if (bySecondary === undefined) {
+          bySecondary = new Map();
+          dispatch.compound.set(primaryKey, bySecondary);
+        }
+        slot = bySecondary.get(secondaryKey);
+        if (slot === undefined) {
+          bySecondary.set(secondaryKey, { type, listeners: listener });
+          this._generation++;
+          return;
+        }
+      } else {
+        const primaryKey = type.slice(sep1 + 1);
+        dispatch.primary ??= new Map();
+        slot = dispatch.primary.get(primaryKey);
+        if (slot === undefined) {
+          dispatch.primary.set(primaryKey, { type, listeners: listener });
+          this._generation++;
+          return;
+        }
+      }
+    } else {
+      const primaryKey = type.slice(sep1 + 1);
+      dispatch.primary ??= new Map();
+      slot = dispatch.primary.get(primaryKey);
+      if (slot === undefined) {
+        dispatch.primary.set(primaryKey, { type, listeners: listener });
+        this._generation++;
+        return;
+      }
+    }
+
+    const entry = slot.listeners;
     if (entry === undefined) {
-      this._listeners.set(type, listener);
+      slot.listeners = listener;
       this._generation++;
       return;
     }
     if (!Array.isArray(entry)) {
       if (entry === listener) return; // duplicate registration is a no-op
-      this._listeners.set(type, [entry, listener]);
+      slot.listeners = [entry, listener];
       this._generation++;
       return;
     }
     if (entry.indexOf(listener) !== -1) return;
-    this._listeners.set(type, [...entry, listener]);
+    slot.listeners = [...entry, listener];
     this._generation++;
   }
 
-  /** Whether `listener` is still registered for `type` right now. */
-  private _isLive(type: string, listener: EventListenerOrEventListenerObject): boolean {
-    const entry = this._listeners.get(type);
-    if (entry === undefined) return false;
-    return Array.isArray(entry) ? entry.indexOf(listener) !== -1 : entry === listener;
-  }
-
-  /** Removes a previously registered listener by identity. */
+  /** Removes a previously registered listener by identity (including `{ once: true }` listeners). */
   removeEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
     _options?: boolean | EventListenerOptions,
   ): void {
     if (listener === null) return;
-    const entry = this._listeners.get(type);
-    if (entry === undefined) return;
-
-    if (!Array.isArray(entry)) {
-      if (entry === listener) {
-        this._listeners.delete(type);
-        this._generation++;
+    const byType = this._onceWrappers?.get(type);
+    if (byType !== undefined) {
+      const wrapper = byType.get(listener);
+      if (wrapper !== undefined) {
+        byType.delete(listener);
+        if (byType.size === 0) this._onceWrappers!.delete(type);
+        this._removeRegistered(type, wrapper);
+        return;
       }
+    }
+    this._removeRegistered(type, listener);
+  }
+
+  /** Removes `listener` from its dispatch slot and cleans up empty maps. */
+  private _removeRegistered(type: string, listener: EventListenerOrEventListenerObject): void {
+    const sep1 = type.indexOf(KEY_SEPARATOR);
+    const channel = sep1 === -1 ? type : type.slice(0, sep1);
+    const dispatch = this._channels.get(channel);
+    if (dispatch === undefined) return;
+
+    let slot: EventSlot | undefined;
+    let primaryKey: string | undefined;
+    let secondaryKey: string | undefined;
+    if (sep1 === -1) {
+      slot = dispatch.bare;
+    } else if (dispatch.route?.secondaryEvent !== undefined) {
+      const sep2 = type.indexOf(KEY_SEPARATOR, sep1 + 1);
+      if (sep2 !== -1) {
+        primaryKey = type.slice(sep1 + 1, sep2);
+        secondaryKey = type.slice(sep2 + 1);
+        slot = dispatch.compound?.get(primaryKey)?.get(secondaryKey);
+      } else {
+        primaryKey = type.slice(sep1 + 1);
+        slot = dispatch.primary?.get(primaryKey);
+      }
+    } else {
+      primaryKey = type.slice(sep1 + 1);
+      slot = dispatch.primary?.get(primaryKey);
+    }
+    if (slot === undefined || slot.listeners === undefined) return;
+
+    const entry = slot.listeners;
+    if (!Array.isArray(entry)) {
+      if (entry !== listener) return;
+      slot.listeners = undefined;
+      if (sep1 === -1) {
+        dispatch.bare = undefined;
+      } else if (secondaryKey !== undefined) {
+        const bySecondary = dispatch.compound!.get(primaryKey!)!;
+        bySecondary.delete(secondaryKey);
+        if (bySecondary.size === 0) {
+          dispatch.compound!.delete(primaryKey!);
+          if (dispatch.compound!.size === 0) dispatch.compound = undefined;
+        }
+      } else {
+        dispatch.primary!.delete(primaryKey!);
+        if (dispatch.primary!.size === 0) dispatch.primary = undefined;
+      }
+      if (dispatch.bare === undefined && dispatch.primary === undefined && dispatch.compound === undefined) {
+        this._channels.delete(channel);
+      }
+      this._generation++;
       return;
     }
 
     const i = entry.indexOf(listener);
     if (i === -1) return;
-    // Copy-on-write: an `_emit` walking the old array must not see it shrink mid-dispatch.
-    if (entry.length === 2) this._listeners.set(type, entry[i === 0 ? 1 : 0]!);
-    else this._listeners.set(type, [...entry.slice(0, i), ...entry.slice(i + 1)]);
+    // Copy-on-write: an `_emitSlot` walking the old array must not see it shrink mid-dispatch.
+    if (entry.length === 2) slot.listeners = entry[i === 0 ? 1 : 0]!;
+    else slot.listeners = [...entry.slice(0, i), ...entry.slice(i + 1)];
     this._generation++;
   }
 
   /**
-   * Invokes every listener registered for `type` with a recycled shell carrying `detail`.
-   *
-   * The lone-listener case (the common one after per-coin routing) dispatches straight off the map
-   * entry. Multi-listener types walk their array by index: the array is copy-on-write, so a listener
-   * that adds or removes a registration mid-dispatch swaps in a new array and cannot make this loop
-   * skip or double-fire a sibling.
+   * Invokes every listener registered in `slot` with a recycled shell carrying `detail`.
+   * Re-entrant dispatches allocate a fresh shell so nested frames cannot clobber the outer event.
    */
-  private _emit(type: string, detail: unknown): void {
-    const entry = this._listeners.get(type);
+  private _emitSlot(slot: EventSlot, detail: unknown): void {
+    const entry = slot.listeners;
     if (entry === undefined) return;
 
-    const shell = this._shell;
-    shell.type = type;
-    shell.detail = detail;
+    const reused = !this._shellBusy;
+    let shell: EventShell;
+    if (reused) {
+      this._shellBusy = true;
+      shell = this._shell;
+      shell.type = slot.type;
+      shell.detail = detail;
+    } else {
+      shell = { type: slot.type, detail };
+    }
     // Cast: listeners are typed as CustomEvent handlers but only ever read `type`/`detail`.
     const event = shell as unknown as Event;
 
-    if (typeof entry === "function") {
-      try {
-        entry.call(this, event);
-      } catch {
-        // Swallowed: one bad listener (or one bad frame) must not abort the dispatch.
+    try {
+      if (typeof entry === "function") {
+        try {
+          entry.call(this, event);
+        } catch {
+          // Swallowed: one bad listener (or one bad frame) must not abort the dispatch.
+        }
+        return;
       }
-      return;
-    }
-    if (!Array.isArray(entry)) {
-      try {
-        entry.handleEvent(event);
-      } catch {
-        // Swallowed: see above.
+      if (!Array.isArray(entry)) {
+        try {
+          entry.handleEvent(event);
+        } catch {
+          // Swallowed: see above.
+        }
+        return;
       }
-      return;
-    }
 
-    const generation = this._generation;
-    for (let i = 0; i < entry.length; i++) {
-      const listener = entry[i]!;
-      // An earlier callback in this same dispatch may have unsubscribed this one; `EventTarget`
-      // would not deliver to it. The generation check keeps the common case (no registration
-      // change mid-dispatch) at one integer compare.
-      if (this._generation !== generation && !this._isLive(type, listener)) continue;
-      try {
-        if (typeof listener === "function") listener.call(this, event);
-        else listener.handleEvent(event);
-      } catch {
-        // Swallowed: one bad listener must not starve the remaining ones.
+      const generation = this._generation;
+      for (let i = 0; i < entry.length; i++) {
+        const listener = entry[i]!;
+        // An earlier callback in this same dispatch may have unsubscribed this one; `EventTarget`
+        // would not deliver to it. The generation check keeps the common case (no registration
+        // change mid-dispatch) at one integer compare.
+        if (this._generation !== generation) {
+          const current = slot.listeners;
+          if (current === undefined) continue;
+          if (Array.isArray(current) ? current.indexOf(listener) === -1 : current !== listener) continue;
+        }
+        try {
+          if (typeof listener === "function") listener.call(this, event);
+          else listener.handleEvent(event);
+        } catch {
+          // Swallowed: one bad listener must not starve the remaining ones.
+        }
+      }
+    } finally {
+      if (reused) {
+        shell.detail = undefined;
+        this._shellBusy = false;
       }
     }
   }
@@ -385,26 +538,44 @@ export class HyperliquidEventTarget {
     }
 
     if (isHyperliquidEvent(msg)) {
-      // Routed first, then the channel itself unless nothing has ever listened there. A routing
-      // mistake can therefore only ever cost an extra discarded call, never a missed frame.
-      const routed = frameEventType(msg.channel, msg.data);
-      if (routed !== undefined) {
-        // Resolve both routes before user callbacks can mutate the shared frame data. Skip
-        // primary fallback computation entirely unless a subscription has requested it.
+      const channel = msg.channel;
+      const dispatch = this._channels.get(channel);
+      if (dispatch === undefined) return;
+      const payload = msg.data;
+      const route = dispatch.route;
+      if (route !== undefined) {
         const generation = this._generation;
-        let fallbacks = this._channelFallbacks.get(msg.channel) ?? 0;
-        const fallback = (fallbacks & 2) === 0 ? undefined : frameFallbackEventType(msg.channel, msg.data);
-        this._emit(routed, msg.data);
-        if (fallback !== undefined && fallback !== routed) this._emit(fallback, msg.data);
-        // Keep existing behavior if a callback registered a bare-channel listener mid-frame.
-        if (this._generation !== generation) fallbacks = this._channelFallbacks.get(msg.channel) ?? 0;
-        if ((fallbacks & 1) === 0) return;
+        const key = route.fromEvent(payload);
+        if (key !== undefined) {
+          if (route.secondaryEvent !== undefined) {
+            // Read both discriminators before any user callback can mutate the shared payload.
+            const secondary = route.secondaryEvent(payload);
+            if (secondary !== undefined && dispatch.compound !== undefined) {
+              const compoundSlot = dispatch.compound.get(key)?.get(secondary);
+              if (compoundSlot !== undefined) this._emitSlot(compoundSlot, payload);
+            }
+            if (dispatch.primary !== undefined) {
+              const primarySlot = dispatch.primary.get(key);
+              if (primarySlot !== undefined) this._emitSlot(primarySlot, payload);
+            }
+          } else if (dispatch.primary !== undefined) {
+            const primarySlot = dispatch.primary.get(key);
+            if (primarySlot !== undefined) this._emitSlot(primarySlot, payload);
+          }
+        }
+        // Keep existing behavior if a routed callback registered/removed a bare-channel listener mid-frame.
+        const bare = (this._generation === generation ? dispatch : this._channels.get(channel))?.bare;
+        if (bare !== undefined) this._emitSlot(bare, payload);
+        return;
       }
-      this._emit(msg.channel, msg.data);
+      const bare = dispatch.bare;
+      if (bare !== undefined) this._emitSlot(bare, payload);
     } else if (isExplorerBlockEvent(msg)) {
-      this._emit("explorerBlock_", msg);
+      const bare = this._channels.get("explorerBlock_")?.bare;
+      if (bare !== undefined) this._emitSlot(bare, msg);
     } else if (isExplorerTxsEvent(msg)) {
-      this._emit("explorerTxs_", msg);
+      const bare = this._channels.get("explorerTxs_")?.bare;
+      if (bare !== undefined) this._emitSlot(bare, msg);
     }
   }
 }

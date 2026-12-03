@@ -19,8 +19,13 @@ const keys = new Set(["action", "signature", "nonce", "vaultAddress", "expiresAf
  * @param action The SDK-owned immutable action.
  */
 export function registerImmutableWireAction(action: Readonly<Record<string, unknown>>): void {
-  if (Object.values(action).some((value) => Array.isArray(value) && value.length >= 8)) {
-    actions.set(action, {});
+  for (const key in action) {
+    if (!Object.hasOwn(action, key)) continue;
+    const value = action[key];
+    if (Array.isArray(value) && value.length >= 8) {
+      actions.set(action, {});
+      return;
+    }
   }
 }
 
@@ -59,20 +64,20 @@ export function exchangeWireJSON(payload: unknown, billing?: ExchangeWireWeight)
   if (record === undefined) return undefined;
   if (Object.getPrototypeOf(payload) !== Object.prototype || "toJSON" in payload || "toJSON" in Array.prototype)
     return undefined;
-  const descriptors = Object.getOwnPropertyDescriptors(payload);
   const names = Object.keys(payload);
-  if (
-    names[0] !== "action" ||
-    descriptors.action?.value !== record.action ||
-    descriptors.signature?.value !== record.signature
-  )
-    return undefined;
+  if (names[0] !== "action") return undefined;
+  const actionDescriptor = Object.getOwnPropertyDescriptor(payload, "action");
+  const signatureDescriptor = Object.getOwnPropertyDescriptor(payload, "signature");
+  if (actionDescriptor?.value !== record.action || signatureDescriptor?.value !== record.signature) return undefined;
   const signature = record.signature;
   if (Object.getPrototypeOf(signature) !== Object.prototype || "toJSON" in signature) return undefined;
-  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(signature))) {
+  const sigNames = Object.keys(signature);
+  for (let i = 0; i < sigNames.length; i++) {
+    const descriptor = Object.getOwnPropertyDescriptor(signature, sigNames[i]!);
     // An accessor or an object could run code during serialization that mutates a later
     // envelope field. Decline before invoking it, preserving native read order exactly.
     if (
+      descriptor === undefined ||
       !("value" in descriptor) ||
       (descriptor.value !== null && typeof descriptor.value === "object") ||
       typeof descriptor.value === "function" ||
@@ -81,9 +86,16 @@ export function exchangeWireJSON(payload: unknown, billing?: ExchangeWireWeight)
       return undefined;
   }
   const metadata: Record<string, unknown> = {};
-  for (const name of names) {
-    const descriptor = descriptors[name];
-    if (!keys.has(name) || !("value" in descriptor)) return undefined;
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]!;
+    if (!keys.has(name)) return undefined;
+    const descriptor =
+      name === "action"
+        ? actionDescriptor
+        : name === "signature"
+          ? signatureDescriptor
+          : Object.getOwnPropertyDescriptor(payload, name);
+    if (descriptor === undefined || !("value" in descriptor)) return undefined;
     if (name !== "action") {
       if (
         name !== "signature" &&
@@ -134,12 +146,18 @@ export function exchangeWeight(payload: unknown): number {
 function maxArrayLength(value: unknown): number {
   if (Array.isArray(value)) {
     let max = value.length;
-    for (const item of value) max = Math.max(max, maxArrayLength(item));
+    for (let i = 0; i < value.length; i++) {
+      const nested = maxArrayLength(value[i]);
+      if (nested > max) max = nested;
+    }
     return max;
   }
   if (isRecord(value)) {
     let max = 0;
-    for (const key in value) max = Math.max(max, maxArrayLength(value[key]));
+    for (const key in value) {
+      const nested = maxArrayLength(value[key]);
+      if (nested > max) max = nested;
+    }
     return max;
   }
   return 0;

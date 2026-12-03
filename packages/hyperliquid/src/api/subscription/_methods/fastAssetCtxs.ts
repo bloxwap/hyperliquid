@@ -86,11 +86,11 @@ export function fastAssetCtxs(
     DECODERS.set(identity, decoder);
   }
   const recipient: Recipient = { listener, active: true };
-  decoder.recipients.add(recipient);
+  decoder.add(recipient);
   let failureSignal: AbortSignal | undefined;
   const retire = (): void => {
     recipient.active = false;
-    decoder.recipients.delete(recipient);
+    decoder.delete(recipient);
     options?.signal?.removeEventListener("abort", retire);
     failureSignal?.removeEventListener("abort", retire);
   };
@@ -137,7 +137,8 @@ interface Recipient {
   active: boolean;
 }
 interface Decoder {
-  recipients: Set<Recipient>;
+  add(recipient: Recipient): void;
+  delete(recipient: Recipient): void;
   onFrame: (event: CustomEvent<string>) => void;
 }
 /** Weak transport ownership: decoders never retain unrelated or discarded transports. */
@@ -147,16 +148,25 @@ const DELIVERY_FAILED = "fastAssetCtxs: failed to deliver an event, continuing w
 
 function createDecoder(): Decoder {
   const recipients = new Set<Recipient>();
+  let sole: Recipient | undefined;
   let queue = Promise.resolve();
   let queued = 0;
   return {
-    recipients,
+    add(recipient: Recipient): void {
+      recipients.add(recipient);
+      sole = recipients.size === 1 ? recipient : undefined;
+    },
+    delete(recipient: Recipient): void {
+      recipients.delete(recipient);
+      sole = recipients.size === 1 ? recipients.values().next().value : undefined;
+    },
     onFrame: (event: CustomEvent<string>): void => {
       // Capture the recycled shell and current leases synchronously. Later subscribers must
       // not receive old queued frames, and retiring a lease suppresses its pending delivery.
+      const count = recipients.size;
+      if (count === 0) return;
       const data = event.detail;
-      const targets = recipients.size === 1 ? recipients.values().next().value! : [...recipients];
-      if (recipients.size === 0) return;
+      const targets = count === 1 ? sole! : [...recipients];
       if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests && queued === 0) {
         try {
           fanOut(decompressSync(data), targets);

@@ -30,7 +30,7 @@
 type KeyReader = (value: unknown) => string | undefined;
 
 /** How one channel derives its route key from a subscribe payload and from a frame body. */
-interface ChannelRoute {
+export interface ChannelRoute {
   /** Route key of a subscribe payload. */
   fromPayload: KeyReader;
   /** Route key of a frame body. */
@@ -158,7 +158,12 @@ const ROUTES: Map<string, ChannelRoute> = new Map([
  * `NUL` cannot occur in a channel name or in any Hyperliquid key (coins and addresses are
  * printable), so a routed type can never collide with a bare channel name.
  */
-const KEY_SEPARATOR = "\u0000";
+export const KEY_SEPARATOR = "\u0000";
+
+/** Returns the routing descriptor for `channel`, or `undefined` for broadcast channels. */
+export function getChannelRoute(channel: string): ChannelRoute | undefined {
+  return ROUTES.get(channel);
+}
 
 /**
  * True when `eventType` is a bare channel name rather than a routed type.

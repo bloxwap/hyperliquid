@@ -84,6 +84,11 @@ class RefCountedRegistry<K, V> {
     this._factory = factory;
   }
 
+  /** Whether a key currently has an active mutex entry. */
+  has(key: K): boolean {
+    return this._map.has(key);
+  }
+
   /**
    * Increments the reference count for a key and returns its value.
    *
@@ -119,6 +124,11 @@ class RefCountedRegistry<K, V> {
 }
 
 const mutexes = new RefCountedRegistry(() => new Mutex());
+
+/** True when an async lock is currently held (or awaited) for `key`. */
+export function isLocked<K>(key: K): boolean {
+  return mutexes.has(key);
+}
 
 /**
  * Acquires a lock for the given key, executes the provided async function, and releases the lock.

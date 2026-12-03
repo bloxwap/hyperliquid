@@ -59,44 +59,186 @@ interface SchemaNode {
 }
 
 // ============================================================
-// Recursive walker
+// Compiled per-schema plans (weakly cached)
+// ============================================================
+
+interface ObjectPlan {
+  readonly keys: readonly string[];
+  readonly schemas: readonly SchemaNode[];
+  readonly required: readonly boolean[];
+  readonly needsWalk: readonly boolean[];
+  readonly keyIndex: Map<string, number>;
+}
+
+const objectPlanCache = new WeakMap<Record<string, SchemaNode>, ObjectPlan>();
+const variantIndexCache = new WeakMap<
+  readonly SchemaNode[],
+  Map<string, Map<unknown, SchemaNode | readonly SchemaNode[]>>
+>();
+const unionPlanCache = new WeakMap<readonly SchemaNode[], readonly (ObjectPlan | null)[]>();
+
+function isOptionalType(t: string): boolean {
+  return t === "optional" || t === "nullable" || t === "nullish";
+}
+
+/** True when a schema node can ever inspect or transform a value during canonicalization. */
+function schemaNeedsWalk(schema: SchemaNode): boolean {
+  let node: SchemaNode = schema;
+  while (isOptionalType(node.type)) {
+    node = node.wrapped!;
+  }
+  const t = node.type;
+  return t === "object" || t === "array" || t === "tuple" || t === "variant" || t === "union";
+}
+
+function getObjectPlan(entries: Record<string, SchemaNode>): ObjectPlan {
+  let plan = objectPlanCache.get(entries);
+  if (plan === undefined) {
+    const keys = Object.keys(entries);
+    const len = keys.length;
+    const schemas: SchemaNode[] = new Array(len);
+    const required: boolean[] = new Array(len);
+    const needsWalk: boolean[] = new Array(len);
+    const keyIndex = new Map<string, number>();
+    for (let i = 0; i < len; i++) {
+      const key = keys[i];
+      const child = entries[key];
+      schemas[i] = child;
+      required[i] = !isOptionalType(child.type);
+      needsWalk[i] = schemaNeedsWalk(child);
+      keyIndex.set(key, i);
+    }
+    plan = { keys, schemas, required, needsWalk, keyIndex };
+    objectPlanCache.set(entries, plan);
+  }
+  return plan;
+}
+
+function getVariantIndex(
+  discriminatorKey: string,
+  options: readonly SchemaNode[],
+): Map<unknown, SchemaNode | readonly SchemaNode[]> {
+  let byKey = variantIndexCache.get(options);
+  if (byKey === undefined) {
+    byKey = new Map();
+    variantIndexCache.set(options, byKey);
+  }
+  let index = byKey.get(discriminatorKey);
+  if (index === undefined) {
+    index = new Map();
+    for (let i = 0; i < options.length; i++) {
+      const option = options[i];
+      if (option.type === "object" && option.entries && Object.hasOwn(option.entries, discriminatorKey)) {
+        const keySchema = option.entries[discriminatorKey];
+        if (keySchema.type === "literal") {
+          const lit = keySchema.literal;
+          const prev = index.get(lit);
+          if (prev === undefined) {
+            index.set(lit, option);
+          } else if (Array.isArray(prev)) {
+            (prev as SchemaNode[]).push(option);
+          } else {
+            index.set(lit, [prev as SchemaNode, option]);
+          }
+        }
+      }
+    }
+    byKey.set(discriminatorKey, index);
+  }
+  return index;
+}
+
+function getUnionPlans(options: readonly SchemaNode[]): readonly (ObjectPlan | null)[] {
+  let plans = unionPlanCache.get(options);
+  if (plans === undefined) {
+    const len = options.length;
+    const built: (ObjectPlan | null)[] = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const option = options[i];
+      built[i] = option.type === "object" && option.entries ? getObjectPlan(option.entries) : null;
+    }
+    plans = built;
+    unionPlanCache.set(options, plans);
+  }
+  return plans;
+}
+
+// ============================================================
+// Single-pass recursive walker
 // ============================================================
 
 function walk(schema: SchemaNode, value: unknown): unknown {
-  const t = schema.type;
+  let node = schema;
+  let t = node.type;
 
-  // Unwrap optional / nullable / nullish
-  if (t === "optional" || t === "nullable" || t === "nullish") {
-    return value === null || value === undefined ? value : walk(schema.wrapped!, value);
+  // Unwrap optional / nullable / nullish without extra stack frames
+  while (t === "optional" || t === "nullable" || t === "nullish") {
+    if (value === null || value === undefined) return value;
+    node = node.wrapped!;
+    t = node.type;
   }
 
-  // Object → reorder keys by schema.entries (a no-op rebuild is skipped: return the input)
+  // Object → single-pass verification + walk; rebuild only when keys are out of order,
+  // inherited, missing, unknown, or a child was rebuilt.
   if (t === "object" && isRecord(value)) {
-    return isCanonical(schema, value) ? value : reorderObject(schema.entries!, value);
+    return walkObject(getObjectPlan(node.entries!), value);
   }
 
-  // Array → canonicalize each item (skip the copy when every item is already canonical)
+  // Array → single-pass walk with lazy copy-on-change
   if (t === "array" && Array.isArray(value)) {
-    return isCanonical(schema, value) ? value : value.map((item) => walk(schema.item!, item));
+    const itemSchema = node.item!;
+    if (!schemaNeedsWalk(itemSchema)) return value;
+    const len = value.length;
+    let out: unknown[] | undefined;
+    for (let i = 0; i < len; i++) {
+      if (!(i in value)) continue;
+      const item = value[i];
+      const walked = walk(itemSchema, item);
+      if (out !== undefined) {
+        out[i] = walked;
+      } else if (walked !== item) {
+        out = value.slice();
+        out[i] = walked;
+      }
+    }
+    return out ?? value;
   }
 
-  // Tuple → canonicalize each item by index
+  // Tuple → single-pass walk by index with lazy copy-on-change
   if (t === "tuple" && Array.isArray(value)) {
-    return isCanonical(schema, value) ? value : value.map((item, i) => walk(schema.items![i], item));
+    const items = node.items!;
+    const len = value.length;
+    if (len > items.length) {
+      // Preserve exact `TypeError` surface for over-long tuples
+      return value.map((item, i) => walk(items[i], item));
+    }
+    let out: unknown[] | undefined;
+    for (let i = 0; i < len; i++) {
+      if (!(i in value)) continue;
+      const item = value[i];
+      const walked = walk(items[i], item);
+      if (out !== undefined) {
+        out[i] = walked;
+      } else if (walked !== item) {
+        out = value.slice();
+        out[i] = walked;
+      }
+    }
+    return out ?? value;
   }
 
-  // Variant → match option by discriminator + structural fallback
+  // Variant → O(1) discriminator lookup + structural fallback
   if (t === "variant" && isRecord(value)) {
-    const option = matchVariantOption(schema.key!, schema.options!, value);
+    const option = matchVariantOption(node.key!, node.options!, value);
     if (option) return walk(option, value);
     throw new CanonicalizeError(
-      `No variant option matches data (discriminator "${schema.key}" = ${JSON.stringify(value[schema.key!])})`,
+      `No variant option matches data (discriminator "${node.key}" = ${JSON.stringify(value[node.key!])})`,
     );
   }
 
-  // Union → match option structurally
+  // Union → structural match with cached option plans
   if (t === "union" && isRecord(value)) {
-    const option = matchByStructure(schema.options!, value);
+    const option = matchByStructure(node.options!, value);
     if (option) return walk(option, value);
     return value;
   }
@@ -106,98 +248,79 @@ function walk(schema: SchemaNode, value: unknown): unknown {
 }
 
 /**
- * True when {@linkcode walk} would leave `value` unchanged — every object key already in schema
- * order, every value canonical — making the rebuild skippable without changing a single encoded
- * byte. Mirrors `walk`'s dispatch exactly, including its edge behavior:
- * - nodes `walk` passes through untouched (primitives, schema types it does not walk, unions with
- *   no structural match) are "canonical" by definition;
- * - nodes `walk` rejects (unknown or inherited data keys, missing required keys, unmatched
- *   variants, over-long tuples) are NOT, so the caller falls into the slow path and the same
- *   error (or `TypeError`) is raised from there.
+ * Single-pass canonical check + recursive walk for an object node.
+ *
+ * When every key is an own property already in schema order, no required key is omitted, no
+ * undeclared key is present, and every nested child returns itself unchanged, returns `value`
+ * directly with zero allocations. Otherwise delegates to {@linkcode reorderObject} so reordering
+ * and error reporting match the reference implementation identically.
  */
-function isCanonical(schema: SchemaNode, value: unknown): boolean {
-  const t = schema.type;
+function walkObject(plan: ObjectPlan, value: Record<string, unknown>): Record<string, unknown> {
+  const { keys, schemas, required, needsWalk, keyIndex } = plan;
+  const len = keys.length;
+  let position = 0;
 
-  // Unwrap optional / nullable / nullish
-  if (t === "optional" || t === "nullable" || t === "nullish") {
-    return value === null || value === undefined ? true : isCanonical(schema.wrapped!, value);
-  }
-
-  if (t === "object" && isRecord(value)) {
-    return isCanonicalObject(schema.entries!, value);
-  }
-
-  if (t === "array" && Array.isArray(value)) {
-    // Holes read as `undefined` here; every schema node treats `undefined` as canonical (walk
-    // returns it as-is), which matches `Array.prototype.map` preserving the hole.
-    for (let i = 0; i < value.length; i++) {
-      if (!isCanonical(schema.item!, value[i])) return false;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) return reorderObject(plan, value);
+    let idx: number;
+    if (position < len && keys[position] === key) {
+      idx = position;
+      position++;
+    } else {
+      const mapped = keyIndex.get(key);
+      if (mapped === undefined || mapped < position) return reorderObject(plan, value);
+      for (let p = position; p < mapped; p++) {
+        if (required[p]) return reorderObject(plan, value);
+      }
+      idx = mapped;
+      position = mapped + 1;
     }
-    return true;
-  }
-
-  if (t === "tuple" && Array.isArray(value)) {
-    const items = schema.items!;
-    // `walk` indexes `items[i]` unconditionally and dies on a missing schema — keep that on the
-    // slow path rather than swallowing it.
-    if (value.length > items.length) return false;
-    for (let i = 0; i < value.length; i++) {
-      if (!isCanonical(items[i], value[i])) return false;
+    if (needsWalk[idx]) {
+      const orig = value[key];
+      const walked = walk(schemas[idx], orig);
+      if (walked !== orig) return reorderObjectWithWalked(plan, value, idx, walked);
     }
-    return true;
   }
 
-  if (t === "variant" && isRecord(value)) {
-    const option = matchVariantOption(schema.key!, schema.options!, value);
-    // No matching option → `walk` throws CanonicalizeError; route to the slow path for that.
-    return option !== undefined && isCanonical(option, value);
+  for (let p = position; p < len; p++) {
+    if (required[p]) return reorderObject(plan, value);
   }
-
-  if (t === "union" && isRecord(value)) {
-    const option = matchByStructure(schema.options!, value);
-    // No structural match → `walk` passes the value through whole, which is identity.
-    return option === undefined || isCanonical(option, value);
-  }
-
-  return true;
+  return value;
 }
 
 /**
- * True when {@linkcode reorderObject} would rebuild `value` into an object with the same keys in
- * the same order and canonical values. Both sides iterate with `for...in` and go through the
- * engine's own key ordering (integer-like keys first), so the relative-order comparison is exact.
- * Returns false wherever reorderObject would throw instead, so the error still comes from there.
+ * Rebuilds an object whose keys up through `changedIdx` were already verified to be own keys in
+ * schema order (with all preceding required keys present and all preceding children canonical),
+ * avoiding a redundant re-walk of already-verified siblings before `changedIdx`.
  */
-function isCanonicalObject(entries: Record<string, SchemaNode>, value: Record<string, unknown>): boolean {
-  const keys = schemaKeys(entries);
-
-  // Every required schema key must be present (`in`, like reorderObject — inherited keys count).
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    if (!(key in value)) {
-      const t = entries[key].type;
-      if (t !== "optional" && t !== "nullable" && t !== "nullish") return false;
-    }
-  }
-
-  let position = 0;
+function reorderObjectWithWalked(
+  plan: ObjectPlan,
+  value: Record<string, unknown>,
+  changedIdx: number,
+  changedVal: unknown,
+): Record<string, unknown> {
+  const { keys, schemas, required, needsWalk, keyIndex } = plan;
+  // Still verify any remaining keys after `changedIdx` aren't undeclared.
   for (const key in value) {
-    // An undeclared key makes reorderObject throw; an INHERITED declared key would be promoted to
-    // an own key by the rebuild, which changes what `Object.keys` (and the encoder) sees — both
-    // must take the slow path.
-    if (!Object.hasOwn(entries, key) || !Object.hasOwn(value, key)) return false;
-    let found = -1;
-    for (let i = position; i < keys.length; i++) {
-      if (keys[i] === key) {
-        found = i;
-        break;
-      }
+    if (!keyIndex.has(key)) {
+      throw new CanonicalizeError(`Key "${key}" exists in data but not in schema`);
     }
-    if (found === -1) return false; // keys present but not in schema order
-    position = found + 1;
-    if (!isCanonical(entries[key], value[key])) return false;
   }
-  return true;
+  const len = keys.length;
+  const result: Record<string, unknown> = {};
+  for (let i = 0; i < len; i++) {
+    const key = keys[i];
+    if (i < changedIdx) {
+      if (key in value) result[key] = value[key];
+    } else if (i === changedIdx) {
+      result[key] = changedVal;
+    } else if (key in value) {
+      result[key] = needsWalk[i] ? walk(schemas[i], value[key]) : value[key];
+    } else if (required[i]) {
+      throw new CanonicalizeError(`Required key "${key}" exists in schema but not in data`);
+    }
+  }
+  return result;
 }
 
 // ============================================================
@@ -208,46 +331,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// --- Schema key-order cache --------------------------------
-// The canonical key order of an object node is a property of its schema, and schemas in this
-// SDK are frozen module constants, so the key list is worth deriving exactly once. Without
-// this, a 100-order batch calls `Object.keys` 201 times per `canonicalize` (1 root + 100
-// orders + 100 `t` wrappers) and throws away 201 identical arrays. Weakly keyed so schemas
-// built at runtime (and their key arrays) stay collectable.
-const schemaKeyCache = new WeakMap<Record<string, SchemaNode>, readonly string[]>();
-
-/** Returns the cached declaration-ordered key list of a schema's `entries`. */
-function schemaKeys(entries: Record<string, SchemaNode>): readonly string[] {
-  let keys = schemaKeyCache.get(entries);
-  if (keys === undefined) {
-    keys = Object.keys(entries);
-    schemaKeyCache.set(entries, keys);
-  }
-  return keys;
-}
-
-function reorderObject(entries: Record<string, SchemaNode>, value: Record<string, unknown>): Record<string, unknown> {
+function reorderObject(plan: ObjectPlan, value: Record<string, unknown>): Record<string, unknown> {
+  const { keys, schemas, required, needsWalk, keyIndex } = plan;
   // --- Reject extra keys not in schema ---------------------
   for (const key in value) {
-    // `hasOwn`, not `in`: a data key naming an `Object.prototype` member (`constructor`,
-    // `toString`, …) would pass an `in` check via the prototype chain and be silently dropped.
-    if (!Object.hasOwn(entries, key)) {
+    if (!keyIndex.has(key)) {
       throw new CanonicalizeError(`Key "${key}" exists in data but not in schema`);
     }
   }
 
   // --- Build reordered result (missing required keys are detected in the same pass)
-  const keys = schemaKeys(entries);
+  const len = keys.length;
   const result: Record<string, unknown> = {};
-  for (let i = 0; i < keys.length; i++) {
+  for (let i = 0; i < len; i++) {
     const key = keys[i];
     if (key in value) {
-      result[key] = walk(entries[key], value[key]);
-    } else {
-      const t = entries[key].type;
-      if (t !== "optional" && t !== "nullable" && t !== "nullish") {
-        throw new CanonicalizeError(`Required key "${key}" exists in schema but not in data`);
-      }
+      result[key] = needsWalk[i] ? walk(schemas[i], value[key]) : value[key];
+    } else if (required[i]) {
+      throw new CanonicalizeError(`Required key "${key}" exists in schema but not in data`);
     }
   }
   return result;
@@ -258,37 +359,22 @@ function matchVariantOption(
   options: readonly SchemaNode[],
   value: Record<string, unknown>,
 ): SchemaNode | undefined {
-  const discriminatorValue = value[discriminatorKey];
-
-  // Track matches without an array: the common cases are 0 or 1 literal matches
-  let firstMatch: SchemaNode | undefined;
-  let extraMatches: SchemaNode[] | undefined;
-  for (const option of options) {
-    if (option.type === "object" && option.entries && discriminatorKey in option.entries) {
-      const keySchema = option.entries[discriminatorKey];
-      if (keySchema.type === "literal" && keySchema.literal === discriminatorValue) {
-        if (firstMatch === undefined) {
-          firstMatch = option;
-        } else {
-          (extraMatches ??= [firstMatch]).push(option);
-        }
-      }
-    }
-  }
-
-  if (extraMatches === undefined) return firstMatch; // 0 or 1 match
-  return matchByStructure(extraMatches, value); // ambiguous: disambiguate structurally
+  const match = getVariantIndex(discriminatorKey, options).get(value[discriminatorKey]);
+  if (match === undefined) return undefined;
+  if (!Array.isArray(match)) return match as SchemaNode;
+  return matchByStructure(match as readonly SchemaNode[], value);
 }
 
 function matchByStructure(options: readonly SchemaNode[], value: Record<string, unknown>): SchemaNode | undefined {
-  for (const option of options) {
-    if (option.type !== "object" || !option.entries) continue;
+  const plans = getUnionPlans(options);
+  for (let o = 0; o < plans.length; o++) {
+    const plan = plans[o];
+    if (plan === null) continue;
 
-    // Every data key must be declared in the option (`hasOwn` for the same
-    // prototype-chain reason as in `reorderObject`)
+    // Every data key must be declared in the option (`keyIndex` only holds own schema keys).
     let allKnown = true;
     for (const key in value) {
-      if (!Object.hasOwn(option.entries, key)) {
+      if (!plan.keyIndex.has(key)) {
         allKnown = false;
         break;
       }
@@ -296,19 +382,15 @@ function matchByStructure(options: readonly SchemaNode[], value: Record<string, 
     if (!allKnown) continue;
 
     // Every required option key must be present in data
-    const optionEntries = option.entries;
-    const optionKeys = schemaKeys(optionEntries);
+    const { keys, required } = plan;
     let allRequired = true;
-    for (let i = 0; i < optionKeys.length; i++) {
-      const key = optionKeys[i];
-      if (key in value) continue;
-      const t = optionEntries[key].type;
-      if (t !== "optional" && t !== "nullable" && t !== "nullish") {
+    for (let i = 0; i < keys.length; i++) {
+      if (required[i] && !(keys[i] in value)) {
         allRequired = false;
         break;
       }
     }
-    if (allRequired) return option;
+    if (allRequired) return options[o];
   }
 
   return undefined;

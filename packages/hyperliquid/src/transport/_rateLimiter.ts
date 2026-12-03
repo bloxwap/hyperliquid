@@ -108,11 +108,15 @@ export class TokenBucketRateLimiter {
    * never proceeds and never consumes tokens.
    */
   acquire(weight: number, signal?: AbortSignal): Promise<void> {
+    if (!Number.isFinite(weight) || weight < 0) {
+      return Promise.reject(
+        new RangeError(`TokenBucketRateLimiter: weight must be a non-negative finite number (got ${weight})`),
+      );
+    }
     // An already-aborted caller never waits and never spends tokens.
     if (signal?.aborted) return Promise.reject(signal.reason);
 
-    // Fast path: nobody is waiting and the bucket covers the cost, so the deduction is all
-    // the work there is.
+    // Fast path: nobody is waiting and the bucket already covers the weight.
     if (this._head === undefined) {
       this._refill();
       if (this._tokens >= weight) {
@@ -160,8 +164,12 @@ export class TokenBucketRateLimiter {
    * back to `acquire` and takes its place at the tail.
    */
   tryAcquire(weight: number): boolean {
+    if (!Number.isFinite(weight) || weight < 0) {
+      throw new RangeError(`TokenBucketRateLimiter: weight must be a non-negative finite number (got ${weight})`);
+    }
+    if (this._head !== undefined) return false;
     this._refill();
-    if (this._head !== undefined || this._tokens < weight) return false;
+    if (this._tokens < weight) return false;
     this._tokens -= weight;
     return true;
   }
@@ -174,6 +182,9 @@ export class TokenBucketRateLimiter {
    * of the estimate the request was acquired with.
    */
   charge(weight: number): void {
+    if (!Number.isFinite(weight) || weight < 0) {
+      throw new RangeError(`TokenBucketRateLimiter: weight must be a non-negative finite number (got ${weight})`);
+    }
     this._refill();
     this._tokens -= weight;
   }

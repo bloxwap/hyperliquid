@@ -12,6 +12,7 @@ const paramsSchema = valibotToJsonSchema(v.omit(L2BookRequest, ["type"]));
 
 runTest({
   name: "l2Book",
+  isTestnet: false,
   codeTestFn: async (_t, client) => {
     const params: L2BookParameters[] = [
       { coin: "ETH" },

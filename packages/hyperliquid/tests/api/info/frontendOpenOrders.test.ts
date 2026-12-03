@@ -32,6 +32,7 @@ runTest({
       "#/items/properties/orderType/enum/6",
       "#/items/properties/orderType/enum/7",
       "#/items/properties/orderType/enum/8",
+      "#/items/properties/orderType/enum/9",
       "#/items/properties/tif/enum/1",
       "#/items/properties/tif/enum/3",
       "#/items/properties/tif/enum/4",

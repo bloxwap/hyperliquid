@@ -17,7 +17,7 @@ runTest({
       { user: "0x941a505ACc11F5f3A12b5eF0d414A8Bff45c5e77" }, // role = missing
       { user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9" }, // role = user
       { user: "0x457ab3acf4a4e01156ce269545a9d3d05fff2f0b" }, // role = vault
-      { user: "0x058f964cfbf8bd1f4c74b1f581c8628d338e2d13" }, // role = agent
+      { user: "0x4e5077e8ab0684fccaeace4ea7733f2c9da06fdc" }, // role = agent
       { user: "0x22a454d3322060475552e8f922ec0c778b8e5760" }, // role = subAccount
     ];
 

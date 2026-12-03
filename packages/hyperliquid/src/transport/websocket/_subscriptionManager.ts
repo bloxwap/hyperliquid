@@ -458,9 +458,9 @@ export class WebSocketSubscriptionManager {
     this._deleteSubscription(id);
     if (!subscription.request.sent) {
       // Pacing and disconnected-socket queues must not outlive their last lease. The
-      // controller belongs to the attempt, so cancelling one of several callers never
+      // abort callback belongs to the attempt, so cancelling one of several callers never
       // abandons a subscription another caller still needs. No server slot exists yet.
-      subscription.request.controller?.abort();
+      subscription.request.abort?.();
       return undefined;
     }
     if (wireUnsubscribe && this._socket.readyState === ReconnectingWebSocket.OPEN) {
@@ -488,7 +488,7 @@ export class WebSocketSubscriptionManager {
     subscription.failure = error;
     // A failed subscription must also leave the quota/disconnected queue. In-flight
     // sent frames are already settled by the dispatcher's disconnect/error handling.
-    if (!subscription.request.sent) subscription.request.controller?.abort(error);
+    if (!subscription.request.sent) subscription.request.abort?.(error);
 
     // Pass 1 — detach listeners and snapshot every live confirmed lease, recording the
     // failure on each BEFORE any user code runs. Both notification channels invoke user

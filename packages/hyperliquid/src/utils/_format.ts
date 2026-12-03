@@ -148,7 +148,7 @@ export function formatPrice(price: string | number, szDecimals: number, type: "p
       // An integer after truncation (or before it: `end === dot` when there is no point),
       // exempt from the significant-figure cap.
       if (zeroInteger) throw new FormatError("Price is too small and was truncated to 0");
-      return str.slice(0, dot);
+      return dot === str.length ? str : str.slice(0, dot);
     }
     if (dot >= 5 && !zeroInteger) {
       // The integer part alone carries 5+ significant figures: keep 5, zero the rest, drop the fraction.
@@ -163,7 +163,7 @@ export function formatPrice(price: string | number, szDecimals: number, type: "p
     let cut = Math.min(end, first + 5 + (first <= dot ? 1 : 0)); // +1 steps over the point
     while (str.charCodeAt(cut - 1) === 48) cut--;
     if (str.charCodeAt(cut - 1) === 46 /* "." */) cut--;
-    return str.slice(0, cut);
+    return cut === str.length ? str : str.slice(0, cut);
   }
 
   const d = toDecimal(price, "price");
@@ -210,9 +210,9 @@ export function formatSize(size: string | number, szDecimals: number): string {
   const dot = Number.isInteger(szDecimals) && szDecimals >= 0 ? plainDecimalPoint(str) : -1;
   if (dot >= 0) {
     const end = truncatedEnd(str, dot, szDecimals);
-    if (end > dot + 1) return str.slice(0, end);
+    if (end > dot + 1) return end === str.length ? str : str.slice(0, end);
     if (dot === 1 && str.charCodeAt(0) === 48) throw new FormatError("Size is too small and was truncated to 0");
-    return str.slice(0, dot);
+    return dot === str.length ? str : str.slice(0, dot);
   }
 
   const d = toDecimal(size, "size");
@@ -268,6 +268,10 @@ export function floatToWire(x: number): string {
   if (!Number.isFinite(x)) {
     throw new FormatError(`floatToWire: ${String(x)} is not finite`);
   }
+  // Safe integers (|x| <= 2^53 - 1 < 1e16) are exact with zero fraction and <= 16 sig figs.
+  if (Number.isSafeInteger(x)) {
+    return x === 0 ? "0" : String(x);
+  }
 
   // Fast path: for |x| < 1e21, native `toFixed` renders the EXACT stored double (V8/JSC exact-mode
   // dtoa — `1e18 + 128` comes out as "1000000000000000128.000000000"), byte-identical to CPython's
@@ -286,37 +290,38 @@ export function floatToWire(x: number): string {
   // context-28 normalize below can only strip here.
   if (Math.abs(x) < 1e21) {
     const round9 = x.toFixed(9);
-    if (!round9.endsWith("5")) {
+    const lastDigit = round9.charCodeAt(round9.length - 1);
+    if (lastDigit !== 53 /* "5" */) {
       let wire: string;
-      if (round9.charCodeAt(round9.length - 1) < 53 /* "5" */) {
-        // Digit 9 of 0-4: the 8-decimal render truncates.
-        wire = round9.slice(0, -1);
+      if (lastDigit < 53 /* "5" */) {
+        // Digit 9 of 0-4: truncate and strip trailing zeros + bare decimal point in a single slice.
+        let end = round9.length - 1;
+        while (round9.charCodeAt(end - 1) === 48 /* "0" */) end--;
+        if (round9.charCodeAt(end - 1) === 46 /* "." */) end--;
+        wire = round9.slice(0, end);
+        if (wire === "-0") wire = "0";
       } else {
         // Digit 9 of 6-9: round digit 8 up, carrying left through any run of 9s (hopping the
-        // decimal point); a carry that reaches the sign or the first digit grows the integer
-        // part ("9.999999999" → "10.00000000", "-9.…" → "-10.…").
+        // decimal point). All carried positions become trailing zeros; fractional zeros are
+        // stripped immediately, so we emit the already-normalized string in one step.
         let i = round9.length - 2;
         while (round9.charCodeAt(i) === 57 /* "9" */) {
           i -= round9.charCodeAt(i - 1) === 46 /* "." */ ? 2 : 1;
         }
-        // Zero the carried 9-run; the decimal point inside it (if any) keeps its place.
         const dot = round9.length - 10; // index of "." in a 9-decimal render
-        const zeros = i < dot ? `${"0".repeat(dot - i - 1)}.00000000` : "0".repeat(round9.length - 2 - i);
-        wire =
-          i >= 0 && round9.charCodeAt(i) !== 45 /* "-" */
-            ? round9.slice(0, i) + String.fromCharCode(round9.charCodeAt(i) + 1) + zeros
-            : `${round9.slice(0, i + 1)}1${zeros}`;
+        if (i > dot) {
+          // Carry stopped inside the fraction: incremented digit is 1-9, so nothing left to strip.
+          wire = round9.slice(0, i) + String.fromCharCode(round9.charCodeAt(i) + 1);
+        } else {
+          // Carry crossed the decimal point: result is an integer with `dot - i - 1` trailing zeros.
+          const intZeros = dot - i - 1;
+          const tail = intZeros > 0 ? "0".repeat(intZeros) : "";
+          wire =
+            i >= 0 && round9.charCodeAt(i) !== 45 /* "-" */
+              ? round9.slice(0, i) + String.fromCharCode(round9.charCodeAt(i) + 1) + tail
+              : `${round9.slice(0, i + 1)}1${tail}`;
+        }
       }
-      // The render pads to exactly 8 decimals; strip the padding (Python's
-      // `Decimal(rounded).normalize()`): trailing zeros, then a bare decimal point. "-0.00000000"
-      // collapses to "0" — the documented -0 mapping. A manual strip rather than the
-      // scanDecimal/toFixed round-trip: the string shape is fixed, so no parse is needed, and it
-      // is ~90 ns/call cheaper (see tests/perf float_to_wire).
-      let end = wire.length;
-      while (wire.charCodeAt(end - 1) === 48) end--; // "0"
-      if (wire.charCodeAt(end - 1) === 46) end--; // "."
-      wire = wire.slice(0, end);
-      if (wire === "-0") wire = "0";
       // Python: `if abs(float(rounded) - x) >= 1e-12: raise ValueError("float_to_wire causes rounding")`.
       // Python's `float()` is the nearest double to the decimal string — exactly what `Number()` parses.
       if (Math.abs(Number(wire) - x) >= 1e-12) {

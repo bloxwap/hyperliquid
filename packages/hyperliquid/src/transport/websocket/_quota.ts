@@ -196,6 +196,11 @@ export class WebSocketQuota {
     }
     this.maxSubscriptions = options?.maxSubscriptions === undefined ? MAX_SUBSCRIPTIONS : options.maxSubscriptions;
     this.maxUniqueUsers = options?.maxUniqueUsers === undefined ? MAX_UNIQUE_USERS : options.maxUniqueUsers;
+    for (const limit of [this.maxSubscriptions, this.maxUniqueUsers]) {
+      if (limit !== null && (!Number.isSafeInteger(limit) || limit < 0)) {
+        throw new TypeError("Subscription and unique-user limits must be non-negative safe integers or null.");
+      }
+    }
     this._limiter =
       options?.rateLimit === undefined
         ? null
@@ -373,6 +378,14 @@ export class WebSocketQuota {
    *
    * @param signal Abandons the wait; the caller's request fails rather than sending late.
    */
+  /**
+   * Synchronously deducts one outbound message token when pacing is disabled or the bucket can
+   * cover it immediately without stealing a queued waiter's turn.
+   */
+  tryAcquireSend(): boolean {
+    return this._limiter === null || this._limiter.tryAcquire(1);
+  }
+
   acquireSend(signal?: AbortSignal): Promise<void> | undefined {
     if (this._limiter === null) return undefined;
     // An already-aborted caller must not spend budget: its frame will never be sent, and

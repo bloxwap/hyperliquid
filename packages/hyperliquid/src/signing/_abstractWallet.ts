@@ -67,6 +67,12 @@ export interface Signer {
    * round trip per signature; adapters whose wallet speaks hex (`sign({ hash })`) convert here.
    */
   signDigest?(digest: Uint8Array): Promise<Signature>;
+  /**
+   * Optional synchronous raw-digest signing for ready in-process signers (warmed raw private key
+   * wallets and `createFastLocalWallet`). Returns `undefined` while lazy initialization is still
+   * pending so callers seamlessly fall through to {@linkcode signDigest}.
+   */
+  signDigestSync?(digest: Uint8Array): Signature | undefined;
   /** Lowercase wallet address. */
   getAddress(): Promise<`0x${string}`>;
   /** Wallet chain ID as a hex string. */
@@ -87,17 +93,33 @@ export interface PrivateKeySignerCarrier {
   [PRIVATE_KEY_SIGNER]?: Signer;
 }
 
+/** Decode one ASCII hex nibble; assumes the caller already validated the character. */
+function hexNibble(code: number): number {
+  return code < 58 ? code - 48 : (code | 32) - 87;
+}
+
 /**
  * Parse a 65-byte hex signature into `{r, s, v}`. Normalizes raw recovery 0/1 to 27/28.
  * Exported (never from `mod.ts`) so the private-key wallet's viem delegation parses identically.
  */
 export function parseSignature(hex: `0x${string}`): Signature {
-  if (hex.length !== 132) {
-    throw new AbstractWalletError(`Expected 65-byte signature (132 hex chars), got ${hex.length}`);
+  if (typeof hex !== "string" || hex.length !== 132) {
+    throw new AbstractWalletError(
+      `Expected 65-byte signature (132 hex chars), got ${typeof hex === "string" ? hex.length : typeof hex}`,
+    );
+  }
+  if (hex.charCodeAt(0) !== 48 || (hex.charCodeAt(1) | 32) !== 120) {
+    throw new AbstractWalletError("Expected 65-byte signature starting with 0x");
+  }
+  for (let i = 2; i < 132; i++) {
+    const c = hex.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70))) {
+      throw new AbstractWalletError("Invalid hexadecimal character in 65-byte signature");
+    }
   }
   const r = `0x${hex.slice(2, 66)}` as `0x${string}`;
   const s = `0x${hex.slice(66, 130)}` as `0x${string}`;
-  let v = parseInt(hex.slice(130, 132), 16);
+  let v = (hexNibble(hex.charCodeAt(130)) << 4) | hexNibble(hex.charCodeAt(131));
   if (v === 0 || v === 1) v += 27;
   if (v !== 27 && v !== 28) {
     throw new AbstractWalletError(`Invalid signature recovery value: ${v}, expected 0/1 or 27/28`);
@@ -207,7 +229,10 @@ function embeddedLocalAccount(wallet: AbstractWallet): (AbstractViemLocalAccount
   const account = (wallet as LocalAccountCarrier).account;
   if (account === undefined || account === null || account.type !== "local") return undefined;
   if (typeof account.address !== "string") return undefined;
-  const canSignDigest = typeof account.sign === "function" || typeof account[SIGN_DIGEST_BYTES] === "function";
+  const canSignDigest =
+    typeof account.sign === "function" ||
+    typeof account[SIGN_DIGEST_BYTES] === "function" ||
+    typeof account[SIGN_DIGEST_PARSED] === "function";
   return canSignDigest ? account : undefined;
 }
 
@@ -220,6 +245,13 @@ function embeddedLocalAccount(wallet: AbstractWallet): (AbstractViemLocalAccount
 function digestSignerFor(
   account: AbstractViemLocalAccount & DigestBytesCapable,
 ): ((digest: Uint8Array) => Promise<Signature>) | undefined {
+  // Prefer the parsed-signature sync capability when present and `SIGN_DIGEST_BYTES` was not
+  // monkey-patched (tests wrap `SIGN_DIGEST_BYTES` to spy on fast-wallet invocations).
+  const parsed = account[SIGN_DIGEST_PARSED];
+  if (parsed !== undefined && account[SIGN_DIGEST_BYTES] === parsed.originalBytes) {
+    const signParsed = parsed.sign;
+    return (digest: Uint8Array): Promise<Signature> => Promise.resolve(signParsed(digest));
+  }
   // A wallet carrying the bytes-level capability (the WASM fast wallet) skips the hex conversion
   // the hex-speaking `sign` requires.
   const signDigestBytes = account[SIGN_DIGEST_BYTES];
@@ -233,6 +265,14 @@ function digestSignerFor(
   return undefined;
 }
 
+/** Synchronous raw-digest signer for local accounts carrying an unpatched {@linkcode SIGN_DIGEST_PARSED}. */
+function digestSignerSyncFor(
+  account: AbstractViemLocalAccount & DigestBytesCapable,
+): ((digest: Uint8Array) => Signature) | undefined {
+  const parsed = account[SIGN_DIGEST_PARSED];
+  return parsed !== undefined && account[SIGN_DIGEST_BYTES] === parsed.originalBytes ? parsed.sign : undefined;
+}
+
 function adaptViemJsonRpc(wallet: AbstractViemJsonRpcAccount): Signer {
   // When the client wraps an in-process key, L1 actions sign the digest through that account.
   // Everything else — typed data, address, chain ID — still goes through the client, so a wallet
@@ -241,6 +281,7 @@ function adaptViemJsonRpc(wallet: AbstractViemJsonRpcAccount): Signer {
   return {
     kind: "viem-jsonrpc",
     signDigest: localAccount === undefined ? undefined : digestSignerFor(localAccount),
+    signDigestSync: localAccount === undefined ? undefined : digestSignerSyncFor(localAccount),
     async signTypedData(args: TypedDataArgs): Promise<Signature> {
       const hex = await wallet.signTypedData({
         domain: args.domain,
@@ -298,9 +339,21 @@ export interface AbstractViemLocalAccount {
  */
 export const SIGN_DIGEST_BYTES: unique symbol = Symbol("hyperliquid.signDigestBytes");
 
+/**
+ * Property key for the internal synchronous parsed-signature capability. `createFastLocalWallet`
+ * carries it alongside {@linkcode SIGN_DIGEST_BYTES} so the L1 signing path returns `{ r, s, v }`
+ * directly without a 132-char hex join + `parseSignature` round trip or extra microtask hops.
+ * Package-internal: never re-exported from `mod.ts`.
+ */
+export const SIGN_DIGEST_PARSED: unique symbol = Symbol("hyperliquid.signDigestParsed");
+
 /** Internal capability interface for a wallet that can sign a raw digest given as bytes. */
 export interface DigestBytesCapable {
   [SIGN_DIGEST_BYTES]?(digest: Uint8Array): Promise<`0x${string}`>;
+  [SIGN_DIGEST_PARSED]?: {
+    readonly originalBytes: (digest: Uint8Array) => Promise<`0x${string}`>;
+    readonly sign: (digest: Uint8Array) => Signature;
+  };
 }
 
 /**
@@ -331,6 +384,7 @@ function adaptViemLocal(wallet: AbstractViemLocalAccount): Signer {
     // A viem local account can sign a raw 32-byte digest locally; wire that up so callers with a
     // precomputed digest can skip the typed-data encoding round trip entirely.
     signDigest: digestSignerFor(wallet as AbstractViemLocalAccount & DigestBytesCapable),
+    signDigestSync: digestSignerSyncFor(wallet as AbstractViemLocalAccount & DigestBytesCapable),
     getAddress(): Promise<`0x${string}`> {
       return Promise.resolve(wallet.address.toLowerCase() as `0x${string}`);
     },
@@ -524,7 +578,13 @@ export async function signTypedData(args: {
         }
       }
       if (needsFilter) {
-        message = Object.fromEntries(Object.entries(message).filter(([key]) => fieldNames.has(key)));
+        const filtered: Record<string, unknown> = {};
+        for (const key in message) {
+          if (Object.hasOwn(message, key) && fieldNames.has(key)) {
+            filtered[key] = message[key];
+          }
+        }
+        message = filtered;
       }
     }
 
@@ -580,14 +640,43 @@ export async function signRawDigestBytes(args: {
   /** Produces the 32-byte digest; invoked only when the wallet can sign it. */
   digest: () => Uint8Array;
 }): Promise<Signature | undefined> {
-  const signDigest = adapt(args.wallet).signDigest;
+  const signer = adapt(args.wallet);
+  const signDigest = signer.signDigest;
   if (signDigest === undefined) return undefined;
   try {
-    return await signDigest(args.digest());
+    const digestBytes = args.digest();
+    const syncSig = signer.signDigestSync?.(digestBytes);
+    if (syncSig !== undefined) return syncSig;
+    return await signDigest(digestBytes);
   } catch (error) {
     if (error instanceof AbstractWalletError) throw error;
     throw new AbstractWalletError(`Failed to sign the digest using the wallet`, { cause: error });
   }
+}
+
+/**
+ * Synchronous raw-digest signing for ready in-process signers (warmed raw key or
+ * `createFastLocalWallet`). Returns `undefined` if the wallet requires async signing or lazy init.
+ * Package-internal — not re-exported from `mod.ts`.
+ */
+export function signRawDigestBytesSync(wallet: AbstractWallet, digest: () => Uint8Array): Signature | undefined {
+  const signDigestSync = adapt(wallet).signDigestSync;
+  if (signDigestSync === undefined) return undefined;
+  try {
+    return signDigestSync(digest());
+  } catch (error) {
+    if (error instanceof AbstractWalletError) throw error;
+    throw new AbstractWalletError(`Failed to sign the digest using the wallet`, { cause: error });
+  }
+}
+
+/**
+ * Synchronous lookup of a stable-identity wallet's already-resolved lowercase address.
+ * Returns `undefined` when the address is not yet cached or the wallet's identity is dynamic.
+ * Package-internal — not re-exported from `mod.ts`.
+ */
+export function getWalletAddressSync(wallet: AbstractWallet): `0x${string}` | undefined {
+  return resolvedAddressCache.get(wallet);
 }
 
 /**

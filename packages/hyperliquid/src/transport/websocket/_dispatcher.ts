@@ -8,7 +8,7 @@
 import { ReconnectingWebSocket } from "./_reconnectingSocket.ts";
 import * as abort from "../_abort.ts";
 import { TransportError } from "../_base.ts";
-import { Promise_ } from "../_polyfills.ts";
+import { DOMException_, Promise_ } from "../_polyfills.ts";
 import { redactSignature, UNSERIALIZABLE_REQUEST } from "../_redact.ts";
 import type { HyperliquidEventTarget, PostResponse, SubscribeUnsubscribeResponse } from "./_events.ts";
 import { isSubset, normalize, requestToId, specificity } from "./_id.ts";
@@ -90,8 +90,8 @@ interface SubscribeUnsubscribeRequest {
 export interface RequestLifecycle {
   /** Set before handing the frame to the socket, which may have accepted it even if send throws. */
   sent: boolean;
-  /** The dispatcher's own controller while this request is pending; cleared after settlement. */
-  controller?: AbortController;
+  /** Aborts this pending request attempt; cleared after settlement. */
+  abort?: (reason?: unknown) => void;
 }
 
 /**
@@ -192,22 +192,13 @@ export class WebSocketDispatcher {
   /** Shared request-timeout scheduler: at most one armed native timer, however many requests are in flight. */
   private readonly _timeouts: abort.TimeoutWheel;
   /**
-   * Controllers to abort when the socket terminates permanently: every in-flight request that
+   * Abort callbacks to invoke when the socket terminates permanently: every in-flight request that
    * was not already settled by its own signal.
    *
-   * The socket's `terminationSignal` is ONE `AbortSignal` shared by every request. Relaying it
-   * per request — `abort.relay([signal, terminationSignal], controller)` — put one listener per
-   * in-flight request on that single signal, and `AbortSignal` is an `EventTarget` whose
-   * per-type listener list is scanned linearly by both `addEventListener` and
-   * `removeEventListener`. Each request's attach/detach pair was therefore O(in-flight), making
-   * a burst O(n^2): measured at 195 ns per pair with the list empty and 13.1 µs with 5000
-   * listeners resident on Bun (40.4 µs on Node). A reconnect at the 1000-subscription cap —
-   * exactly the storm the {@linkcode PendingRequest.echo} comment describes — paid it worst.
-   *
-   * One listener on the signal plus a `Set` of controllers makes attach and detach O(1), and
-   * costs ~300 ns less per request even at an in-flight count of one.
+   * One listener on the shared `terminationSignal` plus a `Set` of abort callbacks makes attach
+   * and detach O(1), avoiding the O(in-flight) listener-list scans on `AbortSignal`.
    */
-  private readonly _terminating: Set<AbortController> = new Set();
+  private readonly _terminating: Set<(reason?: unknown) => void> = new Set();
   /**
    * The per-IP outbound message budget, or `undefined` when this dispatcher is not budgeted.
    *
@@ -282,11 +273,11 @@ export class WebSocketDispatcher {
       "abort",
       () => {
         const reason = socket.terminationSignal.reason;
-        // Snapshot before aborting: each `abort` runs its request's `finally`, which deletes
+        // Snapshot before aborting: each callback runs its request's `finally`, which deletes
         // from this set while it is being iterated.
         const pending = [...this._terminating];
         this._terminating.clear();
-        for (const controller of pending) controller.abort(reason);
+        for (let i = 0; i < pending.length; i++) pending[i]!(reason);
       },
       { once: true },
     );
@@ -308,122 +299,144 @@ export class WebSocketDispatcher {
     signal?: AbortSignal,
     hint?: RequestHint,
   ): Promise<T> {
-    // One controller per request: the timeout timer, the user signal, and the
-    // socket termination relay into it, and `finally` detaches everything, so
-    // no listener or timer outlives the request.
-    const controller = new AbortController();
+    // Lightweight per-request abort state: avoids allocating a DOM AbortController, AbortSignal,
+    // and EventTarget listener on every request. An AbortController is materialized lazily ONLY on
+    // the rare contended pacing path when the outbound message bucket actually has to wait.
+    let aborted = false;
+    let abortReason: unknown;
+    let pacingController: AbortController | undefined;
+    let entry: PendingRequest | undefined;
+    const abortRequest = (reason?: unknown): void => {
+      if (aborted) return;
+      aborted = true;
+      abortReason = reason;
+      if (pacingController !== undefined) pacingController.abort(reason);
+      if (entry !== undefined) {
+        // Dequeue synchronously: an `open` flush between the abort and the
+        // `finally` microtask must not send a frame the caller saw rejected.
+        this._dequeue(entry);
+        entry.reject(reason);
+      }
+    };
+
     const lifecycle = hint?.lifecycle;
-    if (lifecycle !== undefined) lifecycle.controller = controller;
+    if (lifecycle !== undefined) {
+      lifecycle.abort = (reason?: unknown): void =>
+        abortRequest(reason === undefined ? new DOMException_("The operation was aborted.", "AbortError") : reason);
+    }
     let timeoutMs = this.timeout; // captured again after pacing, when the timeout is armed
     let timeout: ReturnType<abort.TimeoutWheel["schedule"]> | undefined;
-    // The caller's signal is relayed first, and the termination branch below runs only while the
-    // controller is still unaborted. Together those reproduce `relay([signal, terminationSignal])`
-    // exactly, INCLUDING its reason precedence: `relay` aborts with the first already-aborted
-    // source in argument order, so when the caller's signal and the socket's termination are both
-    // aborted before the request starts, the caller's reason is the one that surfaces. Reversing
-    // these two lines silently changes the error a caller sees in that case.
-    const detachRelay = abort.relay([signal], controller);
-    if (!controller.signal.aborted) {
-      // A shared listener with an O(1) Set membership, rather than a listener per request on a
-      // signal every request shares — see {@linkcode _terminating}.
-      if (this._socket.terminationSignal.aborted) controller.abort(this._socket.terminationSignal.reason);
-      else this._terminating.add(controller);
+
+    // Caller signal takes precedence over socket termination when both are already aborted.
+    let onSignalAbort: (() => void) | undefined;
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        aborted = true;
+        abortReason = signal.reason;
+      } else {
+        onSignalAbort = (): void => abortRequest(signal.reason);
+        signal.addEventListener("abort", onSignalAbort, { once: true });
+      }
+    }
+    if (!aborted) {
+      if (this._socket.terminationSignal.aborted) {
+        aborted = true;
+        abortReason = this._socket.terminationSignal.reason;
+      } else {
+        this._terminating.add(abortRequest);
+      }
     }
 
-    let entry: PendingRequest | undefined;
     // The one serialization of the request envelope — wire form and error snapshot source.
     let frame: string | undefined;
     try {
       // Pace before arming the request timeout: intentional quota waiting cannot time out.
       // Posts retain their synchronous send path so nonce dispatch order cannot change.
       if (method !== "post" && this._quota !== undefined) {
-        // Reuse this request's controller for pacing, caller cancellation, and the shared
-        // termination fan-out. An unsent subscription can therefore be retired without
-        // allocating a second controller or a composite signal on the common path.
-        const paced = this._quota.acquireSend(controller.signal);
-        if (paced !== undefined) {
-          try {
-            await paced;
-          } catch (error) {
-            if (error instanceof TransportError) throw error;
-            // The manager owns a normalized snapshot: before serialization it is already
-            // safe to attach to this error, unlike arbitrary post payloads.
-            const terminated =
-              this._socket.terminationSignal.aborted && error === this._socket.terminationSignal.reason;
-            throw new WebSocketRequestError(
-              terminated ? "WebSocket connection permanently terminated" : "Request aborted",
-              { cause: error, request: payload },
-            );
+        if (aborted) {
+          // An already-aborted caller must not spend outbound quota budget.
+          const terminated =
+            this._socket.terminationSignal.aborted && abortReason === this._socket.terminationSignal.reason;
+          throw new WebSocketRequestError(
+            terminated ? "WebSocket connection permanently terminated" : "Request aborted",
+            { cause: abortReason, request: payload },
+          );
+        }
+        if (!this._quota.tryAcquireSend()) {
+          // Contended pacing path (rare): materialize an AbortController only when waiting.
+          pacingController = new AbortController();
+          const paced = this._quota.acquireSend(pacingController.signal);
+          if (paced !== undefined) {
+            try {
+              await paced;
+            } catch (error) {
+              if (error instanceof TransportError) throw error;
+              // The manager owns a normalized snapshot: before serialization it is already
+              // safe to attach to this error, unlike arbitrary post payloads.
+              const terminated =
+                this._socket.terminationSignal.aborted && error === this._socket.terminationSignal.reason;
+              throw new WebSocketRequestError(
+                terminated ? "WebSocket connection permanently terminated" : "Request aborted",
+                { cause: error, request: payload },
+              );
+            }
           }
+          pacingController = undefined;
         }
       }
+      if (aborted) throw abortReason;
       timeoutMs = this.timeout;
-      timeout = this._timeouts.schedule(controller, timeoutMs);
-      if (controller.signal.aborted) throw controller.signal.reason;
+      if (timeoutMs !== null && Number.isFinite(timeoutMs)) {
+        timeout = this._timeouts.schedule({ abort: abortRequest }, timeoutMs);
+      }
 
       // --- Build request envelope --------------------------------------------
-      const request: SubscribeUnsubscribeRequest | PostRequest =
-        method === "post" ? { method, id: ++this._lastId, request: payload } : { method, subscription: payload };
-
-      // A subscription id is the normalized envelope; keep the normalized object alongside it,
-      // since echo matching consumes it as an object and re-parsing the id would just undo the
-      // stringify. The wire frame below still stringifies the envelope as built.
       let id: number | string;
       let echo: PendingRequest["echo"];
-      if ("id" in request) {
-        id = request.id;
+      if (method === "post") {
+        id = ++this._lastId;
         if (hint?.exchangePayload !== undefined) {
           const json = exchangeWireJSON(hint.exchangePayload);
           if (json !== undefined) {
             frame = `{"method":"post","id":${id},"request":{"type":"action","payload":${json}}}`;
           }
         }
+        if (frame === undefined) {
+          const request: PostRequest = { method, id, request: payload };
+          frame = JSON.stringify(request);
+        }
       } else if (hint?.subscriptionId !== undefined) {
         // The subscription manager hands over the id it already computed; per the hint contract
         // `payload` is its normalized snapshot, so the normalized envelope is one shallow object
         // and its id plain concatenation — no re-normalize of the subscription subtree.
-        id = `{"method":"${request.method}","subscription":${hint.subscriptionId}}`;
-        echo = echoData({ method: request.method, subscription: payload });
-        // That concatenation is character-for-character what `JSON.stringify(request)` produces:
-        // the envelope is `{method, subscription}` in that order and the hint's id is the
-        // stringified snapshot `payload` points at. Reusing it skips a second serialization of the
-        // whole subscription subtree on every subscribe, unsubscribe and reconnect resubscribe.
+        id = `{"method":"${method}","subscription":${hint.subscriptionId}}`;
+        echo = echoData({ method, subscription: payload });
+        // That concatenation is character-for-character what `JSON.stringify(request)` produces.
         frame = id;
       } else {
+        const request: SubscribeUnsubscribeRequest = { method, subscription: payload };
         const normalized = normalize(request);
         id = JSON.stringify(normalized);
         echo = echoData(normalized);
+        frame = JSON.stringify(request);
       }
 
       // --- Send or queue -----------------------------------------------------
-      frame ??= JSON.stringify(request);
       const sent = this._socket.readyState === ReconnectingWebSocket.OPEN;
       if (sent) {
         if (lifecycle !== undefined) lifecycle.sent = true;
         this._socket.send(frame);
         // The charging story, stated once: every frame debits the message budget exactly
-        // one time. `subscribe`/`unsubscribe` paid a token in `acquireSend` above, whether
-        // the frame goes out here or from the `open` flush. A `post` never waited there, so
-        // it debits when its frame reaches the socket — here when connected, in the `open`
-        // flush when queued while disconnected. Post debits can drive the bucket into debt
-        // when orders outpace the refill, which later `subscribe` frames wait off.
+        // one time. `subscribe`/`unsubscribe` paid a token in `tryAcquireSend`/`acquireSend` above,
+        // whether the frame goes out here or from the `open` flush. A `post` never waited there,
+        // so it debits when its frame reaches the socket — here when connected, in the `open`
+        // flush when queued while disconnected.
         if (method === "post") this._quota?.chargeSend();
       }
 
       const { promise, resolve, reject } = Promise_.withResolvers<T>();
       const pending = (entry = { id, frame, sent, echo, resolve, reject, lifecycle });
       this._enqueue(pending);
-
-      controller.signal.addEventListener(
-        "abort",
-        () => {
-          // Dequeue synchronously: an `open` flush between the abort and the
-          // `finally` microtask must not send a frame the caller saw rejected.
-          this._dequeue(pending);
-          reject(controller.signal.reason);
-        },
-        { once: true },
-      );
 
       return await promise;
     } catch (error) {
@@ -436,7 +449,7 @@ export class WebSocketDispatcher {
           cause: error,
         });
       }
-      if (controller.signal.aborted && error === controller.signal.reason) {
+      if (aborted && error === abortReason) {
         throw frameError("Request aborted", frame, method === "post", entry, { cause: error });
       }
       throw frameError(`Unknown error while making a WebSocket request: ${error}`, frame, method === "post", entry, {
@@ -445,10 +458,10 @@ export class WebSocketDispatcher {
     } finally {
       if (entry) this._dequeue(entry);
       timeout?.cancel();
-      detachRelay();
+      if (onSignalAbort !== undefined) signal!.removeEventListener("abort", onSignalAbort);
       // O(1) — this is the detach that used to scan the shared signal's listener list.
-      this._terminating.delete(controller);
-      if (lifecycle !== undefined) lifecycle.controller = undefined;
+      this._terminating.delete(abortRequest);
+      if (lifecycle !== undefined) lifecycle.abort = undefined;
     }
   }
 
@@ -463,8 +476,9 @@ export class WebSocketDispatcher {
       entry.echo.order = ++this._lastEchoOrder;
       if (this._echoCandidates !== undefined) this._indexEcho(entry);
     }
-    if (typeof entry.id === "number") this._posts.set(entry.id, entry);
-    if (typeof entry.id === "string") {
+    if (typeof entry.id === "number") {
+      this._posts.set(entry.id, entry);
+    } else {
       const bucket = this._byEchoId.get(entry.id);
       if (bucket) bucket.push(entry);
       else this._byEchoId.set(entry.id, [entry]);
@@ -481,8 +495,9 @@ export class WebSocketDispatcher {
       if (candidates?.size === 0) this._echoCandidates?.delete(candidateKey);
     }
     // Post ids are handed out by `++this._lastId`, so no later entry can hold this one.
-    if (typeof entry.id === "number") this._posts.delete(entry.id);
-    if (typeof entry.id === "string") {
+    if (typeof entry.id === "number") {
+      this._posts.delete(entry.id);
+    } else {
       const bucket = this._byEchoId.get(entry.id);
       if (bucket) {
         const index = bucket.indexOf(entry);
@@ -641,14 +656,19 @@ export class WebSocketDispatcher {
     // an id collision implies equal normalized forms, which always subset-match.
     //
     // Fast path: a verbatim echo of a normalized request reserializes to exactly the pending
-    // entry's id, so one plain stringify answers the bucket lookup and the normalize walk in
-    // `requestToId` is skipped. A bucket key is itself a normalized id, so a verbatim hit can
-    // only occur when the echo already IS in normalized form and the two keys coincide — a
-    // rewritten echo (server-added fields, different key order or hex case) simply misses here
-    // and falls through to the normalized lookup.
-    const bucket = this._byEchoId.get(JSON.stringify(echo)) ?? this._byEchoId.get(requestToId(echo));
-    if (bucket) {
-      for (const pending of bucket) {
+    // entry's id, so one plain stringify answers the bucket lookup and skips both `normalize`
+    // and `isSubset` (two identical normalized JSON strings are guaranteed deep-equal).
+    const exactBucket = this._byEchoId.get(JSON.stringify(echo));
+    if (exactBucket !== undefined) {
+      for (let i = 0; i < exactBucket.length; i++) {
+        const pending = exactBucket[i]!;
+        if (pending.echo !== undefined) return pending;
+      }
+    }
+    const normBucket = this._byEchoId.get(requestToId(echo));
+    if (normBucket !== undefined) {
+      for (let i = 0; i < normBucket.length; i++) {
+        const pending = normBucket[i]!;
         if (pending.echo !== undefined && isSubset(pending.echo.request, echo)) return pending;
       }
     }

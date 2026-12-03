@@ -4,7 +4,13 @@
  */
 
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { type AbstractWallet, type Signature, signRawDigestBytes, signTypedData } from "./_abstractWallet.ts";
+import {
+  type AbstractWallet,
+  type Signature,
+  signRawDigestBytes,
+  signRawDigestBytesSync,
+  signTypedData,
+} from "./_abstractWallet.ts";
 import { createL1AgentDigestBytes } from "./_fastDigest.ts";
 import { keccak256 } from "./_keccak.ts";
 import { writeL1Action } from "./_l1Cache.ts";
@@ -308,7 +314,7 @@ export function preadjustL1Action(action: Record<string, unknown> | unknown[]): 
  * const body = await response.json();
  * ```
  */
-export async function signL1Action<TAction extends Record<string, unknown> | unknown[]>(args: {
+export function signL1Action<TAction extends Record<string, unknown> | unknown[]>(args: {
   /** Wallet to sign the action. */
   wallet: AbstractWallet;
   /** The action to be signed (hash depends on key order). */
@@ -326,10 +332,34 @@ export async function signL1Action<TAction extends Record<string, unknown> | unk
   /** Optional expiration time of the action in ms since the epoch. */
   expiresAfter?: number;
 }): Promise<Signature> {
+  try {
+    const { wallet, action, nonce, isTestnet = false, vaultAddress, expiresAfter } = args;
+    const actionHashBytes = createL1ActionHashBytes({ action, nonce, vaultAddress, expiresAfter });
+    const syncSig = signRawDigestBytesSync(wallet, () => createL1AgentDigestBytes(actionHashBytes, isTestnet));
+    if (syncSig !== undefined) return Promise.resolve(syncSig);
+    return signL1ActionHash({ wallet, actionHashBytes, isTestnet });
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+/**
+ * Synchronous L1 signing fast path for ready in-process signers (warmed raw key or
+ * `createFastLocalWallet`). Returns `undefined` when the wallet requires async signing.
+ * Package-internal — not re-exported from `mod.ts`.
+ */
+export function signL1ActionSync<TAction extends Record<string, unknown> | unknown[]>(args: {
+  wallet: AbstractWallet;
+  action: TAction;
+  nonce: number;
+  isTestnet?: boolean;
+  vaultAddress?: `0x${string}`;
+  expiresAfter?: number;
+}): Signature | undefined {
   const { wallet, action, nonce, isTestnet = false, vaultAddress, expiresAfter } = args;
-  const actionHashBytes = createL1ActionHashBytes({ action, nonce, vaultAddress, expiresAfter });
-  // No try/catch in scope: return the promise directly instead of paying an extra async hop.
-  return signL1ActionHash({ wallet, actionHashBytes, isTestnet });
+  return signRawDigestBytesSync(wallet, () =>
+    createL1AgentDigestBytes(createL1ActionHashBytes({ action, nonce, vaultAddress, expiresAfter }), isTestnet),
+  );
 }
 
 /** Signs a precomputed L1 action hash as the `connectionId` of an `Agent` message. */

@@ -135,7 +135,9 @@ export async function* fetchPages<T>(
 export async function collectPages<T>(pages: AsyncIterable<T[]>): Promise<T[]> {
   const all: T[] = [];
   for await (const page of pages) {
-    all.push(...page);
+    for (let i = 0; i < page.length; i++) {
+      all.push(page[i]);
+    }
   }
   return all;
 }

@@ -41,6 +41,8 @@ export type UserBorrowLendInterestResponse = {
    * @pattern ^[0-9]+(\.[0-9]+)?$
    */
   supply: string;
+  /** Number of samples used for interest calculation, when available. */
+  nSamples?: number;
 }[];
 
 // ============================================================

@@ -159,6 +159,7 @@ export type FrontendOpenOrder = {
    * - `"Twap Slice"`: Executes a single slice of a TWAP order.
    * - `"Vault Close"`: Closes a vault position.
    * - `"Spot Dust Conversion"`: Converts residual spot balances.
+   * - `"Trailing Stop Market"`: Activates as a market order when a trailing stop price is reached.
    * @see https://hyperliquid.gitbook.io/hyperliquid-docs/trading/order-types
    */
   orderType:
@@ -170,7 +171,8 @@ export type FrontendOpenOrder = {
     | "Take Profit Limit"
     | "Twap Slice"
     | "Vault Close"
-    | "Spot Dust Conversion";
+    | "Spot Dust Conversion"
+    | "Trailing Stop Market";
   /**
    * Time-in-force:
    * - `"Gtc"`: Remains active until filled or canceled.

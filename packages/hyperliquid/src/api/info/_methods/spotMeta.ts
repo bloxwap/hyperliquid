@@ -66,6 +66,8 @@ export type SpotMetaResponse = {
      * @pattern ^[0-9]+(\.[0-9]+)?$
      */
     deployerTradingFeeShare: string;
+    /** Deployer label for the token, when set. */
+    deployerLabel?: string;
   }[];
 };
 

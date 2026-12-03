@@ -58,6 +58,18 @@ export class WebSocketKeepAlive {
     this._socket = socket;
     this._interval = options?.interval ?? 5_000;
     this._timeout = options?.timeout ?? 3_000;
+    if (
+      !Number.isFinite(this._interval) ||
+      this._interval <= 0 ||
+      this._interval > 2_147_483_647 ||
+      !Number.isFinite(this._timeout) ||
+      this._timeout <= 0 ||
+      this._timeout > 2_147_483_647
+    ) {
+      throw new RangeError(
+        `WebSocketKeepAlive: interval and timeout must be positive finite numbers <= 2147483647 (got interval=${this._interval}, timeout=${this._timeout})`,
+      );
+    }
     this._quota = quota;
 
     hlEvents.addEventListener("pong", () => this._disarm());
