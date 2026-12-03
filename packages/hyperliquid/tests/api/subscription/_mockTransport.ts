@@ -7,15 +7,32 @@
  * calls on the issued handles are counted on {@linkcode MockSubscriptionTransport.unsubscribeCalls}.
  *
  * Event delivery mirrors the production WebSocket path: frames are filtered by the same
- * {@linkcode payloadEventType} / {@linkcode frameEventType} routing table, so a subscription
- * only sees frames that would reach it on a real socket. Residual method-level filters (interval,
+ * {@linkcode payloadEventType} / {@linkcode getChannelRoute} routing table the
+ * `HyperliquidEventTarget` dispatches with, so a subscription only sees frames that would reach
+ * it on a real socket. Residual method-level filters (interval,
  * dex, user when the route is coarser) still run inside the captured listener.
  *
  * @module
  */
 
 import type { ISubscription, ISubscriptionTransport, TransportError } from "@bloxwap/hyperliquid";
-import { frameEventType, payloadEventType } from "../../../src/transport/websocket/_routing.ts";
+import { getChannelRoute, KEY_SEPARATOR, payloadEventType } from "../../../src/transport/websocket/_routing.ts";
+
+/**
+ * Whether a frame body on `channel` reaches a listener on the routed `eventType`, by the same
+ * rule `HyperliquidEventTarget` dispatches with: the compound slot (primary + secondary key) and,
+ * for compound routes, also the primary-only slot.
+ */
+function routedDelivery(channel: string, eventType: string, detail: unknown): boolean {
+  const route = getChannelRoute(channel);
+  if (route === undefined) return false;
+  const key = route.fromEvent(detail);
+  if (key === undefined) return false;
+  const primary = channel + KEY_SEPARATOR + key;
+  if (eventType === primary) return true;
+  const secondary = route.secondaryEvent?.(detail);
+  return secondary !== undefined && eventType === primary + KEY_SEPARATOR + secondary;
+}
 
 /** Subscription options as seen by the transport. */
 export interface MockSubscribeOptions {
@@ -76,10 +93,7 @@ export class MockSubscriptionTransport implements ISubscriptionTransport {
     const call = this.calls[index];
     // Bare-channel subscriptions (unrouted channels, or payloads missing the key) receive every
     // frame on the channel. Routed subscriptions only receive frames that hash to the same type.
-    if (call.eventType !== call.channel) {
-      const frameType = frameEventType(call.channel, detail);
-      if (frameType !== call.eventType) return;
-    }
+    if (call.eventType !== call.channel && !routedDelivery(call.channel, call.eventType, detail)) return;
     call.listener({ detail } as CustomEvent<unknown>);
   }
 }

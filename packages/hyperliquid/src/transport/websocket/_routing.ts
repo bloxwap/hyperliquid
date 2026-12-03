@@ -166,27 +166,6 @@ export function getChannelRoute(channel: string): ChannelRoute | undefined {
 }
 
 /**
- * True when `eventType` is a bare channel name rather than a routed type.
- *
- * @example
- * ```ts ignore
- * isBareChannel("l2Book"); // => true
- * isBareChannel("l2Book\0BTC"); // => false
- * ```
- */
-export function isBareChannel(eventType: string): boolean {
-  return !eventType.includes(KEY_SEPARATOR);
-}
-
-/** The channel whose primary compound route `eventType` listens on, if any. */
-export function primaryFallbackChannel(eventType: string): string | undefined {
-  const separator = eventType.indexOf(KEY_SEPARATOR);
-  if (separator < 0 || eventType.indexOf(KEY_SEPARATOR, separator + 1) >= 0) return undefined;
-  const channel = eventType.slice(0, separator);
-  return ROUTES.get(channel)?.secondaryEvent === undefined ? undefined : channel;
-}
-
-/**
  * Event type a subscription for `payload` must listen on: the routed type when the channel is
  * routed and the payload carries its discriminator, the bare channel otherwise.
  *
@@ -203,68 +182,4 @@ export function payloadEventType(channel: string, payload: unknown): string {
   if (key === undefined) return channel;
   const secondary = route.secondaryPayload?.(payload);
   return channel + KEY_SEPARATOR + key + (secondary === undefined ? "" : KEY_SEPARATOR + secondary);
-}
-
-/**
- * Interned routed types, `channel → key → routedType`: repeat frames on one route reuse a single
- * string instead of allocating `channel + KEY_SEPARATOR + key` per frame, and the shared identity
- * also speeds the listener-map hashing the routed type feeds into. Each known channel retains
- * at most 1024 recent keys; FIFO eviction runs only on misses, leaving repeat dispatch unchanged.
- * Routes compare by string value, so dropping an interned string cannot invalidate live listeners.
- * Unregistered transient frames share this bound too; storage cannot grow with lifetime churn.
- */
-const ROUTED_TYPES: Map<string, Map<string, string>> = new Map();
-const MAX_INTERNED_KEYS_PER_CHANNEL = 1024;
-
-/** Package-internal diagnostic for bounded-retention regression tests (not a public barrel export). */
-export function _routedTypeCacheSizeForTests(channel: string): number {
-  return ROUTED_TYPES.get(channel)?.size ?? 0;
-}
-
-/** The interned routed type of `channel` + `key`. */
-function internRoutedType(channel: string, key: string): string {
-  let byKey = ROUTED_TYPES.get(channel);
-  if (byKey === undefined) {
-    byKey = new Map();
-    ROUTED_TYPES.set(channel, byKey);
-  }
-  let routed = byKey.get(key);
-  if (routed === undefined) {
-    routed = channel + KEY_SEPARATOR + key;
-    if (byKey.size >= MAX_INTERNED_KEYS_PER_CHANNEL) byKey.delete(byKey.keys().next().value!);
-    byKey.set(key, routed);
-  }
-  return routed;
-}
-
-/**
- * Routed event type of an incoming frame, or `undefined` when the frame carries no route key and
- * must be broadcast on its channel instead.
- *
- * @example
- * ```ts ignore
- * frameEventType("l2Book", { coin: "BTC", levels: [] }); // => "l2Book\0BTC"
- * frameEventType("allMids", { mids: {} }); // => undefined
- * ```
- */
-export function frameEventType(channel: string, data: unknown): string | undefined {
-  const route = ROUTES.get(channel);
-  if (route === undefined) return undefined;
-  const key = route.fromEvent(data);
-  if (key === undefined) return undefined;
-  if (route.secondaryEvent === undefined) return internRoutedType(channel, key);
-  const secondary = route.secondaryEvent(data);
-  return internRoutedType(channel, secondary === undefined ? key : key + KEY_SEPARATOR + secondary);
-}
-
-/**
- * Primary route for subscriptions lacking a compound channel's optional secondary field. A frame
- * also visits this route, so adding a secondary discriminator cannot starve these subscriptions.
- * Ordinary single-key channels have no additional dispatch.
- */
-export function frameFallbackEventType(channel: string, data: unknown): string | undefined {
-  const route = ROUTES.get(channel);
-  if (route?.secondaryEvent === undefined) return undefined;
-  const key = route.fromEvent(data);
-  return key === undefined ? undefined : internRoutedType(channel, key);
 }
