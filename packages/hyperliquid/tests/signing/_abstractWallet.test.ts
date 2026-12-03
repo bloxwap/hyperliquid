@@ -23,6 +23,7 @@ import {
   signL1Action,
   signUserSignedAction,
 } from "@bloxwap/hyperliquid/signing";
+import { signTypedData } from "../../src/signing/_abstractWallet.ts";
 
 // ============================================================
 // Test Data
@@ -225,5 +226,55 @@ describe("wallet shape detection (createSigner guards)", () => {
       expect(error.message).toContain("missing callable getChainId");
       expect(error.message).not.toContain("missing callable getAddresses");
     });
+  });
+});
+
+describe("signTypedData message filter", () => {
+  const DOMAIN = {
+    name: "D",
+    version: "1",
+    chainId: 1,
+    verifyingContract: "0x0000000000000000000000000000000000000000",
+  } as const;
+
+  /** Typed-data-only wallet that records the message it was handed. */
+  function recordingWallet(seen: Record<string, unknown>[]) {
+    return {
+      address: "0x1111111111111111111111111111111111111111" as const,
+      signTypedData: (params: { message: Record<string, unknown> }) => {
+        seen.push(params.message);
+        return Promise.resolve(VALID_HEX_SIGNATURE);
+      },
+    };
+  }
+
+  test("a declared __proto__ field survives filtering as an own property, prototype untouched", async () => {
+    const types = {
+      T: [
+        { name: "__proto__", type: "string" },
+        { name: "a", type: "string" },
+      ],
+    };
+    // JSON.parse creates `__proto__` as an own data property; `extra` forces the filtering rebuild.
+    const message = JSON.parse('{"a":"x","__proto__":"p","extra":1}') as Record<string, unknown>;
+    const seen: Record<string, unknown>[] = [];
+    await signTypedData({ wallet: recordingWallet(seen) as never, domain: DOMAIN, types, primaryType: "T", message });
+
+    const filtered = seen[0];
+    expect(Object.getPrototypeOf(filtered)).toBe(Object.prototype);
+    expect(Object.keys(filtered)).toEqual(["a", "__proto__"]);
+    expect(Object.getOwnPropertyDescriptor(filtered, "__proto__")?.value).toBe("p");
+    expect("extra" in filtered).toBe(false);
+  });
+
+  test("an undeclared __proto__ own key is dropped like any other undeclared key", async () => {
+    const types = { T: [{ name: "a", type: "string" }] };
+    const message = JSON.parse('{"a":"x","__proto__":{"polluted":true}}') as Record<string, unknown>;
+    const seen: Record<string, unknown>[] = [];
+    await signTypedData({ wallet: recordingWallet(seen) as never, domain: DOMAIN, types, primaryType: "T", message });
+
+    expect(Object.getPrototypeOf(seen[0])).toBe(Object.prototype);
+    expect(Object.keys(seen[0])).toEqual(["a"]);
+    expect((seen[0] as { polluted?: unknown }).polluted).toBeUndefined();
   });
 });
