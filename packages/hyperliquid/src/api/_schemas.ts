@@ -182,11 +182,23 @@ export const Decimal = /* @__PURE__ */ (() => {
 })();
 export type Decimal = v.InferOutput<typeof Decimal>;
 
+/**
+ * Rejects `0x` / `0b` / `0o` strings before `v.toNumber()`, which would otherwise accept them via
+ * `Number()`. Without this, a 16-byte lowercase cloid in an `oid: UnsignedInteger | Cloid` union
+ * parses as an order id (e.g. `"0x…0a"` → `10`), so the order a modify targets would depend on
+ * the cloid's letter case.
+ */
+const noRadixPrefix = /* @__PURE__ */ v.check(
+  (value: string | number) => typeof value !== "string" || !/^\s*[+-]?0[xXbBoO]/.test(value),
+  "Expected a decimal integer, not a hex, binary, or octal string",
+);
+
 /** Safe integer number (>= Number.MIN_SAFE_INTEGER & <= Number.MAX_SAFE_INTEGER). */
 export const Integer = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
+      noRadixPrefix,
       v.toNumber(),
       v.number(), // HACK: for correct JSONSchema generation
       v.safeInteger(),
@@ -201,6 +213,7 @@ export const UnsignedInteger = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
+      noRadixPrefix,
       v.toNumber(),
       v.number(), // HACK: for correct JSONSchema generation
       v.safeInteger(),

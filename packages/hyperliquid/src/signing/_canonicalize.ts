@@ -289,9 +289,9 @@ function walkObject(plan: ObjectPlan, value: Record<string, unknown>): Record<st
 }
 
 /**
- * Rebuilds an object whose keys up through `changedIdx` were already verified to be own keys in
- * schema order (with all preceding required keys present and all preceding children canonical),
- * avoiding a redundant re-walk of already-verified siblings before `changedIdx`.
+ * Rebuilds an object once the fast scan found a child at `changedIdx` whose canonical form differs.
+ * Keys before `changedIdx` are re-walked because optional keys skipped by the scan (present later
+ * in the data) were never verified; walking an already-canonical child returns it unchanged.
  */
 function reorderObjectWithWalked(
   plan: ObjectPlan,
@@ -311,7 +311,9 @@ function reorderObjectWithWalked(
   for (let i = 0; i < len; i++) {
     const key = keys[i];
     if (i < changedIdx) {
-      if (key in value) result[key] = value[key];
+      // An optional key earlier in the schema may appear later in the data, so the fast scan
+      // never visited it: walk it too. Already-canonical children come back unchanged.
+      if (key in value) result[key] = needsWalk[i] ? walk(schemas[i], value[key]) : value[key];
     } else if (i === changedIdx) {
       result[key] = changedVal;
     } else if (key in value) {

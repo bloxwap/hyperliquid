@@ -866,3 +866,14 @@ describe("canonicalize() fast-path variant and union checks", () => {
     expect(canonicalize(v.union(options), value)).toBe(value);
   });
 });
+
+describe("canonicalize: optional key earlier in schema, later in data", () => {
+  test("is reordered even when a later sibling forces a rebuild", async () => {
+    const v = await import("valibot");
+    const { canonicalize } = await import("../../src/signing/_canonicalize.ts");
+    const xy = v.object({ x: v.number(), y: v.number() });
+    const schema = v.object({ a: v.optional(xy), b: xy });
+    const out = canonicalize(schema, { b: { y: 2, x: 1 }, a: { y: 4, x: 3 } });
+    expect(JSON.stringify(out)).toBe('{"a":{"x":3,"y":4},"b":{"x":1,"y":2}}');
+  });
+});

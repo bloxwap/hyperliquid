@@ -30,6 +30,10 @@ export interface InfoRequestOptions {
   skipValidation?: boolean;
 }
 
+/** Shared default options object returned when no signal or validation override is passed. */
+const DEFAULT_INFO_OPTIONS: { readonly signal: AbortSignal | undefined; readonly skipValidation: boolean } =
+  Object.freeze({ signal: undefined, skipValidation: false });
+
 /**
  * Normalizes an info method's trailing argument — a bare {@linkcode AbortSignal} or an
  * {@linkcode InfoRequestOptions} object — into its parts. The bare signal is detected
@@ -39,15 +43,12 @@ export interface InfoRequestOptions {
  * @param signalOrOptions The trailing argument as the caller passed it.
  * @return The abort signal to forward to the transport, and whether validation was opted out of.
  */
-/** Shared default options object returned when no signal or validation override is passed. */
-const DEFAULT_INFO_OPTIONS: { readonly signal: AbortSignal | undefined; readonly skipValidation: boolean } =
-  Object.freeze({ signal: undefined, skipValidation: false });
-
 export function infoOptions(signalOrOptions?: AbortSignal | InfoRequestOptions): {
   signal: AbortSignal | undefined;
   skipValidation: boolean;
 } {
-  if (signalOrOptions === undefined) return DEFAULT_INFO_OPTIONS;
+  // `== null`: plain-JS callers pass `null` for "no options", which the old code accepted.
+  if (signalOrOptions == null) return DEFAULT_INFO_OPTIONS;
   if (isAbortSignal(signalOrOptions)) return { signal: signalOrOptions, skipValidation: false };
   if (signalOrOptions.signal === undefined && !signalOrOptions.skipValidation) return DEFAULT_INFO_OPTIONS;
   return { signal: signalOrOptions.signal, skipValidation: signalOrOptions.skipValidation ?? false };
