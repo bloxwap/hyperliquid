@@ -31,8 +31,8 @@ import {
   signUserSignedAction,
 } from "../../src/signing/_userSigned.ts";
 
-const TEST_KEY = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" as const;
-const TEST_KEY_2 = "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" as const;
+const TEST_SIGNER_SEED_1 = `0x${"11".repeat(32)}` as const;
+const TEST_SIGNER_SEED_2 = `0x${"22".repeat(32)}` as const;
 
 describe("Signing & Schema Invariants", () => {
   describe("MsgpackWriter.uint64 bounds", () => {
@@ -156,8 +156,8 @@ describe("Signing & Schema Invariants", () => {
     });
 
     test("signUserSignedAction and signMultiSigUserSigned reject malformed signatureChainId", async () => {
-      const a1 = privateKeyToAccount(TEST_KEY);
-      const a2 = privateKeyToAccount(TEST_KEY_2);
+      const a1 = privateKeyToAccount(TEST_SIGNER_SEED_1);
+      const a2 = privateKeyToAccount(TEST_SIGNER_SEED_2);
       const badAction = {
         type: "usdSend",
         hyperliquidChain: "Mainnet" as const,
@@ -204,7 +204,7 @@ describe("Signing & Schema Invariants", () => {
     });
 
     test("raw private key signing rejects malformed WASM backend signatures and falls back cleanly", async () => {
-      const real = privateKeyToAccount(TEST_KEY);
+      const real = privateKeyToAccount(TEST_SIGNER_SEED_1);
       _setPrivateKeyBackendLoaderForTests(() =>
         Promise.resolve({
           isPrivate: () => true,
@@ -213,7 +213,7 @@ describe("Signing & Schema Invariants", () => {
         }),
       );
       try {
-        const wallet = createPrivateKeyWallet(TEST_KEY);
+        const wallet = createPrivateKeyWallet(TEST_SIGNER_SEED_1);
         // Broken WASM backend fails KAT and falls back cleanly to noble JS backend
         const sig = await signL1Action({ wallet, action: { type: "noop" }, nonce: 1 });
         const expected = await signL1Action({ wallet: real, action: { type: "noop" }, nonce: 1 });

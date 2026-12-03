@@ -36,13 +36,14 @@
     "@biomejs/biome": "2.5.15"
   },
   "overrides": {
-    "glob": "14.0.2",
+    "glob": "14.0.6",
     "katex": "0.18.11",
-    "minimatch": "11.0.1",
+    "minimatch": "11.0.8",
     "re2js": "2.8.7",
     "sharp": "0.35.5",
     "source-map-js": "1.2.2",
     "next": "16.4.6",
-    "tiny-secp256k1": "2.2.5"
+    "tiny-secp256k1": "2.2.5",
+    "ws": "8.23.0"
   }
 }

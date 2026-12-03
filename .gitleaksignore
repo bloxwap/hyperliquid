@@ -66,3 +66,5 @@ adf70aa98a6eb23b10a994af01eaa2b23df3b886:tests/signing/sign_wallet.test.ts:gener
 4733acfa5721edff75cde00e28f39e03a5d2f0e6:tests/utils/recover.test.ts:generic-api-key:7
 b439ced5deee02051ea12d7e0c2242ba8bc6370c:tests/utils/sign-wallet.test.ts:generic-api-key:73
 94929d3fca26f14b077a49701bdd20c01db5235d:tests/utils/sign-wallet.test.ts:generic-api-key:73
+d6650c04910bb85e0a61a5b5d0a284794164788d:packages/hyperliquid/tests/signing/_invariants.test.ts:generic-api-key:34
+d6650c04910bb85e0a61a5b5d0a284794164788d:packages/hyperliquid/tests/signing/_invariants.test.ts:generic-api-key:35
