@@ -112,6 +112,96 @@ describe("HyperliquidEventTarget", () => {
     });
   });
 
+  describe("unlistened-channel frames", () => {
+    /** Runs `fn` while counting JSON.parse calls. */
+    function countParses(fn: () => void): number {
+      const original = JSON.parse;
+      let parses = 0;
+      JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+        parses++;
+        return original(text, reviver);
+      }) as typeof JSON.parse;
+      try {
+        fn();
+      } finally {
+        JSON.parse = original;
+      }
+      return parses;
+    }
+
+    test("a frame on a channel nobody listens to is not parsed", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      target.addEventListener("testChannel", () => {});
+
+      const parses = countParses(() => {
+        dispatchMessage(socket, '{"channel":"l2Book","data":{"coin":"BTC","levels":[[],[]]}}');
+        dispatchMessage(socket, '{"channel":"pong"}');
+      });
+      assertEquals(parses, 0);
+    });
+
+    test("frames on listened channels are still parsed and delivered", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      const received: unknown[] = [];
+      target.addEventListener("testChannel", (e) => received.push(e.detail));
+      target.addEventListener("pong", () => received.push("pong"));
+
+      const parses = countParses(() => {
+        dispatchMessage(socket, '{"channel":"testChannel","data":{"foo":"bar"}}');
+        dispatchMessage(socket, '{"channel":"pong"}');
+      });
+      assertEquals(parses, 2);
+      assertEquals(received, [{ foo: "bar" }, "pong"]);
+    });
+
+    test("a listener added later sees the channel's next frame", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      const frame = '{"channel":"testChannel","data":1}';
+      dispatchMessage(socket, frame); // skipped: nobody listening yet
+      const received: unknown[] = [];
+      const listener = (e: CustomEvent<unknown>): void => {
+        received.push(e.detail);
+      };
+      target.addEventListener("testChannel", listener);
+      dispatchMessage(socket, frame);
+      target.removeEventListener("testChannel", listener);
+      dispatchMessage(socket, frame); // skipped again once the last listener left
+      assertEquals(received, [1]);
+    });
+
+    test("ambiguous raw text falls back to the full parse and keeps delivery exact", () => {
+      // Every frame below names `testChannel` only after decoding or as a later duplicate key,
+      // so a peek that trusted the leading `{"channel":"...` would wrongly drop it.
+      const frames = [
+        '{"channel":"other","data":1,"channel":"testChannel"}', // duplicate key: the last wins
+        '{"channel":"other","data":2,"\\u0063hannel":"testChannel"}', // escaped duplicate key
+        '{"channel":"test\\u0043hannel","data":3}', // escaped channel value
+        '{ "channel":"testChannel","data":4}', // not compact
+        '{"data":5,"channel":"testChannel"}', // channel not the first key
+      ];
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      const received: unknown[] = [];
+      target.addEventListener("testChannel", (e) => received.push(e.detail));
+      for (const frame of frames) dispatchMessage(socket, frame);
+      assertEquals(received, [1, 2, 3, 4, 5]);
+    });
+
+    test("explorer arrays and non-JSON frames are unaffected", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      let blocks = 0;
+      target.addEventListener("explorerBlock_", () => blocks++);
+      dispatchMessage(socket, '{"channel":"unterminated');
+      dispatchMessage(socket, "not json");
+      dispatchMessage(socket, JSON.stringify(MESSAGES.explorerBlock));
+      assertEquals(blocks, 1);
+    });
+  });
+
   describe("routed dispatch", () => {
     test("a routed frame reaches only the matching route", () => {
       const socket = createFakeSocket();
