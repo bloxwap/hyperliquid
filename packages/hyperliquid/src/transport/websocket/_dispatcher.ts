@@ -189,6 +189,12 @@ export class WebSocketDispatcher {
    */
   private _echoCandidates: Map<string, Set<PendingRequest>> | undefined;
   private _lastEchoOrder = 0;
+  /**
+   * Bumped by every disconnect fan-out. `request` compares it across its own `socket.send` to
+   * notice a close that fired synchronously inside the send — before its entry was queued, so
+   * the fan-out had nothing of this request's to reject.
+   */
+  private _disconnects = 0;
   /** Shared request-timeout scheduler: at most one armed native timer, however many requests are in flight. */
   private readonly _timeouts: abort.TimeoutWheel;
   /**
@@ -232,6 +238,7 @@ export class WebSocketDispatcher {
     const handleDisconnect = (): void => {
       // Snapshot and empty the queue before rejecting, so nothing observes it half-cleared and
       // the abort/`finally` dequeues these rejections trigger find nothing left to do.
+      this._disconnects++;
       const abandoned = [...this._queue];
       this._queue.clear();
       this._posts.clear();
@@ -425,7 +432,15 @@ export class WebSocketDispatcher {
       const sent = this._socket.readyState === ReconnectingWebSocket.OPEN;
       if (sent) {
         if (lifecycle !== undefined) lifecycle.sent = true;
+        const disconnects = this._disconnects;
         this._socket.send(frame);
+        // A socket may close or terminate synchronously inside `send`. The fan-outs ran before
+        // `entry` existed, so they could only mark this request: settle it here the way they
+        // would have, instead of queueing an entry nothing will ever answer or reject.
+        if (aborted) throw abortReason;
+        if (this._disconnects !== disconnects) {
+          throw frameError("WebSocket connection closed", frame, method === "post");
+        }
         // The charging story, stated once: every frame debits the message budget exactly
         // one time. `subscribe`/`unsubscribe` paid a token in `tryAcquireSend`/`acquireSend` above,
         // whether the frame goes out here or from the `open` flush. A `post` never waited there,

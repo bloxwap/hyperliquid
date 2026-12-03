@@ -840,6 +840,54 @@ describe("WebSocketDispatcher", () => {
       assertEquals(err.cause, socket.terminationSignal.reason);
     });
 
+    for (const method of ["post", "subscribe"] as const) {
+      test(`a ${method} rejects when the socket terminates synchronously inside send`, async () => {
+        // The termination fan-out runs before the pending entry exists; the request must still
+        // settle instead of awaiting a promise nothing can reject (timeout disabled here).
+        const { socket, requester } = createRequester(null);
+        const send = socket.send.bind(socket);
+        socket.send = (data: string): void => {
+          send(data);
+          socket.terminate(new Error("Terminated mid-send"));
+        };
+        const payload = method === "post" ? { type: "info" } : { type: "allMids" };
+
+        const result = await Promise.race([
+          requester.request(method, payload).then(
+            () => "resolved",
+            (error: unknown) => error,
+          ),
+          drain().then(() => "hung"),
+        ]);
+        assert(result instanceof WebSocketRequestError, `expected a rejection, got ${String(result)}`);
+        assertEquals(result.message, "WebSocket connection permanently terminated");
+        assertEquals(result.cause, socket.terminationSignal.reason);
+      });
+    }
+
+    test("a request rejects when the connection drops synchronously inside send", async () => {
+      // Same window as above, but a recoverable drop: the close fan-out ran before the entry
+      // was queued, so the request must reject as a closed sent request rather than wait
+      // for a response the replacement connection will never carry.
+      const { socket, requester } = createRequester(null);
+      const send = socket.send.bind(socket);
+      socket.send = (data: string): void => {
+        send(data);
+        socket.disconnect();
+      };
+
+      const result = await Promise.race([
+        requester.request("post", { type: "info" }).then(
+          () => "resolved",
+          (error: unknown) => error,
+        ),
+        drain().then(() => "hung"),
+      ]);
+      assert(result instanceof WebSocketRequestError, `expected a rejection, got ${String(result)}`);
+      assertEquals(result.message, "WebSocket connection closed");
+      assertEquals(socket.sentMessages.length, 1);
+    });
+
     test("a settled request is not aborted by a later termination", async () => {
       // The `finally` must remove the controller from the fan-out set; otherwise a terminate
       // after the response would abort an already-resolved request's controller.
