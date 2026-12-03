@@ -936,7 +936,7 @@ describe("plan caches vs. schema mutation after first use", () => {
     const schema = v.object({ u: v.union(unionOptions), w: v.variant("type", variantOptions) });
     canonicalize(schema, { u: { a: "1" }, w: { a: "2", type: "x" } });
 
-    expect(() => unionOptions.push(v.object({ c: v.string() }))).toThrow(TypeError);
+    expect(() => unionOptions.push(v.object({ a: v.string() }))).toThrow(TypeError);
     expect(() => variantOptions.push(v.object({ type: v.literal("x"), a: v.string() }))).toThrow(TypeError);
     expect(() => {
       (variantOptions[0].entries as Record<string, unknown>).type = v.literal("z");
