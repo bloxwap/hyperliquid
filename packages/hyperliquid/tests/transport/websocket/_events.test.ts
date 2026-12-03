@@ -365,6 +365,34 @@ describe("HyperliquidEventTarget", () => {
       assertEquals(calls, 0);
     });
 
+    test("re-adding a registered listener with an already-aborted signal leaves it registered", () => {
+      // DOM semantics: an aborted signal makes the add a no-op, so the existing
+      // registration (plain or once) must survive — matching a native EventTarget.
+      for (const once of [false, true]) {
+        const socket = createFakeSocket();
+        const target = new HyperliquidEventTarget(socket);
+        const native = new EventTarget();
+        let calls = 0;
+        let nativeCalls = 0;
+        const listener = (): void => {
+          calls++;
+        };
+        const nativeListener = (): void => {
+          nativeCalls++;
+        };
+
+        target.addEventListener("testChannel", listener, { once });
+        target.addEventListener("testChannel", listener, { signal: AbortSignal.abort() });
+        native.addEventListener("testChannel", nativeListener, { once });
+        native.addEventListener("testChannel", nativeListener, { signal: AbortSignal.abort() });
+
+        dispatchMessage(socket, JSON.stringify({ channel: "testChannel", data: {} }));
+        native.dispatchEvent(new Event("testChannel"));
+        assertEquals(calls, 1, `once=${once}`);
+        assertEquals(calls, nativeCalls, `once=${once}`);
+      }
+    });
+
     test("addEventListener signal abort detaches a live listener", () => {
       const socket = createFakeSocket();
       const target = new HyperliquidEventTarget(socket);

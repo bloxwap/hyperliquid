@@ -228,6 +228,10 @@ export class HyperliquidEventTarget {
     options?: boolean | AddEventListenerOptions,
   ): void {
     if (listener === null) return;
+    // Per the DOM's "add an event listener": an already-aborted signal makes the whole call a
+    // no-op — it must neither register nor disturb an existing registration of `listener`.
+    const signal = typeof options === "object" && options !== null ? options.signal : undefined;
+    if (signal?.aborted) return;
 
     const existingOnce = this._onceWrappers?.get(type)?.get(listener);
     if (existingOnce !== undefined) return; // already registered as a once-listener
@@ -261,12 +265,7 @@ export class HyperliquidEventTarget {
     this._addRegistered(type, registered);
 
     // AbortSignal (when provided) detaches the same way EventTarget would.
-    if (typeof options === "object" && options !== null && options.signal !== undefined) {
-      const signal = options.signal;
-      if (signal.aborted) {
-        this.removeEventListener(type, listener);
-        return;
-      }
+    if (signal !== undefined) {
       signal.addEventListener("abort", () => this.removeEventListener(type, listener), { once: true });
     }
   }
