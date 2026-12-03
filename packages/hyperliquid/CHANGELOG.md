@@ -2,6 +2,59 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.9.0 - 2026-12-03
+
+### Added
+
+- Info response types now include `"Trailing Stop Market"` in `FrontendOpenOrder.orderType`, optional `deployerLabel`
+  on `SpotMetaResponse` tokens, and optional `nSamples` on `UserBorrowLendInterestResponse` entries.
+
+### Performance
+
+- Compiled a WeakMap-cached fast-path parser in `parse()` paired with fast leaf validators on `UnsignedDecimal`,
+  `Decimal`, `Integer`, `UnsignedInteger`, `Hex`, `Address`, and `Cloid` (falling back to `v.parse()` for full
+  Valibot error diagnostics). Combined with a single-pass compiled `canonicalize()` and static detection of already
+  canonical Valibot output in `buildAction()`, 100-order parse + canonicalize is ~5.5x faster and validated info
+  requests are ~1.4x faster.
+- Accelerated L1, multi-sig, and user-signed signing paths: pre-populated EIP-712 scratch buffers, inline 32-byte hex
+  decoding, `RawMsgpack` pre-encoded byte splicing for multi-sig L1 wrappers, synchronous `signDigestSync` /
+  `signL1ActionSync` / `getWalletAddressSync`, direct parsed-signature return (`SIGN_DIGEST_PARSED`), cached WASM
+  known-answer checks per loader, and a lockless uncontended exchange execution fast path.
+- Accelerated HTTP and WebSocket transports: direct per-channel dispatch tables in `HyperliquidEventTarget`,
+  allocation-light per-request abort state in `WebSocketDispatcher` (lazy `AbortController` only under contended
+  pacing), class-backed `TimeoutWheel` handles, `relay2` without array allocation, cached endpoint URLs, synchronous
+  rate-limiter `tryAcquire` fast path, and direct property descriptor checks in `exchangeWireJSON`.
+- Optimized `floatToWire` (safe-integer fast path and single-slice normalization/carry), `formatPrice` / `formatSize`,
+  `infoOptions` default reuse, and `fastAssetCtxs` single-subscriber dispatch.
+
+### Fixed
+
+- `MsgpackWriter.uint64()` now rejects negative, non-integer, and `>= 2^64` values with `RangeError` instead of
+  silently wrapping modulo `2^64`.
+- EIP-712 fast digest and signing paths now strictly validate `0x`-prefixed hex `signatureChainId` (rejecting
+  trailing-garbage strings like `"0x1z"` instead of silently signing under a truncated `parseInt` domain), enforce
+  32-byte hash lengths, validate nonces, and enforce `uintN` bit-width bounds.
+- Multi-sig user-signed actions now place `payloadMultiSigUser` and `outerSigner` after spreading `args.action` so
+  caller fields cannot spoof multi-sig headers, and inner digest thunks return independent buffer copies per signer.
+- `parseSignature()` strictly validates the `0x` prefix and hexadecimal characters; `_privateKeyWallet` validates
+  signature byte length and `{0, 1}` recovery IDs on both WASM and pure-JS backends.
+- `parse()` rethrows non-Valibot errors cleanly without failing inside `v.summarize()`, and decimal schemas bound
+  exponent expansion to reject extreme exponents like `"1e999999999"` with `ValidationError` instead of `RangeError`.
+- `TokenBucketRateLimiter` rejects `NaN`, negative, and non-finite weights with `RangeError`; `WebSocketQuota` and
+  `WebSocketKeepAlive` validate constructor limits/intervals up front; `HyperliquidEventTarget` guards against
+  re-entrant shell clobbering, clears retained frame references after dispatch, and supports removing unfired
+  `{ once: true }` listeners by original callback; `collectPages()` uses an indexed loop to avoid call-stack overflow
+  on large pages.
+
+### Upgrading from 0.8.0
+
+Malformed `signatureChainId` values (such as trailing non-hex characters), out-of-range `uint64` MessagePack inputs,
+non-finite or negative `TokenBucketRateLimiter` weights, and invalid `WebSocketQuota` / `WebSocketKeepAlive` numeric
+options now throw `RangeError` / `TypeError` instead of silently truncating or poisoning state. The Node.js minimum
+remains 22.12.0.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.8.0...v0.9.0
+
 ## 0.8.0 - 2026-11-10
 
 ### Fixed
