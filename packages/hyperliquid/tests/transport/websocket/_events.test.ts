@@ -156,6 +156,23 @@ describe("HyperliquidEventTarget", () => {
       assertEquals(received, [{ foo: "bar" }, "pong"]);
     });
 
+    test("the last listened channel's cached prefix never admits a longer name or a stale channel", () => {
+      const socket = createFakeSocket();
+      const target = new HyperliquidEventTarget(socket);
+      let calls = 0;
+      const listener = (): void => {
+        calls++;
+      };
+      target.addEventListener("chan", listener);
+      const parses = countParses(() => {
+        dispatchMessage(socket, '{"channel":"chan","data":1}'); // parsed, primes the cache
+        dispatchMessage(socket, '{"channel":"chanX","data":2}'); // shares the prefix text, unlistened
+        target.removeEventListener("chan", listener);
+        dispatchMessage(socket, '{"channel":"chan","data":3}'); // cached, but no longer listened
+      });
+      assertEquals([parses, calls], [1, 1]);
+    });
+
     test("a listener added later sees the channel's next frame", () => {
       const socket = createFakeSocket();
       const target = new HyperliquidEventTarget(socket);

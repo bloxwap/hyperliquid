@@ -219,6 +219,11 @@ export class HyperliquidEventTarget {
    */
   private _generation = 0;
 
+  /** Raw `{"channel":"<name>"` prefix of the last frame peeked on a listened channel. */
+  private _listenedPrefix: string | undefined;
+  /** The channel name {@linkcode _listenedPrefix} spells. */
+  private _listenedChannel = "";
+
   addEventListener<K extends keyof HyperliquidEventMap>(
     type: K,
     listener: ((event: HyperliquidEventMap[K]) => void) | EventListenerObject | null,
@@ -547,11 +552,24 @@ export class HyperliquidEventTarget {
    * dropped either way: the parse would throw and the frame would be ignored too.
    */
   private _isUnlistenedChannelFrame(text: string): boolean {
+    // A run of frames on one listened channel (the common stream) is recognized by comparing
+    // the raw prefix against the last listened one, without slicing out and hashing the name.
+    // `false` is always the safe answer, so a stale cache can only cost the slow check below.
+    const listened = this._listenedPrefix;
+    if (listened !== undefined && text.startsWith(listened) && this._channels.has(this._listenedChannel)) {
+      return false;
+    }
     if (!text.startsWith(CHANNEL_PREFIX)) return false;
     const end = text.indexOf('"', CHANNEL_PREFIX.length);
     if (end === -1) return false;
     const channel = text.slice(CHANNEL_PREFIX.length, end);
-    if (this._channels.has(channel) || channel.includes("\\")) return false;
+    if (channel.includes("\\")) return false;
+    if (this._channels.has(channel)) {
+      this._listenedChannel = channel;
+      // Through the closing quote, so `l2Book` never matches a frame on `l2BookX`.
+      this._listenedPrefix = text.slice(0, end + 1);
+      return false;
+    }
     return text.indexOf('"channel"', end) === -1 && text.indexOf("\\u", end) === -1;
   }
 
