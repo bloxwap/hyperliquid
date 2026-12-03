@@ -2,6 +2,47 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.10.0 - 2026-12-03
+
+### Performance
+
+- `parse()` now normalizes non-canonical leaf values inline (checksummed addresses, numeric prices and sizes,
+  numeric-string integers) instead of falling back to a full `v.parse()`, and every Exchange and Info request schema
+  now compiles to the fast path, including `trailingStop`, `usdClassTransfer`, and `convertToMultiSigUser`. Parsing
+  orders with numeric inputs is ~3x faster, mixed exchange actions ~2.1x, and info requests with a checksummed
+  address ~1.35x.
+- `HyperliquidEventTarget` drops WebSocket frames on channels nobody listens to without parsing them (~2.2x faster),
+  and subscription echoes in the server's key order are matched without normalizing the request (~15% faster
+  resubscribe bursts after a reconnect).
+
+### Fixed
+
+- `canonicalize()` reorders an optional key that appears earlier in the schema but later in the data when a later
+  sibling forces a rebuild; previously its nested keys could keep their input order, changing the msgpack bytes for
+  custom schemas.
+- The compiled `parse()` fast path now returns exactly what `v.parse()` returns: unions defer to Valibot unless an
+  earlier option definitively rejects the input, and `optional` / `nullish` / `nullable` defaults run through their
+  wrapped schema.
+- `Integer` and `UnsignedInteger` reject `0x` / `0b` / `0o` strings, so a cloid in an `oid` field
+  (`modify`, `batchModify`, `orderStatus`) can no longer parse as an order id depending on its letter case.
+- Info methods accept `null` as their trailing options argument again.
+- `HttpTransport` never bypasses a `TokenBucketRateLimiter` subclass that overrides `acquire`.
+- `HyperliquidEventTarget.addEventListener` with an already-aborted signal is a no-op, matching DOM semantics.
+- A WebSocket request whose socket closes during `send` now rejects instead of hanging, and two identical
+  subscription echoes arriving together settle two identical requests.
+- A failed `tiny-secp256k1` WASM load is retried after a 5 second backoff instead of being cached for the process.
+- `signTypedData` keeps a declared `__proto__` field as an own property.
+- `TimeoutWheel` clamps negative timer delays.
+
+### Upgrading from 0.9.0
+
+- `canonicalize()` freezes a schema's `entries` (or union `options`) once it has cached a plan for it, so mutating a
+  schema after first use now throws in strict mode.
+- `Integer` / `UnsignedInteger` inputs written as hex, binary, or octal strings now fail validation; pass decimal
+  strings or numbers.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.9.0...v0.10.0
+
 ## 0.9.0 - 2026-12-03
 
 ### Added
