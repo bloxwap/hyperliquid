@@ -14,6 +14,7 @@ import {
 } from "../../../../signing/mod.ts";
 import { signL1ActionSync } from "../../../../signing/_l1.ts";
 import { userSignedPrimaryType } from "../../../../signing/_userSigned.ts";
+import { isValidatedWireAction, registerValidatedWireAction } from "../../../../transport/_wire.ts";
 import { Address, Hex, UnsignedInteger } from "../../../_schemas.ts";
 import type { ExchangeConfig } from "./_config.ts";
 import { executeWithShell } from "./_shell.ts";
@@ -126,8 +127,11 @@ function executeL1ActionResolved<T>(
   return executeWithShell<T>(
     config,
     (nonce) => {
-      const wireAction =
-        action.type === "createVault" || action.type === "agentSendAsset" ? { ...action, nonce } : action;
+      let wireAction = action;
+      if (action.type === "createVault" || action.type === "agentSendAsset") {
+        wireAction = { ...action, nonce };
+        if (isValidatedWireAction(action)) registerValidatedWireAction(wireAction);
+      }
       if ("wallet" in config) {
         const wallet = configWallet(config);
         const isTestnet = config.transport.isTestnet;

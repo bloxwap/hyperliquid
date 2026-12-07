@@ -1,32 +1,54 @@
 /** JSON fragment reuse for SDK-owned bulk actions. Never inspect unregistered caller inputs. @module */
 
 interface ActionEntry {
+  bulk: boolean;
   json?: string;
   weight?: number;
 }
 const actions = new WeakMap<object, ActionEntry>();
-const requests = new WeakMap<object, { action: object; signature: object; entry: ActionEntry }>();
-/** Optional billing result, populated only when registered wire serialization succeeds. */
+const validatedActions = new WeakSet<object>();
+const requests = new WeakMap<object, { action: Record<string, unknown>; signature: object; entry: ActionEntry }>();
+const directRequests = new WeakMap<object, { action: Record<string, unknown>; transport: object }>();
+/** Optional billing result, populated when a trusted SDK envelope skips wire re-parsing. */
 export interface ExchangeWireWeight {
   weight?: number;
+  type?: string;
 }
 
 const keys = new Set(["action", "signature", "nonce", "vaultAddress", "expiresAfter"]);
 
 /**
- * Register only a recursively copied/frozen builder payload. Small actions retain native
- * JSON.stringify; the descriptor checks pay off only when an action has a bulk array.
+ * Register a recursively copied/frozen builder payload. Every immutable action can skip
+ * rate-limit wire re-parsing; actions with a bulk array (`>= 8` elements) also reuse their
+ * serialized JSON fragment across submissions.
  * @param action The SDK-owned immutable action.
  */
 export function registerImmutableWireAction(action: Readonly<Record<string, unknown>>): void {
+  let bulk = false;
   for (const key in action) {
     if (!Object.hasOwn(action, key)) continue;
     const value = action[key];
     if (Array.isArray(value) && value.length >= 8) {
-      actions.set(action, {});
-      return;
+      bulk = true;
+      break;
     }
   }
+  actions.set(action, { bulk });
+}
+
+/**
+ * Register an action freshly constructed by SDK schema validation (`buildAction` without
+ * `skipValidation`), so a direct `HttpTransport` submission can compute its rate-limit weight
+ * without re-parsing the serialized JSON body. Never call on unvalidated caller inputs.
+ * @param action The freshly validated SDK-owned action object.
+ */
+export function registerValidatedWireAction(action: unknown): void {
+  if (action !== null && typeof action === "object") validatedActions.add(action);
+}
+
+/** Whether `action` was freshly constructed by SDK schema validation. */
+export function isValidatedWireAction(action: unknown): boolean {
+  return action !== null && typeof action === "object" && validatedActions.has(action);
 }
 
 /**
@@ -35,16 +57,57 @@ export function registerImmutableWireAction(action: Readonly<Record<string, unkn
  * custom transports may mutate it later. Arbitrary public transport inputs remain unregistered.
  * @param request The shell's plain request object.
  * @param action The action the shell put into it.
+ * @param transport Optional target transport for direct one-shot billing without wire re-parse.
  */
-export function registerExchangeWireRequest(request: object, action: unknown): void {
+export function registerExchangeWireRequest(request: object, action: unknown, transport?: object): void {
   if (action === null || typeof action !== "object") return;
-  const entry = actions.get(action);
+  const recordAction = action as Record<string, unknown>;
+  const entry = actions.get(recordAction);
   if (entry) {
     // The execution shell supplies the fresh, plain r/s/v object returned by the signer.
     const signature = Object.getOwnPropertyDescriptor(request, "signature")?.value;
     if (signature === null || typeof signature !== "object") return;
-    requests.set(request, { action, signature, entry });
+    requests.set(request, { action: recordAction, signature, entry });
+    return;
   }
+  if (transport !== undefined && validatedActions.has(recordAction)) {
+    directRequests.set(request, { action: recordAction, transport });
+  }
+}
+
+/**
+ * Computes conservative exchange weight for a trusted SDK-owned action, taking an O(1) fast path
+ * for known flat-item batch actions whose items cannot contain nested arrays.
+ */
+function trustedActionWeight(action: Record<string, unknown>): number {
+  const inner = unwrapMultiSigAction(action);
+  const type = inner.type;
+  if (type === "order" && Array.isArray(inner.orders)) return 1 + Math.floor(inner.orders.length / 40);
+  if ((type === "cancel" || type === "cancelByCloid") && Array.isArray(inner.cancels)) {
+    return 1 + Math.floor(inner.cancels.length / 40);
+  }
+  if (type === "batchModify" && Array.isArray(inner.modifies)) return 1 + Math.floor(inner.modifies.length / 40);
+  return 1 + Math.floor(maxArrayLength(inner) / 40);
+}
+
+/**
+ * Populates billing weight/type for a one-shot direct `ExchangeClient` → `HttpTransport` request
+ * without re-parsing the serialized JSON wire string. Declines if the request passed through a
+ * different transport wrapper, was mutated, or sees prototype `toJSON` hooks.
+ */
+export function directExchangeBilling(payload: unknown, transport: object, billing: ExchangeWireWeight): boolean {
+  if (payload === null || typeof payload !== "object") return false;
+  const record = directRequests.get(payload);
+  if (record === undefined || record.transport !== transport) return false;
+  directRequests.delete(payload);
+  if (Object.getPrototypeOf(payload) !== Object.prototype || "toJSON" in payload || "toJSON" in Array.prototype) {
+    return false;
+  }
+  const actionDescriptor = Object.getOwnPropertyDescriptor(payload, "action");
+  if (actionDescriptor?.value !== record.action) return false;
+  billing.weight = trustedActionWeight(record.action);
+  billing.type = typeof record.action.type === "string" ? record.action.type : undefined;
+  return true;
 }
 
 /**
@@ -58,17 +121,29 @@ export function registerExchangeWireRequest(request: object, action: unknown): v
  * @return Its exact native JSON form, or undefined to request normal JSON.stringify.
  */
 export function exchangeWireJSON(payload: unknown, billing?: ExchangeWireWeight): string | undefined {
-  if (billing !== undefined) billing.weight = undefined;
+  if (billing !== undefined) {
+    billing.weight = undefined;
+    billing.type = undefined;
+  }
   if (payload === null || typeof payload !== "object") return undefined;
   const record = requests.get(payload);
   if (record === undefined) return undefined;
+  if (!record.entry.bulk && billing === undefined) return undefined;
   if (Object.getPrototypeOf(payload) !== Object.prototype || "toJSON" in payload || "toJSON" in Array.prototype)
     return undefined;
   const names = Object.keys(payload);
   if (names[0] !== "action") return undefined;
   const actionDescriptor = Object.getOwnPropertyDescriptor(payload, "action");
+  if (actionDescriptor?.value !== record.action) return undefined;
+  if (!record.entry.bulk) {
+    // Non-bulk immutable actions keep native JSON.stringify (faster than fragment assembly),
+    // while still supplying cached rate-limit weight without re-parsing the wire body.
+    billing!.weight = record.entry.weight ??= 1 + Math.floor(maxArrayLength(unwrapMultiSigAction(record.action)) / 40);
+    billing!.type = typeof record.action.type === "string" ? record.action.type : undefined;
+    return undefined;
+  }
   const signatureDescriptor = Object.getOwnPropertyDescriptor(payload, "signature");
-  if (actionDescriptor?.value !== record.action || signatureDescriptor?.value !== record.signature) return undefined;
+  if (signatureDescriptor?.value !== record.signature) return undefined;
   const signature = record.signature;
   if (Object.getPrototypeOf(signature) !== Object.prototype || "toJSON" in signature) return undefined;
   const sigNames = Object.keys(signature);
@@ -115,7 +190,8 @@ export function exchangeWireJSON(payload: unknown, billing?: ExchangeWireWeight)
   if (billing !== undefined) {
     // The serializer proved that the entire immutable tree is owned plain data. Walk
     // it once, preserving the no-parse fast path, and reuse its weight with the fragment.
-    billing.weight = record.entry.weight ??= exchangeWeight({ action: record.action });
+    billing.weight = record.entry.weight ??= 1 + Math.floor(maxArrayLength(unwrapMultiSigAction(record.action)) / 40);
+    billing.type = typeof record.action.type === "string" ? record.action.type : undefined;
   }
   return metadataJSON === "{}" ? `{"action":${actionJSON}}` : `{"action":${actionJSON},${metadataJSON.slice(1)}`;
 }

@@ -629,86 +629,63 @@ export class MsgpackWriter {
   }
 
   /**
-   * Fused map encoding for plain objects (the hot path — nearly every node of an action). `adjust`
-   * returns such an object unchanged when nothing needs normalizing, so the two-pass header counts ALL
-   * keys; only a rebuild (triggered by a dropped or changed entry) drops the `undefined` ones. The header
-   * must still precede the entries, so this reserves header bytes sized for the full key set, encodes the
-   * entries reading each property once, and backpatches the header. The first `undefined` entry hands
-   * the remaining keys to {@linkcode MsgpackWriter.mapL1Omitted}: it keeps the encoded prefix instead
-   * of walking a potentially large subtree again, then compacts the reserved header if needed.
+   * Fused map encoding for plain objects (the hot path — nearly every node of an action).
+   * Iterates own enumerable keys directly via `for..in` without allocating an `Object.keys` array,
+   * reserving 1 header byte for fixmaps (`< 16` entries, covering every standard Hyperliquid action
+   * struct) and backpatching in place. Drops `undefined` properties inline; if an own `__proto__`
+   * key preceded the first `undefined`, rewinds to {@linkcode MsgpackWriter.mapL1Counted} so the
+   * bytes remain identical to `adjust`'s rebuild semantics.
    */
   private mapL1(value: { readonly [key: string]: L1Value }): void {
-    const keys = Object.keys(value);
-    const length = keys.length;
-    if (length >= 4294967296) {
-      throw new Error("Cannot safely encode map with size larger than 32 bits");
-    }
-    const headerSize = length < 16 ? 1 : length < 65536 ? 3 : 5;
-    this.ensure(headerSize);
+    this.ensure(1);
     const headerAt = this.offset;
-    this.offset += headerSize;
-    for (let i = 0; i < length; i++) {
-      const key = keys[i];
+    this.offset = headerAt + 1;
+    let count = 0;
+    let omitted = false;
+    let hasProto = false;
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue;
       const entry = value[key];
       if (entry === undefined) {
-        // A compact cold-path call keeps JSC from enlarging every ordinary map's call frame.
-        this.mapL1Omitted(value, { keys, omittedKey: key, headerAt, reservedHeaderSize: headerSize });
-        return;
+        omitted = true;
+        if (hasProto) {
+          this.offset = headerAt;
+          this.mapL1Counted(value, Object.keys(value));
+          return;
+        }
+        continue;
       }
-      this.string(key);
-      this.valueL1(entry);
-    }
-    if (headerSize === 1) {
-      this.buffer[headerAt] = 0x80 | length;
-    } else if (headerSize === 3) {
-      this.buffer[headerAt] = 0xde;
-      this.dataView.setUint16(headerAt + 1, length);
-    } else {
-      this.buffer[headerAt] = 0xdf;
-      this.dataView.setUint32(headerAt + 1, length);
-    }
-  }
-
-  /**
-   * Finishes a plain map after its first omitted property. The already-written prefix is retained;
-   * only a header crossing 16 or 65536 entries needs a byte move, never another subtree traversal.
-   * Own `__proto__` properties keep the existing counted fallback: a rebuild drops them even when
-   * they preceded the first omission, whereas the unchanged-map path must preserve them.
-   */
-  private mapL1Omitted(
-    value: { readonly [key: string]: L1Value },
-    state: { keys: readonly string[]; omittedKey: string; headerAt: number; reservedHeaderSize: number },
-  ): void {
-    const { keys, omittedKey, headerAt, reservedHeaderSize } = state;
-    if (keys.includes("__proto__")) {
-      this.offset = headerAt;
-      this.mapL1Counted(value, keys);
-      return;
-    }
-    // The prefix before this key was encoded once by mapL1. Keep its count without adding work to
-    // the no-omission hot path, then read and encode only the keys that have not yet been visited.
-    let count = keys.indexOf(omittedKey);
-    for (let index = count + 1; index < keys.length; index++) {
-      const key = keys[index];
-      const entry = value[key];
-      if (entry === undefined) continue;
+      if (key === "__proto__") {
+        if (omitted) continue;
+        hasProto = true;
+      }
       this.string(key);
       this.valueL1(entry);
       count++;
     }
-    const headerSize = count < 16 ? 1 : count < 65536 ? 3 : 5;
-    if (headerSize !== reservedHeaderSize) {
-      this.buffer.copyWithin(headerAt + headerSize, headerAt + reservedHeaderSize, this.offset);
-      this.offset -= reservedHeaderSize - headerSize;
-    }
-    if (headerSize === 1) {
+    if (count < 16) {
       this.buffer[headerAt] = 0x80 | count;
-    } else if (headerSize === 3) {
+      return;
+    }
+    this.expandMapHeader(headerAt, count);
+  }
+
+  /** Shifts a `>= 16`-entry map body right to fit its `map16`/`map32` header after optimistic 1-byte reservation. */
+  private expandMapHeader(headerAt: number, count: number): void {
+    if (count < 65536) {
+      this.ensure(2);
+      this.buffer.copyWithin(headerAt + 3, headerAt + 1, this.offset);
       this.buffer[headerAt] = 0xde;
       this.dataView.setUint16(headerAt + 1, count);
-    } else {
+      this.offset += 2;
+    } else if (count < 4294967296) {
+      this.ensure(4);
+      this.buffer.copyWithin(headerAt + 5, headerAt + 1, this.offset);
       this.buffer[headerAt] = 0xdf;
       this.dataView.setUint32(headerAt + 1, count);
+      this.offset += 4;
+    } else {
+      throw new Error("Cannot safely encode map with size larger than 32 bits");
     }
   }
 

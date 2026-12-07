@@ -470,6 +470,7 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
       const kinds = new Uint8Array(len);
       const parsers = new Array<FastParseFn>(len);
       const defaults = new Array<unknown>(len);
+      let allRequired = true;
       for (let i = 0; i < len; i++) {
         const k = keys[i]!;
         if (k === "__proto__") return null;
@@ -486,20 +487,54 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
         } else if (entry.default !== undefined) {
           const fn = plain && entry.type === "optional" ? compileNode(entry.wrapped!) : compileNode(entry);
           if (fn === null) return null;
+          allRequired = false;
           kinds[i] = KIND_DEFAULT;
           parsers[i] = fn;
           defaults[i] = entry.default;
         } else if (plain && (entry.type === "optional" || entry.type === "nullish")) {
           const inner = compileNode(entry.wrapped!);
           if (inner === null) return null;
+          allRequired = false;
           kinds[i] = entry.type === "optional" ? KIND_OPTIONAL : KIND_NULLISH;
           parsers[i] = inner;
         } else {
           const fn = compileNode(entry);
           if (fn === null) return null;
+          allRequired = false;
           kinds[i] = KIND_OPTIONAL_GENERIC;
           parsers[i] = fn;
         }
+      }
+      if (allRequired) {
+        if (len === 1) {
+          const k0 = keys[0]!;
+          const p0 = parsers[0]!;
+          return (value: unknown): unknown => {
+            if (typeof value !== "object" || value === null) return FAST_REJECT;
+            if (Array.isArray(value)) return FAST_FALLBACK;
+            const obj = value as Record<string, unknown>;
+            const raw0 = obj[k0];
+            if (raw0 === undefined && !(k0 in obj)) return FAST_REJECT;
+            const parsed0 = p0(raw0);
+            if (parsed0 === FAST_REJECT || parsed0 === FAST_FALLBACK) return parsed0;
+            return { [k0]: parsed0 };
+          };
+        }
+        return (value: unknown): unknown => {
+          if (typeof value !== "object" || value === null) return FAST_REJECT;
+          if (Array.isArray(value)) return FAST_FALLBACK;
+          const obj = value as Record<string, unknown>;
+          const out: Record<string, unknown> = {};
+          for (let i = 0; i < len; i++) {
+            const k = keys[i]!;
+            const raw = obj[k];
+            if (raw === undefined && !(k in obj)) return FAST_REJECT;
+            const parsed = parsers[i]!(raw);
+            if (parsed === FAST_REJECT || parsed === FAST_FALLBACK) return parsed;
+            out[k] = parsed;
+          }
+          return out;
+        };
       }
       return (value: unknown): unknown => {
         if (typeof value !== "object" || value === null) return FAST_REJECT;
@@ -519,7 +554,6 @@ function compileStructure(node: ValibotNode): FastParseFn | null {
             if (kd === KIND_DEFAULT) {
               parsed = parsers[i]!(defaults[i]);
             } else if (!(k in obj)) {
-              if (kd === KIND_REQUIRED) return FAST_REJECT;
               continue; // optional without default: key stays absent
             } else if (kd === KIND_OPTIONAL || kd === KIND_NULLISH) {
               parsed = undefined;

@@ -1,4 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
+
+async function expectTarget(locator: Locator, size = 44) {
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box?.width).toBeGreaterThanOrEqual(size);
+  expect(box?.height).toBeGreaterThanOrEqual(size);
+}
 
 test("static shell, keyboard install and copy success/failure", async ({ page }) => {
   const errors: string[] = [];
@@ -15,15 +22,24 @@ test("static shell, keyboard install and copy success/failure", async ({ page })
   });
   await page.goto("/hyperliquid/");
   await expect(page.locator("[data-hig-motion]")).toHaveAttribute("data-hig-density", "comfortable");
-  // HIG package CSS is applied: the hero actions and controls use the HIG button recipe and 48px targets.
+  // HIG package CSS is applied: fine pointers get 44px targets and copy actions retain their 48px target.
   const primary = page.locator(".hero-action[data-intent=primary]");
   await expect(primary).toHaveClass(/hig-button/);
-  expect(await primary.evaluate((element) => getComputedStyle(element).minHeight)).toBe("48px");
-  const npm = page.getByRole("button", { name: "npm", exact: true });
-  await npm.focus();
-  await page.keyboard.press("Enter");
-  await expect(npm).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Copy install command" }).click();
+  expect(await primary.evaluate((element) => getComputedStyle(element).minHeight)).toBe("44px");
+  await expectTarget(primary);
+  await expectTarget(page.locator("[data-search-full]"));
+  await expectTarget(page.locator("#nd-nav a[aria-label=GitHub]"));
+  const bun = page.getByRole("tab", { name: "bun", exact: true });
+  const npm = page.getByRole("tab", { name: "npm", exact: true });
+  await expect(bun).toHaveAttribute("aria-selected", "true");
+  await expectTarget(bun);
+  await bun.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(npm).toBeFocused();
+  await expect(npm).toHaveAttribute("aria-selected", "true");
+  const copyInstall = page.getByRole("button", { name: "Copy install command" });
+  await expectTarget(copyInstall, 48);
+  await copyInstall.click();
   await expect(page.locator(".install-command [role=status]")).toHaveText("Copied");
   expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe(
     "npm install @bloxwap/hyperliquid",
@@ -33,16 +49,73 @@ test("static shell, keyboard install and copy success/failure", async ({ page })
       throw new Error("Denied");
     };
   });
-  await page.getByRole("button", { name: "yarn", exact: true }).click();
+  await page.getByRole("tab", { name: "yarn", exact: true }).click();
   await page.getByRole("button", { name: "Copy install command" }).click();
   await expect(page.locator(".install-command [role=status]")).toContainText("Copy failed");
   expect(await page.locator(".hero-description").evaluate((element) => getComputedStyle(element).animationName)).toBe(
     "none",
   );
+  await expectTarget(page.locator(".footer-col a").first());
   const footer = await page.locator(".site-footer").boundingBox();
   const playground = await page.locator(".playground-section").boundingBox();
   expect(footer?.y).toBeGreaterThan((playground?.y ?? 0) + (playground?.height ?? 0));
   expect(errors).toEqual([]);
+});
+
+test("docs navigation and code copy use shared target sizes", async ({ page }) => {
+  await page.goto("/hyperliquid/docs/clients/");
+  await expectTarget(page.locator("#nd-sidebar [data-search-full]"));
+  await expectTarget(page.locator("#nd-sidebar a").first());
+  await expectTarget(page.locator(".docs-app-link"));
+  await expectTarget(page.getByRole("button", { name: "Copy Text" }).first());
+  await expectTarget(page.locator(".edit-link"));
+});
+
+test("coarse pointers get 48px navigation and install targets", async ({ browser }) => {
+  const context = await browser.newContext({
+    baseURL: test.info().project.use.baseURL,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    reducedMotion: "reduce",
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/hyperliquid/");
+    await expectTarget(page.locator(".hero-action[data-intent=primary]"), 48);
+    await expectTarget(page.getByRole("tab", { name: "bun", exact: true }), 48);
+    await expectTarget(page.getByRole("button", { name: "Copy install command" }), 48);
+    await expectTarget(page.getByRole("button", { name: "Open Search" }), 48);
+    await expectTarget(page.getByRole("button", { name: "Toggle Menu" }), 48);
+    await expectTarget(page.locator(".footer-col a").first(), 48);
+    await page.goto("/hyperliquid/docs/clients/");
+    await expectTarget(page.locator("#nd-subnav").getByRole("button", { name: "Open Sidebar" }), 48);
+    await expectTarget(page.locator("[data-toc-popover-trigger]"), 48);
+  } finally {
+    await context.close();
+  }
+});
+
+test("home keeps 320px and 390px layouts contained at 200% text", async ({ page }) => {
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/hyperliquid/");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "32px";
+    });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const brand = await page.locator(".brand-lockup").boundingBox();
+    const search = await page.getByRole("button", { name: "Open Search" }).boundingBox();
+    expect(brand).not.toBeNull();
+    expect(search).not.toBeNull();
+    if (brand && search) expect(brand.x + brand.width).toBeLessThanOrEqual(search.x);
+    expect(
+      await page
+        .locator(".code-toolbar")
+        .evaluateAll((elements) => elements.every((element) => element.scrollWidth <= element.clientWidth)),
+    ).toBe(true);
+  }
 });
 
 test("search keyboard, results, empty state and deep link", async ({ page }) => {
@@ -90,13 +163,14 @@ test("market SDK subscription, payload, asset change and off", async ({ page }) 
 test("mobile navigation, large text and RTL reflow", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/hyperliquid/docs/clients/");
+  await expectTarget(page.locator("#nd-subnav").getByRole("button", { name: "Open Sidebar" }));
   await page.getByRole("button", { name: "Open Sidebar" }).click();
   await expect(page.getByRole("link", { name: "Connect to Hyperliquid", exact: true }).last()).toBeVisible();
   await page.getByRole("link", { name: "Connect to Hyperliquid", exact: true }).last().click();
   await expect(page).toHaveURL(/\/docs\/transports\//);
   await page.evaluate(() => {
     document.documentElement.dir = "rtl";
-    document.documentElement.style.fontSize = "20px";
+    document.documentElement.style.fontSize = "32px";
   });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

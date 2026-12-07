@@ -12,14 +12,13 @@
   --font-mono: var(--font-bloxwap-mono), ui-monospace, monospace;
 }
 
-/* HIG geometry and motion (tokens.radius / tokens.motion in @bloxwap/hig/tokens) that tokens.css does not emit as
-   variables. Colors, spacing and control sizes come straight from the package's --hig-* variables. */
+/* Bridge Fumadocs and local recipe names to the shared HIG geometry and motion tokens. */
 :root {
-  --radius: 10px; /* radius.lg */
-  --radius-md: 8px; /* radius.md */
-  --radius-xl: 14px; /* radius.xl */
-  --ease-out: cubic-bezier(0.2, 0, 0, 1);
-  --duration-interactive: 180ms; /* motion.fast */
+  --radius: var(--hig-radius-lg);
+  --radius-md: var(--hig-radius-md);
+  --radius-xl: var(--hig-radius-xl);
+  --ease-out: var(--hig-motion-easing-standard);
+  --duration-interactive: var(--hig-motion-duration-fast);
 }
 @theme {
   --text-3xs: 0.625rem;
@@ -58,10 +57,11 @@ html {
 }
 body {
   font-family: var(--font-sans);
+  font-synthesis: none;
 }
 /* HIG recipes use the host's next/font families (the package CSS names 'Bloxwap Sans' literally). */
 .hig-button {
-  min-height: var(--hig-control);
+  min-height: var(--hig-button);
   font-family: var(--font-sans);
 }
 html > body[data-scroll-locked] {
@@ -78,12 +78,26 @@ html > body[data-scroll-locked] {
 /* Keyboard focus ring for links and buttons. Text fields get their own focus treatment instead
    of a ring drawn around them (see .search-header). */
 :focus-visible {
-  outline: 2px solid var(--hig-action);
+  outline: 2px solid var(--hig-focus);
   outline-offset: 2px;
 }
 input:focus-visible,
 textarea:focus-visible {
   outline: none;
+}
+
+/* Fumadocs navigation keeps its own layout, with the shared HIG target size. */
+[data-toc-popover-trigger],
+[id="nd-nav"] :is(a, button),
+[id="nd-subnav"] :is(a, button),
+[id="nd-sidebar"] :is(a, button),
+[id="nd-toc"] a {
+  min-width: var(--hig-button);
+  min-height: var(--hig-button);
+}
+[id="nd-nav"] button:where(:not([data-search-full])),
+[id="nd-subnav"] button {
+  padding: 0;
 }
 
 /* One interaction recipe for every custom interactive element. */
@@ -102,7 +116,8 @@ textarea:focus-visible {
 .brand-lockup {
   display: inline-flex;
   align-items: center;
-  gap: --spacing(2);
+  gap: var(--hig-space-md);
+  min-width: 0;
   white-space: nowrap;
 }
 .brand-lockup img {
@@ -110,12 +125,16 @@ textarea:focus-visible {
   height: 28px;
   flex-shrink: 0;
 }
-/* With the symbol standing in for the Bloxwap name, the product name is the title. */
+/* With the symbol standing in for the Bloxwap name, a hairline separates it from the product title. */
 .brand-product {
-  color: var(--hig-text);
-  font-size: var(--text-base);
+  min-width: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--hig-border);
+  padding-left: var(--hig-space-md);
+  color: var(--hig-muted);
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: -0.01em;
 }
 
 /* Landing */
@@ -132,9 +151,12 @@ textarea:focus-visible {
 }
 .hero {
   display: grid;
-  grid-template-columns: 1.05fr 1fr;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
   align-items: center;
   gap: --spacing(14);
+}
+.hero-copy {
+  min-width: 0;
 }
 .eyebrow {
   display: flex;
@@ -172,7 +194,7 @@ textarea:focus-visible {
   align-items: center;
   gap: --spacing(3);
   flex-wrap: wrap;
-  margin: --spacing(7) 0 --spacing(8);
+  margin: --spacing(7) 0 0;
   font-size: var(--text-base);
   font-weight: 600;
 }
@@ -186,54 +208,108 @@ textarea:focus-visible {
   min-width: 176px;
   padding-inline: --spacing(6);
 }
-.install-picker {
+/* Segmented control (tablist): compact pill track with muted active thumb, matching font/sfx. */
+.seg {
   display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: --spacing(2);
-}
-/* Package-manager switch: HIG buttons on a pill track. The pressed option takes the secondary fill; the others
-   stay transparent so the track reads as one control. */
-.install-tabs {
-  display: inline-flex;
-  gap: --spacing(1);
-  padding: --spacing(1);
-  border-radius: 9999px;
+  flex-wrap: wrap;
+  padding: var(--hig-space-xs);
+  gap: var(--hig-space-xs);
+  border-radius: var(--hig-radius-pill);
   background: var(--hig-surface);
+  max-width: 100%;
 }
-.install-tabs > .hig-button {
-  padding: 0 --spacing(4);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 500;
+.seg::-webkit-scrollbar {
+  display: none;
 }
-.install-tabs > .hig-button[aria-pressed="false"] {
+.seg button {
+  flex: none;
+  min-height: var(--hig-button);
+  max-width: 100%;
+  padding: var(--hig-space-xs) var(--hig-space-lg);
+  overflow-wrap: anywhere;
+  border: 0;
+  border-radius: var(--hig-radius-pill);
   background: transparent;
   color: var(--hig-muted);
+  font: 600 var(--text-sm) / 1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    color var(--duration-interactive) var(--ease-out);
 }
-.install-tabs > .hig-button[aria-pressed="false"]:hover {
+.seg button:hover {
   color: var(--hig-text);
 }
-.install-command {
-  display: inline-flex;
-  align-items: center;
-  gap: --spacing(4);
-  padding: --spacing(3) --spacing(4);
-  border-radius: var(--radius);
-  background: var(--hig-surface);
+.seg button[aria-checked="true"],
+.seg button[aria-selected="true"] {
+  background: var(--hig-nested);
+  color: var(--hig-text);
+}
+.seg--mono button {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
 }
-.install-command > span {
+/* Copy actions are HIG ghost icon buttons: a 48px circular target with the icon centred. */
+.copy-button {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--hig-control);
+  min-width: 0;
+  min-height: var(--hig-control);
+  padding: 0;
   color: var(--hig-muted);
 }
-.runtime-note {
-  margin-top: --spacing(3);
-  font-size: var(--text-xs);
+.copy-button:hover:not(:disabled) {
+  color: var(--hig-text);
+}
+.copy-button[data-state="copied"] {
+  color: var(--hig-action);
+}
+.copy-button[data-state="error"] {
+  color: var(--hig-negative);
+}
+/* Package install (tabs + copyable full-pill command + platform caption), matching font/sfx. */
+.package-install {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: var(--hig-space-xxl);
+}
+.install-command {
+  display: flex;
+  align-items: center;
+  gap: var(--hig-space-lg);
+  min-width: 0;
+  margin-top: var(--hig-space-md);
+  padding: var(--hig-space-xs) var(--hig-space-xs) var(--hig-space-xs) var(--hig-space-xl);
+  border-radius: var(--hig-radius-pill);
+  background: var(--hig-surface);
+  font: 600 var(--text-sm) / 1.5 var(--font-mono);
+}
+.install-prompt {
+  flex: none;
   color: var(--hig-muted);
+  user-select: none;
+}
+.install-command code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+.install-command .copy-button {
+  margin-left: auto;
+}
+.install-platforms {
+  margin: var(--hig-space-lg) 0 0;
+  color: var(--hig-muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
 /* Cards are fill-only: a raised surface and a radius, never a stroke. */
 .code-window {
+  min-width: 0;
   overflow: hidden;
   border-radius: var(--radius-xl);
   background: var(--hig-surface);
@@ -244,6 +320,8 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--hig-space-md);
+  min-height: var(--hig-density-compact-control);
   padding: --spacing(4) --spacing(6) 0;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -251,7 +329,12 @@ textarea:focus-visible {
 }
 .window-dots {
   display: flex;
+  flex: none;
   gap: --spacing(1);
+}
+.code-toolbar > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .window-dots > i {
   width: 6px;
@@ -261,8 +344,10 @@ textarea:focus-visible {
 }
 .code-actions {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: --spacing(3);
+  gap: var(--hig-space-xs);
+  margin-right: calc(-1 * var(--hig-space-md));
 }
 .code-language {
   font-size: var(--text-2xs);
@@ -448,7 +533,7 @@ textarea:focus-visible {
 .playground-empty p {
   font-size: var(--text-sm);
 }
-.playground-empty > span {
+.playground .playground-empty > span {
   font-size: var(--text-xs);
   color: var(--hig-muted);
 }
@@ -477,7 +562,7 @@ textarea:focus-visible {
   .playground-status i {
     animation: none;
   }
-  .install-tabs > .hig-button {
+  .seg button {
     transition: none;
   }
 }
@@ -497,7 +582,7 @@ textarea:focus-visible {
   transition: background-color var(--duration-interactive) var(--ease-out);
 }
 .feature-card:hover {
-  background: color-mix(in oklab, var(--hig-surface) 88%, var(--hig-text));
+  background: var(--hig-nested);
 }
 .feature-number {
   font-family: var(--font-mono);
@@ -514,15 +599,8 @@ textarea:focus-visible {
   font-weight: 700;
   letter-spacing: -0.02em;
 }
-.feature-card h2 > svg {
+.feature-grid .feature-card h2 > svg {
   color: var(--hig-muted);
-}
-.feature-card:hover h2 {
-  color: var(--hig-action);
-}
-.feature-card:hover h2 > svg {
-  color: var(--hig-action);
-  transform: translateX(2px);
 }
 .feature-card p {
   max-width: 290px;
@@ -535,26 +613,28 @@ textarea:focus-visible {
 .site-footer {
   position: static;
   width: 100%;
-  padding: --spacing(8) max(--spacing(4), calc((100% - var(--fd-layout-width, 1400px)) / 2 + --spacing(4)));
+  margin-top: auto;
+  padding: var(--hig-space-section)
+    max(var(--hig-space-lg), calc((100% - var(--fd-layout-width, 1400px)) / 2 + var(--hig-space-lg)));
   background: var(--hig-background);
 }
 /* Logo block and the three link columns share the width evenly. */
 .footer-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: --spacing(10) --spacing(8);
+  gap: var(--hig-space-section) var(--hig-space-xxl);
 }
 .footer-brand {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: --spacing(3);
+  gap: var(--hig-space-md);
 }
-/* The lockup's tile-to-wordmark gap is a quarter of the tile, as on bloxwap.com. */
 .footer-lockup {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: var(--hig-space-sm);
+  min-height: var(--hig-button);
 }
 .footer-lockup img {
   width: 36px;
@@ -574,21 +654,24 @@ textarea:focus-visible {
 }
 .footer-brand p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--hig-muted);
 }
 .footer-col h2 {
-  margin: 0 0 --spacing(3);
-  font-size: 11px;
+  margin: 0 0 var(--hig-space-md);
+  font-size: var(--text-2xs);
   font-weight: 700;
+  line-height: 1.5;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--hig-muted);
 }
 .footer-col a {
-  display: block;
-  padding: --spacing(1) 0;
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  min-height: var(--hig-button);
+  padding: var(--hig-space-xs) 0;
+  font-size: var(--text-sm);
   color: color-mix(in oklab, var(--hig-text) 80%, transparent);
 }
 .footer-col a:hover,
@@ -598,16 +681,23 @@ textarea:focus-visible {
 .footer-base {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: --spacing(2);
-  margin-top: --spacing(9);
-  font-size: 11px;
-  color: var(--hig-faint);
+  gap: var(--hig-space-sm);
+  margin-top: var(--hig-space-section);
+  font-size: var(--text-xs);
+  color: var(--hig-muted);
+}
+.footer-base a {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--hig-button);
+  min-height: var(--hig-button);
 }
 .footer-legal {
   display: inline-flex;
   align-items: center;
-  gap: --spacing(2);
+  gap: var(--hig-space-sm);
 }
 
 /* Entrance: three attention layers, 200 ms apart — headline, then supporting copy and actions,
@@ -634,15 +724,27 @@ textarea:focus-visible {
 /* Docs */
 .edit-link {
   display: inline-flex;
-  gap: --spacing(2);
+  gap: var(--hig-space-sm);
   align-items: center;
   width: fit-content;
-  margin-top: --spacing(6);
+  min-height: var(--hig-button);
+  margin-top: var(--hig-space-xxl);
+  padding: 0 var(--hig-space-md);
+  border-radius: var(--hig-radius-pill);
   color: var(--hig-muted);
   font-size: var(--text-sm);
 }
 .edit-link:hover {
-  color: var(--hig-action);
+  background: var(--hig-surface);
+  color: var(--hig-text);
+}
+/* Trust pages (about, contact, privacy, 404): a readable article column inside the landing width. */
+.trust-page h1 {
+  font-family: var(--font-sans);
+  font-size: clamp(1.875rem, 3vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
 }
 #nd-page {
   max-width: 52rem;
@@ -662,19 +764,18 @@ textarea:focus-visible {
 .prose {
   line-height: 1.75;
 }
-/* Trust pages (about, contact, privacy, 404): a readable article column inside the landing width. */
-.trust-page h1 {
-  font-family: var(--font-sans);
-  font-size: clamp(1.875rem, 3vw, 2.5rem);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1.2;
-}
 .prose h2 {
   font-family: var(--font-sans);
   font-size: var(--text-2xl);
   font-weight: 700;
   letter-spacing: -0.02em;
+}
+.feature-card:hover h2 {
+  color: var(--hig-action);
+}
+.feature-card:hover h2 > svg {
+  color: var(--hig-action);
+  transform: translateX(2px);
 }
 .prose h3 {
   font-weight: 700;
@@ -699,6 +800,16 @@ textarea:focus-visible {
 }
 .prose figure.shiki > .border-b {
   border-bottom: 0;
+}
+.prose figure.shiki button[aria-live="polite"] {
+  min-width: var(--hig-button);
+  min-height: var(--hig-button);
+  border-radius: var(--hig-radius-pill);
+  color: var(--hig-muted);
+}
+.prose figure.shiki button[aria-live="polite"]:hover {
+  background: var(--hig-nested);
+  color: var(--hig-text);
 }
 .prose summary {
   cursor: pointer;
@@ -726,7 +837,7 @@ textarea:focus-visible {
   transition: background-color var(--duration-interactive) var(--ease-out);
 }
 .page-nav > a:hover {
-  background: color-mix(in oklab, var(--hig-surface) 88%, var(--hig-text));
+  background: var(--hig-nested);
   color: var(--hig-action);
 }
 .docs-sidebar-footer {
@@ -736,9 +847,9 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 2.5rem;
-  padding: --spacing(2) --spacing(3);
-  border-radius: var(--radius);
+  min-height: var(--hig-button);
+  padding: var(--hig-space-sm) var(--hig-space-md);
+  border-radius: var(--hig-radius-pill);
   font-size: var(--text-sm);
   font-weight: 700;
 }
@@ -750,11 +861,11 @@ textarea:focus-visible {
 /* Search box (Fumadocs' full search trigger, in the header and the docs sidebar): a fill-only
    pill like the hero buttons, with borderless key chips one step lighter than the box. */
 [data-search-full] {
-  gap: --spacing(2);
-  min-height: --spacing(9);
-  padding: 0 --spacing(1.5) 0 --spacing(3);
+  gap: var(--hig-space-sm);
+  min-height: var(--hig-button);
+  padding: 0 var(--hig-space-sm) 0 var(--hig-space-md);
   border: 0;
-  border-radius: 9999px;
+  border-radius: var(--hig-radius-pill);
   background: var(--hig-surface);
   color: var(--hig-muted);
   font-size: var(--text-sm);
@@ -763,19 +874,19 @@ textarea:focus-visible {
     color var(--duration-interactive) var(--ease-out);
 }
 [data-search-full]:hover {
-  background: color-mix(in oklab, var(--hig-surface) 88%, var(--hig-text));
+  background: var(--hig-nested);
   color: var(--hig-text);
 }
 [data-search-full] kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: --spacing(6);
-  height: --spacing(6);
-  padding: 0 --spacing(1.5);
+  min-width: var(--hig-space-xxl);
+  height: var(--hig-space-xxl);
+  padding: 0 var(--hig-space-xs);
   border: 0;
-  border-radius: 9999px;
-  background: color-mix(in oklab, var(--hig-surface) 80%, var(--hig-text));
+  border-radius: var(--hig-radius-pill);
+  background: var(--hig-nested);
   color: var(--hig-text);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -787,7 +898,7 @@ textarea:focus-visible {
   transition: box-shadow var(--duration-interactive) var(--ease-out);
 }
 .search-header:focus-within {
-  box-shadow: inset 0 -1px 0 var(--hig-action);
+  box-shadow: inset 0 -1px 0 var(--hig-focus);
 }
 /* Search loading uses HIG skeleton rows. */
 .search-skeleton {
@@ -823,7 +934,7 @@ textarea:focus-visible {
   align-items: center;
   min-height: var(--hig-control);
   padding: 0 --spacing(4);
-  border-radius: 9999px;
+  border-radius: var(--hig-radius-pill);
   background: var(--hig-nested);
   color: var(--hig-text);
   transition: color var(--duration-interactive) var(--ease-out);
@@ -847,10 +958,6 @@ textarea:focus-visible {
   }
   .footer-brand {
     grid-column: 1 / -1;
-  }
-  /* Grow link tap areas toward 44px for touch. */
-  .footer-col a {
-    padding: --spacing(3) 0;
   }
   .hero {
     grid-template-columns: 1fr;
@@ -883,6 +990,13 @@ textarea:focus-visible {
     gap: --spacing(4);
   }
 }
+@media (max-width: 600px) {
+  .install-command {
+    gap: var(--hig-space-sm);
+    padding-left: var(--hig-space-lg);
+    font-size: clamp(var(--text-xs), 3.4vw, var(--text-sm));
+  }
+}
 @media (max-width: 540px) {
   .landing {
     padding: --spacing(9) --spacing(4) --spacing(6);
@@ -903,6 +1017,15 @@ textarea:focus-visible {
     padding: 0 --spacing(4);
     white-space: nowrap;
   }
+  .code-toolbar {
+    padding-inline: --spacing(4);
+  }
+  .code-toolbar .window-dots {
+    display: none;
+  }
+  .code-toolbar > span {
+    margin-right: auto;
+  }
   .code-window pre {
     padding: --spacing(6) --spacing(4);
     font-size: var(--text-2xs);
@@ -919,6 +1042,25 @@ textarea:focus-visible {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+@media (pointer: coarse) {
+  .hig-button,
+  .edit-link,
+  .docs-app-link,
+  .footer-lockup,
+  [data-toc-popover-trigger],
+  [data-search-full],
+  .seg button,
+  .footer-col a,
+  .footer-base a,
+  [id="nd-nav"] :is(a, button),
+  [id="nd-subnav"] :is(a, button),
+  [id="nd-sidebar"] :is(a, button),
+  [id="nd-toc"] a,
+  .prose figure.shiki button[aria-live="polite"] {
+    min-width: var(--hig-density-comfortable-target);
+    min-height: var(--hig-density-comfortable-target);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .hero-copy > .eyebrow,
   .hero-copy > h1,
@@ -926,33 +1068,25 @@ textarea:focus-visible {
   .hero .code-window {
     animation: none;
   }
+  .hig-button:active {
+    transform: none;
+  }
   .feature-card,
   .feature-card h2,
   [data-search-full],
   .feature-card h2 > svg,
+  .footer-col a,
+  .footer-base a,
+  .edit-link,
+  .docs-app-link,
+  .page-nav > a,
+  .prose a,
+  .search-empty a,
   .search-header {
     transition: none;
   }
 }
 
-/* Copy actions are HIG ghost icon buttons: a 48px square target with the icon centred. */
-.copy-button {
-  display: inline-grid;
-  place-items: center;
-  width: var(--hig-control);
-  padding: 0;
-  color: var(--hig-muted);
-}
-.copy-button:hover:not(:disabled) {
-  color: var(--hig-text);
-}
-.copy-feedback {
-  font-size: 0.75rem;
-  color: var(--hig-muted);
-}
-.copy-feedback[data-error="true"] {
-  color: var(--hig-negative);
-}
 [data-hig-motion] {
   min-height: 100vh;
 }

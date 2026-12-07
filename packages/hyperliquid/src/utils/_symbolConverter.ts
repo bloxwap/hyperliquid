@@ -227,7 +227,9 @@ export class SymbolConverter {
     // Selected DEX requests depend only on the registry. Start them while unrelated spot/outcome
     // metadata is still in flight, but wait for everything before constructing the new snapshot.
     const selectedMetas =
-      !bulk && registry !== undefined ? registry.then((data) => this._loadBuilderDexs(data)) : undefined;
+      Array.isArray(this._dexOption) && registry !== undefined
+        ? registry.then((data) => this._loadBuilderDexs(data, this._dexOption as readonly string[]))
+        : undefined;
     const [perpData, spotMetaData, perpDexsData, outcomeMetaData, builderMetas] = await Promise.all([
       bulk ? allPerpMetas(config) : meta(config),
       spotMeta(config),
@@ -313,7 +315,10 @@ export class SymbolConverter {
   // Builder dexs
   // ============================================================
 
-  private async _loadBuilderDexs(perpDexsData: PerpDexsResponse): Promise<{ data: MetaResponse; index: number }[]> {
+  private async _loadBuilderDexs(
+    perpDexsData: PerpDexsResponse,
+    selectedDexs: readonly string[],
+  ): Promise<{ data: MetaResponse; index: number }[]> {
     const builderDexs = perpDexsData
       .map((dex, index) => ({ dex, index }))
       .filter((item): item is { dex: NonNullable<PerpDexsResponse[number]>; index: number } => {
@@ -321,9 +326,7 @@ export class SymbolConverter {
       });
     if (builderDexs.length === 0) return [];
 
-    const dexsToProcess = Array.isArray(this._dexOption)
-      ? builderDexs.filter((item) => (this._dexOption as string[]).includes(item.dex.name))
-      : builderDexs;
+    const dexsToProcess = builderDexs.filter((item) => selectedDexs.includes(item.dex.name));
     if (dexsToProcess.length === 0) return [];
 
     const config = { transport: this._transport };

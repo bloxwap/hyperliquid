@@ -1,37 +1,67 @@
 "use client";
 
-import { Button } from "@bloxwap/hig/react/button";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { CopyButton } from "./copy-button";
 
-const installers = [
-  { name: "bun", command: "bun add @bloxwap/hyperliquid" },
-  { name: "npm", command: "npm install @bloxwap/hyperliquid" },
-  { name: "pnpm", command: "pnpm add @bloxwap/hyperliquid" },
-  { name: "yarn", command: "yarn add @bloxwap/hyperliquid" },
+export const PACKAGE = "@bloxwap/hyperliquid";
+
+const managers = [
+  { name: "bun", command: `bun add ${PACKAGE}` },
+  { name: "npm", command: `npm install ${PACKAGE}` },
+  { name: "pnpm", command: `pnpm add ${PACKAGE}` },
+  { name: "yarn", command: `yarn add ${PACKAGE}` },
 ];
 
+/** Package-manager tabs and a copyable install command (matching the font/sfx landing pages). */
 export function InstallCommand() {
-  const [active, setActive] = useState(0);
+  const id = useId();
+  const [selected, setSelected] = useState(0);
+  const { command } = managers[selected]!;
+
   return (
-    <div className="install-picker">
-      <fieldset className="install-tabs hig-group" aria-label="Package manager">
-        {installers.map((installer, index) => (
-          <Button
-            key={installer.name}
-            intent={index === active ? "secondary" : "ghost"}
-            aria-pressed={index === active}
-            onClick={() => setActive(index)}
+    <div className="package-install">
+      <div className="seg seg--mono" role="tablist" aria-label="Package manager">
+        {managers.map(({ name }, index) => (
+          <button
+            key={name}
+            type="button"
+            role="tab"
+            id={`${id}-tab-${index}`}
+            aria-controls={`${id}-command`}
+            aria-selected={selected === index}
+            tabIndex={selected === index ? 0 : -1}
+            onClick={() => setSelected(index)}
+            onKeyDown={(event) => {
+              let next: number;
+              if (event.key === "ArrowRight") next = (index + 1) % managers.length;
+              else if (event.key === "ArrowLeft") next = (index + managers.length - 1) % managers.length;
+              else if (event.key === "Home") next = 0;
+              else if (event.key === "End") next = managers.length - 1;
+              else return;
+              event.preventDefault();
+              setSelected(next);
+              document.getElementById(`${id}-tab-${next}`)?.focus();
+            }}
           >
-            {installer.name}
-          </Button>
+            {name}
+          </button>
         ))}
-      </fieldset>
-      <div className="install-command">
-        <span aria-hidden="true">$</span>
-        <code>{installers[active].command}</code>
-        <CopyButton text={installers[active].command} label="Copy install command" className="install-copy" />
       </div>
+      <div
+        className="install-command"
+        role="tabpanel"
+        id={`${id}-command`}
+        aria-labelledby={`${id}-tab-${selected}`}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel is focusable so keyboard users can step from the active tab into the command.
+        tabIndex={0}
+      >
+        <span className="install-prompt" aria-hidden="true">
+          $
+        </span>
+        <code>{command}</code>
+        <CopyButton text={command} label="Copy install command" />
+      </div>
+      <p className="install-platforms">Bun · Node.js · Browsers · React Native</p>
     </div>
   );
 }

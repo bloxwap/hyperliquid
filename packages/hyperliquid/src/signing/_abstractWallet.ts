@@ -6,6 +6,24 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { HyperliquidError } from "../_errors.ts";
 
+let hexByteLut: string[] | undefined;
+
+/**
+ * Encodes 32 bytes starting at `offset` directly as a lowercase `0x`-prefixed 66-character hex
+ * string, avoiding intermediate `.subarray()` views and template concatenations on signing hot paths.
+ */
+export function bytes32ToHex0x(bytes: Uint8Array, offset: number): `0x${string}` {
+  let lut = hexByteLut;
+  if (lut === undefined) {
+    lut = new Array<string>(256);
+    for (let i = 0; i < 256; i++) lut[i] = i.toString(16).padStart(2, "0");
+    hexByteLut = lut;
+  }
+  let out = "0x";
+  for (let i = 0; i < 32; i++) out += lut[bytes[offset + i]!];
+  return out as `0x${string}`;
+}
+
 // ============================================================
 // Error
 // ============================================================

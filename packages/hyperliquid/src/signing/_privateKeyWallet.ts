@@ -32,6 +32,7 @@ import {
   type AbstractViemLocalAccount,
   type AbstractWallet,
   AbstractWalletError,
+  bytes32ToHex0x,
   getWalletAddress as getAbstractWalletAddress,
   getWalletChainId as getAbstractWalletChainId,
   mergeViemTypes,
@@ -257,8 +258,8 @@ function wasmBackend(ecc: TinySecp256k1, keyBytes: Uint8Array): Backend {
         );
       }
       return {
-        r: `0x${bytesToHex(signature.subarray(0, 32))}`,
-        s: `0x${bytesToHex(signature.subarray(32, 64))}`,
+        r: bytes32ToHex0x(signature, 0),
+        s: bytes32ToHex0x(signature, 32),
         v: (27 + recoveryId) as 27 | 28,
       };
     },
@@ -291,8 +292,8 @@ function jsBackend(secp256k1: NobleSecp256k1, keyBytes: Uint8Array): Backend {
         );
       }
       return {
-        r: `0x${bytesToHex(recovered.subarray(1, 33))}`,
-        s: `0x${bytesToHex(recovered.subarray(33, 65))}`,
+        r: bytes32ToHex0x(recovered, 1),
+        s: bytes32ToHex0x(recovered, 33),
         v: (27 + recoveryId) as 27 | 28,
       };
     },

@@ -28,17 +28,21 @@ export function CopyButton({ text, label, className }: { text: string; label: st
     resetTimer.current = setTimeout(() => setStatus("idle"), 2000);
   };
 
+  const title = status === "copied" ? "Copied!" : status === "error" ? "Copy failed. Select and copy manually." : label;
+
   return (
     <>
       <IconButton
         intent="ghost"
-        className={`copy-button ${className ?? ""}`}
+        className={className ? `copy-button ${className}` : "copy-button"}
+        data-state={status}
         label={status === "copied" ? "Copied to clipboard" : label}
+        title={title}
         onClick={copy}
       >
-        {status === "copied" ? <Check size={14} /> : <Copy size={14} />}
+        {status === "copied" ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
       </IconButton>
-      <span className="copy-feedback" role="status" data-error={status === "error"}>
+      <span className="hig-sr-only" role="status" data-error={status === "error"}>
         {status === "copied" ? "Copied" : status === "error" ? "Copy failed. Select and copy manually." : ""}
       </span>
     </>

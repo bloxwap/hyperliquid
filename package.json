@@ -24,6 +24,8 @@
     "lint": "biome lint --write .",
     "test": "cd packages/hyperliquid && bun run test",
     "test:offline": "cd packages/hyperliquid && bun run test:offline",
+    "coverage": "cd packages/hyperliquid && bun run coverage",
+    "bench": "cd packages/hyperliquid && bun run bench",
     "perf": "cd packages/hyperliquid && bun run perf",
     "perf:gate": "cd packages/hyperliquid && bun run perf:gate",
     "build": "cd packages/hyperliquid && bun run build",

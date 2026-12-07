@@ -1,17 +1,19 @@
 /** Optional bounded microbatching for independent order callers. @module */
 import { HyperliquidError } from "../_base.ts";
 import { ApiRequestError } from "../api/_errors.ts";
+import { buildAction } from "../api/exchange/_methods/_base/_action.ts";
 import type { ExchangeConfig } from "../api/exchange/_methods/_base/_config.ts";
+import { executeL1Action } from "../api/exchange/_methods/_base/execute.ts";
 import {
-  buildOrder,
   type OrderOptions,
   type OrderParameters,
+  OrderRequest,
   type OrderResponse,
   type OrderSuccessResponse,
 } from "../api/exchange/_methods/order.ts";
+import { registerValidatedWireAction } from "../transport/_wire.ts";
 import { resolveRuntime, type Runtime, type TimerHandle } from "../transport/runtime.ts";
-import { canonicalAction, immutableCopy } from "./_canonical.ts";
-import { type ActionOptions, executeAction } from "./execution.ts";
+import type { ActionOptions } from "./execution.ts";
 
 /** Per-item server outcome. Transport/top-level failures reject the enqueue promise. */
 export type OrderOutcome = OrderResponse["response"]["data"]["statuses"][number];
@@ -73,7 +75,7 @@ export type EnqueueOrderOptions = Pick<OrderParameters, "builder"> &
   };
 interface Entry {
   key: string;
-  params: OrderParameters;
+  params: OrderRequest["action"];
   options: Omit<ActionOptions, "signal">;
   resolve: (outcome: OrderOutcome) => void;
   reject: (reason: unknown) => void;
@@ -129,9 +131,13 @@ export class OrderBatcher {
     if (options?.signal?.aborted) return Promise.reject(options.signal.reason);
     if (this.pending >= this._maxQueue) return Promise.reject(new HyperliquidError("Order batcher queue is full"));
     try {
-      // Validated per caller, so one malformed order cannot fail its batch.
-      const params = buildOrder({ orders: [input], grouping: options?.grouping, builder: options?.builder })
-        .payload as OrderParameters;
+      // Validated per caller via buildAction (fresh SDK-owned plain objects, no throwaway freeze/WeakMap churn).
+      const params = buildAction(OrderRequest.entries.action, {
+        type: "order",
+        orders: [input],
+        grouping: options?.grouping,
+        builder: options?.builder,
+      });
       if (params.grouping === "normalTpsl" || params.grouping === "positionTpsl") {
         throw new HyperliquidError(
           "TP/SL groupings link orders within one action; use exchange.order with the full group",
@@ -140,16 +146,21 @@ export class OrderBatcher {
       const vaultAddress = options?.vaultAddress ?? this._config.defaultVaultAddress;
       const expiresAfter = options?.expiresAfter ?? this._config.defaultExpiresAfter;
       // Dynamic defaults are resolved per actual batch by the execution core.
-      const signingOptions = immutableCopy({
+      const resolvedExpiresAfter = typeof expiresAfter === "function" ? undefined : expiresAfter;
+      const signingOptions: Omit<ActionOptions, "signal"> = {
         vaultAddress,
-        expiresAfter: typeof expiresAfter === "function" ? undefined : expiresAfter,
-      });
-      const key = JSON.stringify([
-        params.grouping,
-        params.builder,
-        signingOptions,
-        orderClass(params.orders[0], typeof params.grouping === "object"),
-      ]);
+        expiresAfter: resolvedExpiresAfter,
+      };
+      const cls = orderClass(params.orders[0], typeof params.grouping === "object");
+      const key =
+        params.grouping === "na" &&
+        params.builder === undefined &&
+        vaultAddress === undefined &&
+        resolvedExpiresAfter === undefined
+          ? cls
+          : typeof vaultAddress === "string" && vaultAddress.includes("\0")
+            ? JSON.stringify([params.grouping, params.builder, signingOptions, cls])
+            : `${typeof params.grouping === "string" ? params.grouping : `p:${params.grouping.p}`}\0${params.builder ? `${params.builder.b}:${params.builder.f}` : ""}\0${vaultAddress ?? ""}\0${resolvedExpiresAfter ?? ""}\0${cls}`;
       return new Promise<OrderOutcome>((resolve, reject) => {
         const entry: Entry = {
           key,
@@ -265,19 +276,20 @@ export class OrderBatcher {
       if (expires !== undefined && Number(expires) <= this._runtime.now())
         throw new HyperliquidError("Queued order expired before dispatch");
       // Every order was validated and canonicalized at enqueue and the partition key fixes the
-      // shared fields, so the batch is assembled without validating each order a second time.
-      const action = canonicalAction<OrderSuccessResponse>(
-        {
-          type: "order",
-          orders: entries.map((entry) => entry.params.orders[0]),
-          grouping: first.params.grouping,
-          ...(first.params.builder ? { builder: first.params.builder } : {}),
-        },
-        { kind: "l1" },
-      );
+      // shared fields, so the batch is assembled directly without re-cloning or freezing every order.
+      const orders = new Array<OrderRequest["action"]["orders"][number]>(entries.length);
+      for (let i = 0; i < entries.length; i++) orders[i] = entries[i].params.orders[0];
+      const batchAction: Record<string, unknown> =
+        first.params.builder !== undefined
+          ? { type: "order", orders, grouping: first.params.grouping, builder: first.params.builder }
+          : { type: "order", orders, grouping: first.params.grouping };
+      registerValidatedWireAction(batchAction);
       let response: unknown;
       try {
-        response = await executeAction(this._config, action, { ...first.options, signal: this._abort.signal });
+        response = await executeL1Action<OrderSuccessResponse>(this._config, batchAction, {
+          ...first.options,
+          signal: this._abort.signal,
+        });
       } catch (error) {
         // ApiRequestError retains the full raw response, including successful batch items.
         if (!(error instanceof ApiRequestError)) throw error;

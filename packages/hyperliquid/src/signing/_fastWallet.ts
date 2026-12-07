@@ -35,6 +35,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import {
   type AbstractViemLocalAccount,
   AbstractWalletError,
+  bytes32ToHex0x,
   type DigestBytesCapable,
   SIGN_DIGEST_BYTES,
   SIGN_DIGEST_PARSED,
@@ -344,8 +345,8 @@ export async function createFastLocalWallet(
   const signDigestParsed = (digest: Uint8Array): Signature => {
     const { signature, recoveryId } = signDigestRaw(digest);
     return {
-      r: `0x${bytesToHex(signature.subarray(0, 32))}`,
-      s: `0x${bytesToHex(signature.subarray(32, 64))}`,
+      r: bytes32ToHex0x(signature, 0),
+      s: bytes32ToHex0x(signature, 32),
       v: (27 + recoveryId) as 27 | 28,
     };
   };

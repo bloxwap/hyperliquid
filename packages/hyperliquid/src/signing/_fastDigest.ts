@@ -28,43 +28,40 @@
  * @module
  */
 
-import { keccak_256 } from "@noble/hashes/sha3.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { keccak256 } from "./_keccak.ts";
 
-const ENCODER = new TextEncoder();
+let encoder: TextEncoder | undefined;
+function utf8Encode(value: string): Uint8Array {
+  return (encoder ??= new TextEncoder()).encode(value);
+}
 
-// The module-level constants hash through noble's `keccak_256` directly, NOT the `keccak256`
-// dispatch: they run at module load, when the WASM provider can never be ready, and dispatching
-// here would kick the background load for users who never hash a single action.
+// Precomputed 32-byte EIP-712 constants stored as compact hex and decoded lazily on first use —
+// zero `keccak_256` calls, zero `TextEncoder`, and zero `Uint8Array` allocations during module load.
+// Values are pinned against viem's `hashTypedData` in `tests/signing/fastDigest.test.ts` and `multiSigDigest.test.ts`.
+const HEX_EIP712_DOMAIN_TYPEHASH = "8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f";
+const HEX_AGENT_TYPEHASH = "26f05c2f7239b6983075e58321292d77b3aa173d19b27257ac96ab362570f508";
+const HEX_DOMAIN_VERSION_HASH = "c89efdaa54c0f20c7adf612882df0950f5a951637e0307cdcb4c672f298b8bc6";
+const HEX_L1_DOMAIN_SEPARATOR = "d79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040";
+const HEX_SOURCE_HASH_MAINNET = "3ac225168df54212a25c1c01fd35bebfea408fdac2e31ddd6f80a4bbf9a5f1cb";
+const HEX_SOURCE_HASH_TESTNET = "b5553de315e0edf504d9150af82dafa5c4667fa618ed0a6f19c69b41166c5510";
+const HEX_SEND_MULTI_SIG_TYPEHASH = "550fbfa3eb8691c744dccee20fce8ca1bd0f0fb319fdbde7fc68dd16bde14214";
+const HEX_MULTI_SIG_DOMAIN_NAME_HASH = "d62ecaba1acbb226fb1e4a55c35578def65215fb7124eae9b354f5c086ced52f";
+const HEX_HYPERLIQUID_CHAIN_HASH_MAINNET = "8d646f556e5d9d6f1edcf7a39b77f5ac253776eb34efcfd688aacbee518efc26";
+const HEX_HYPERLIQUID_CHAIN_HASH_TESTNET = "8afeb2efbce9049d0c9bb8cb99898193148e2effc2394786b9a6521ed70d8b83";
 
-/** Typehash of the fixed `EIP712Domain` type. */
-const EIP712_DOMAIN_TYPEHASH = keccak_256(
-  ENCODER.encode("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-);
+let eip712DomainTypehash: Uint8Array | undefined;
+let domainVersionHash: Uint8Array | undefined;
+let multiSigDomainNameHash: Uint8Array | undefined;
+let hyperliquidChainHashMainnet: Uint8Array | undefined;
+let hyperliquidChainHashTestnet: Uint8Array | undefined;
 
-/** Typehash of the L1 `Agent(string source,bytes32 connectionId)` message type. */
-const AGENT_TYPEHASH = keccak_256(ENCODER.encode("Agent(string source,bytes32 connectionId)"));
-
-/** `keccak256("1")` — the `version` hash shared by the L1 and multi-sig domains. */
-const DOMAIN_VERSION_HASH = keccak_256(ENCODER.encode("1"));
-
-/** Domain separator of the L1 domain; `verifyingContract` is the zero address (32 zero bytes). */
-const L1_DOMAIN_SEPARATOR = (() => {
-  const preimage = new Uint8Array(32 * 5);
-  preimage.set(EIP712_DOMAIN_TYPEHASH, 0);
-  preimage.set(keccak_256(ENCODER.encode("Exchange")), 32);
-  preimage.set(DOMAIN_VERSION_HASH, 64);
-  preimage[96 + 30] = 0x05; // uint256(1337) = 0x539, big-endian
-  preimage[96 + 31] = 0x39;
-  return keccak_256(preimage);
-})();
-
-/** `keccak256("a")` — the `source` hash for mainnet actions. */
-const SOURCE_HASH_MAINNET = keccak_256(ENCODER.encode("a"));
-
-/** `keccak256("b")` — the `source` hash for testnet actions. */
-const SOURCE_HASH_TESTNET = keccak_256(ENCODER.encode("b"));
+function getChainHashMainnet(): Uint8Array {
+  return (hyperliquidChainHashMainnet ??= hexToBytes(HEX_HYPERLIQUID_CHAIN_HASH_MAINNET));
+}
+function getChainHashTestnet(): Uint8Array {
+  return (hyperliquidChainHashTestnet ??= hexToBytes(HEX_HYPERLIQUID_CHAIN_HASH_TESTNET));
+}
 
 /**
  * Parses a strict `0x`-prefixed hex chain ID into a non-negative safe integer, or returns
@@ -100,23 +97,38 @@ function decodeBytes32Into(hex: `0x${string}`, target: Uint8Array, offset: numbe
 
 /**
  * Reused pre-populated struct/digest preimage buffers for {@linkcode createL1AgentDigestBytes}.
- * Typehash, source hash, `0x1901`, and the L1 domain separator are written once at module load so
+ * Typehash, source hash, `0x1901`, and the L1 domain separator are written once on first use so
  * each digest copies only 32 bytes for `connectionId` and 32 bytes for `structHash`.
  */
-const AGENT_STRUCT_MAINNET = new Uint8Array(32 * 3);
-AGENT_STRUCT_MAINNET.set(AGENT_TYPEHASH, 0);
-AGENT_STRUCT_MAINNET.set(SOURCE_HASH_MAINNET, 32);
-
-const AGENT_STRUCT_TESTNET = new Uint8Array(32 * 3);
-AGENT_STRUCT_TESTNET.set(AGENT_TYPEHASH, 0);
-AGENT_STRUCT_TESTNET.set(SOURCE_HASH_TESTNET, 32);
-
-const AGENT_DIGEST = new Uint8Array(2 + 32 + 32);
-AGENT_DIGEST[0] = 0x19;
-AGENT_DIGEST[1] = 0x01;
-AGENT_DIGEST.set(L1_DOMAIN_SEPARATOR, 2);
-
+let AGENT_STRUCT_MAINNET: Uint8Array | undefined;
+let AGENT_STRUCT_TESTNET: Uint8Array | undefined;
+let AGENT_DIGEST: Uint8Array | undefined;
 let AGENT_SCRATCH_BUSY = false;
+
+function buildAgentStruct(isTestnet: boolean): Uint8Array {
+  const struct = new Uint8Array(32 * 3);
+  struct.set(hexToBytes(HEX_AGENT_TYPEHASH), 0);
+  struct.set(hexToBytes(isTestnet ? HEX_SOURCE_HASH_TESTNET : HEX_SOURCE_HASH_MAINNET), 32);
+  return struct;
+}
+
+function buildAgentDigest(): Uint8Array {
+  const digest = new Uint8Array(2 + 32 + 32);
+  digest[0] = 0x19;
+  digest[1] = 0x01;
+  digest.set(hexToBytes(HEX_L1_DOMAIN_SEPARATOR), 2);
+  return digest;
+}
+
+function agentStructScratch(isTestnet: boolean): Uint8Array {
+  return isTestnet
+    ? (AGENT_STRUCT_TESTNET ??= buildAgentStruct(true))
+    : (AGENT_STRUCT_MAINNET ??= buildAgentStruct(false));
+}
+
+function agentDigestScratch(): Uint8Array {
+  return (AGENT_DIGEST ??= buildAgentDigest());
+}
 
 /**
  * Computes the EIP-712 digest of the L1 `Agent` message for a precomputed action hash.
@@ -129,20 +141,8 @@ let AGENT_SCRATCH_BUSY = false;
  */
 export function createL1AgentDigest(actionHash: `0x${string}`, isTestnet: boolean): `0x${string}` {
   const nested = AGENT_SCRATCH_BUSY;
-  let struct: Uint8Array;
-  let digest: Uint8Array;
-  if (nested) {
-    struct = new Uint8Array(32 * 3);
-    struct.set(AGENT_TYPEHASH, 0);
-    struct.set(isTestnet ? SOURCE_HASH_TESTNET : SOURCE_HASH_MAINNET, 32);
-    digest = new Uint8Array(2 + 32 + 32);
-    digest[0] = 0x19;
-    digest[1] = 0x01;
-    digest.set(L1_DOMAIN_SEPARATOR, 2);
-  } else {
-    struct = isTestnet ? AGENT_STRUCT_TESTNET : AGENT_STRUCT_MAINNET;
-    digest = AGENT_DIGEST;
-  }
+  const struct = nested ? buildAgentStruct(isTestnet) : agentStructScratch(isTestnet);
+  const digest = nested ? buildAgentDigest() : agentDigestScratch();
   AGENT_SCRATCH_BUSY = true;
   try {
     decodeBytes32Into(actionHash, struct, 64);
@@ -167,20 +167,8 @@ export function createL1AgentDigestBytes(actionHash: Uint8Array, isTestnet: bool
     throw new RangeError(`Expected 32-byte actionHash, got ${actionHash.length}`);
   }
   const nested = AGENT_SCRATCH_BUSY;
-  let struct: Uint8Array;
-  let digest: Uint8Array;
-  if (nested) {
-    struct = new Uint8Array(32 * 3);
-    struct.set(AGENT_TYPEHASH, 0);
-    struct.set(isTestnet ? SOURCE_HASH_TESTNET : SOURCE_HASH_MAINNET, 32);
-    digest = new Uint8Array(2 + 32 + 32);
-    digest[0] = 0x19;
-    digest[1] = 0x01;
-    digest.set(L1_DOMAIN_SEPARATOR, 2);
-  } else {
-    struct = isTestnet ? AGENT_STRUCT_TESTNET : AGENT_STRUCT_MAINNET;
-    digest = AGENT_DIGEST;
-  }
+  const struct = nested ? buildAgentStruct(isTestnet) : agentStructScratch(isTestnet);
+  const digest = nested ? buildAgentDigest() : agentDigestScratch();
   AGENT_SCRATCH_BUSY = true;
   try {
     struct.set(actionHash, 64);
@@ -192,22 +180,6 @@ export function createL1AgentDigestBytes(actionHash: Uint8Array, isTestnet: bool
 }
 
 // --- Multi-sig outer digest --------------------------------------------------
-
-/** Typehash of the fixed `HyperliquidTransaction:SendMultiSig` message type. */
-const SEND_MULTI_SIG_TYPEHASH = keccak_256(
-  ENCODER.encode(
-    "HyperliquidTransaction:SendMultiSig(string hyperliquidChain,bytes32 multiSigActionHash,uint64 nonce)",
-  ),
-);
-
-/** `keccak256("HyperliquidSignTransaction")` — the `name` hash of the multi-sig domain. */
-const MULTI_SIG_DOMAIN_NAME_HASH = keccak_256(ENCODER.encode("HyperliquidSignTransaction"));
-
-/** `keccak256("Mainnet")` — the `hyperliquidChain` hash for mainnet actions. */
-const HYPERLIQUID_CHAIN_HASH_MAINNET = keccak_256(ENCODER.encode("Mainnet"));
-
-/** `keccak256("Testnet")` — the `hyperliquidChain` hash for testnet actions. */
-const HYPERLIQUID_CHAIN_HASH_TESTNET = keccak_256(ENCODER.encode("Testnet"));
 
 /**
  * Cache of `HyperliquidSignTransaction` domain separators keyed by numeric chain ID. The chain ID
@@ -222,9 +194,9 @@ function hyperliquidSignDomainSeparator(chainId: number): Uint8Array {
   let separator = HYPERLIQUID_SIGN_DOMAIN_SEPARATORS.get(chainId);
   if (separator === undefined) {
     const preimage = new Uint8Array(32 * 5);
-    preimage.set(EIP712_DOMAIN_TYPEHASH, 0);
-    preimage.set(MULTI_SIG_DOMAIN_NAME_HASH, 32);
-    preimage.set(DOMAIN_VERSION_HASH, 64);
+    preimage.set((eip712DomainTypehash ??= hexToBytes(HEX_EIP712_DOMAIN_TYPEHASH)), 0);
+    preimage.set((multiSigDomainNameHash ??= hexToBytes(HEX_MULTI_SIG_DOMAIN_NAME_HASH)), 32);
+    preimage.set((domainVersionHash ??= hexToBytes(HEX_DOMAIN_VERSION_HASH)), 64);
     // uint256(chainId), big-endian; the loop is exact for every safe integer
     for (let i = 96 + 31, remaining = chainId; remaining > 0; i--, remaining = Math.floor(remaining / 256)) {
       preimage[i] = remaining % 256;
@@ -242,20 +214,34 @@ function hyperliquidSignDomainSeparator(chainId: number): Uint8Array {
  * change, so each digest copies only 32 bytes for `multiSigActionHash` and writes 8 bytes for
  * `nonce` via `DataView`.
  */
-const MULTI_SIG_STRUCT_MAINNET = new Uint8Array(32 * 4);
-MULTI_SIG_STRUCT_MAINNET.set(SEND_MULTI_SIG_TYPEHASH, 0);
-MULTI_SIG_STRUCT_MAINNET.set(HYPERLIQUID_CHAIN_HASH_MAINNET, 32);
-const MULTI_SIG_VIEW_MAINNET = new DataView(MULTI_SIG_STRUCT_MAINNET.buffer);
-
-const MULTI_SIG_STRUCT_TESTNET = new Uint8Array(32 * 4);
-MULTI_SIG_STRUCT_TESTNET.set(SEND_MULTI_SIG_TYPEHASH, 0);
-MULTI_SIG_STRUCT_TESTNET.set(HYPERLIQUID_CHAIN_HASH_TESTNET, 32);
-const MULTI_SIG_VIEW_TESTNET = new DataView(MULTI_SIG_STRUCT_TESTNET.buffer);
-
-const MULTI_SIG_DIGEST = new Uint8Array(2 + 32 + 32);
-MULTI_SIG_DIGEST[0] = 0x19;
-MULTI_SIG_DIGEST[1] = 0x01;
+let MULTI_SIG_MAINNET: { struct: Uint8Array; view: DataView } | undefined;
+let MULTI_SIG_TESTNET: { struct: Uint8Array; view: DataView } | undefined;
+let MULTI_SIG_DIGEST: Uint8Array | undefined;
 let MULTI_SIG_SCRATCH_BUSY = false;
+
+function buildMultiSigStruct(isTestnet: boolean): { struct: Uint8Array; view: DataView } {
+  const struct = new Uint8Array(32 * 4);
+  struct.set(hexToBytes(HEX_SEND_MULTI_SIG_TYPEHASH), 0);
+  struct.set(isTestnet ? getChainHashTestnet() : getChainHashMainnet(), 32);
+  return { struct, view: new DataView(struct.buffer) };
+}
+
+function buildEnvelopeDigest(): Uint8Array {
+  const digest = new Uint8Array(2 + 32 + 32);
+  digest[0] = 0x19;
+  digest[1] = 0x01;
+  return digest;
+}
+
+function multiSigStructScratch(isTestnet: boolean): { struct: Uint8Array; view: DataView } {
+  return isTestnet
+    ? (MULTI_SIG_TESTNET ??= buildMultiSigStruct(true))
+    : (MULTI_SIG_MAINNET ??= buildMultiSigStruct(false));
+}
+
+function multiSigDigestScratch(): Uint8Array {
+  return (MULTI_SIG_DIGEST ??= buildEnvelopeDigest());
+}
 
 /**
  * Computes the EIP-712 digest of the fixed multi-sig outer message for a precomputed wrapper hash.
@@ -283,22 +269,8 @@ export function createMultiSigDigest(
     throw new RangeError(`Invalid nonce: expected a non-negative safe integer, got ${nonce}`);
   }
   const nested = MULTI_SIG_SCRATCH_BUSY;
-  let struct: Uint8Array;
-  let view: DataView;
-  let digest: Uint8Array;
-  if (nested) {
-    struct = new Uint8Array(32 * 4);
-    struct.set(SEND_MULTI_SIG_TYPEHASH, 0);
-    struct.set(isTestnet ? HYPERLIQUID_CHAIN_HASH_TESTNET : HYPERLIQUID_CHAIN_HASH_MAINNET, 32);
-    view = new DataView(struct.buffer);
-    digest = new Uint8Array(2 + 32 + 32);
-    digest[0] = 0x19;
-    digest[1] = 0x01;
-  } else {
-    struct = isTestnet ? MULTI_SIG_STRUCT_TESTNET : MULTI_SIG_STRUCT_MAINNET;
-    view = isTestnet ? MULTI_SIG_VIEW_TESTNET : MULTI_SIG_VIEW_MAINNET;
-    digest = MULTI_SIG_DIGEST;
-  }
+  const { struct, view } = nested ? buildMultiSigStruct(isTestnet) : multiSigStructScratch(isTestnet);
+  const digest = nested ? buildEnvelopeDigest() : multiSigDigestScratch();
   MULTI_SIG_SCRATCH_BUSY = true;
   try {
     decodeBytes32Into(multiSigActionHash, struct, 64);
@@ -342,22 +314,8 @@ export function createMultiSigDigestBytes(
     throw new RangeError(`Invalid nonce: expected a non-negative safe integer, got ${nonce}`);
   }
   const nested = MULTI_SIG_SCRATCH_BUSY;
-  let struct: Uint8Array;
-  let view: DataView;
-  let digest: Uint8Array;
-  if (nested) {
-    struct = new Uint8Array(32 * 4);
-    struct.set(SEND_MULTI_SIG_TYPEHASH, 0);
-    struct.set(isTestnet ? HYPERLIQUID_CHAIN_HASH_TESTNET : HYPERLIQUID_CHAIN_HASH_MAINNET, 32);
-    view = new DataView(struct.buffer);
-    digest = new Uint8Array(2 + 32 + 32);
-    digest[0] = 0x19;
-    digest[1] = 0x01;
-  } else {
-    struct = isTestnet ? MULTI_SIG_STRUCT_TESTNET : MULTI_SIG_STRUCT_MAINNET;
-    view = isTestnet ? MULTI_SIG_VIEW_TESTNET : MULTI_SIG_VIEW_MAINNET;
-    digest = MULTI_SIG_DIGEST;
-  }
+  const { struct, view } = nested ? buildMultiSigStruct(isTestnet) : multiSigStructScratch(isTestnet);
+  const digest = nested ? buildEnvelopeDigest() : multiSigDigestScratch();
   MULTI_SIG_SCRATCH_BUSY = true;
   try {
     struct.set(multiSigActionHash, 64);
@@ -433,7 +391,7 @@ function compileUserSignedPlan(types: TypedDataTypes): UserSignedPlan | null {
   // No field references another struct (checked just above), so `encodeType` is the primary
   // type alone — there are no dependencies to append.
   const encodeType = `${primaryType}(${typeFields.map((f) => `${f.type} ${f.name}`).join(",")})`;
-  return { typehash: keccak256(ENCODER.encode(encodeType)), fields };
+  return { typehash: keccak256(utf8Encode(encodeType)), fields };
 }
 
 /** Returns the cached plan for `types`, compiling (and caching `null`) on first sight. */
@@ -530,15 +488,15 @@ function encodeUintWord(word: Uint8Array, view: DataView, offset: number, value:
 }
 
 /** Reused scratch buffer for hashing short ASCII string fields without `TextEncoder.encode` allocations. */
-const USER_SIGNED_STRING_SCRATCH = new Uint8Array(256);
+let USER_SIGNED_STRING_SCRATCH: Uint8Array | undefined;
 
 /** Hashes a string field via precomputed chain hashes or scratch ASCII encode, falling back to TextEncoder. */
 function hashStringField(value: string): Uint8Array {
-  if (value === "Mainnet") return HYPERLIQUID_CHAIN_HASH_MAINNET;
-  if (value === "Testnet") return HYPERLIQUID_CHAIN_HASH_TESTNET;
+  if (value === "Mainnet") return getChainHashMainnet();
+  if (value === "Testnet") return getChainHashTestnet();
   const len = value.length;
-  if (len <= USER_SIGNED_STRING_SCRATCH.length) {
-    const buf = USER_SIGNED_STRING_SCRATCH;
+  if (len <= 256) {
+    const buf = (USER_SIGNED_STRING_SCRATCH ??= new Uint8Array(256));
     let ascii = true;
     for (let i = 0; i < len; i++) {
       const c = value.charCodeAt(i);
@@ -550,7 +508,7 @@ function hashStringField(value: string): Uint8Array {
     }
     if (ascii) return keccak256(buf.subarray(0, len));
   }
-  return keccak256(ENCODER.encode(value));
+  return keccak256(utf8Encode(value));
 }
 
 /**
@@ -590,11 +548,9 @@ function encodeUserSignedField(
 }
 
 /** Reused scratch buffers for {@linkcode createUserSignedDigestBytes}; guarded against re-entrancy. */
-let USER_SIGNED_STRUCT = new Uint8Array(32 * 16);
-let USER_SIGNED_VIEW = new DataView(USER_SIGNED_STRUCT.buffer);
-const USER_SIGNED_DIGEST = new Uint8Array(2 + 32 + 32);
-USER_SIGNED_DIGEST[0] = 0x19;
-USER_SIGNED_DIGEST[1] = 0x01;
+let USER_SIGNED_STRUCT: Uint8Array | undefined;
+let USER_SIGNED_VIEW: DataView | undefined;
+let USER_SIGNED_DIGEST: Uint8Array | undefined;
 let USER_SIGNED_SCRATCH_BUSY = false;
 
 /**
@@ -632,18 +588,16 @@ export function createUserSignedDigestBytes(
   if (nested) {
     struct = new Uint8Array(totalBytes);
     view = new DataView(struct.buffer);
-    digest = new Uint8Array(2 + 32 + 32);
-    digest[0] = 0x19;
-    digest[1] = 0x01;
+    digest = buildEnvelopeDigest();
   } else {
-    if (USER_SIGNED_STRUCT.length < totalBytes) {
-      USER_SIGNED_STRUCT = new Uint8Array(totalBytes);
+    if (USER_SIGNED_STRUCT === undefined || USER_SIGNED_STRUCT.length < totalBytes) {
+      USER_SIGNED_STRUCT = new Uint8Array(Math.max(32 * 16, totalBytes));
       USER_SIGNED_VIEW = new DataView(USER_SIGNED_STRUCT.buffer);
     }
     struct = USER_SIGNED_STRUCT.subarray(0, totalBytes);
     struct.fill(0, 32);
-    view = USER_SIGNED_VIEW;
-    digest = USER_SIGNED_DIGEST;
+    view = USER_SIGNED_VIEW!;
+    digest = USER_SIGNED_DIGEST ??= buildEnvelopeDigest();
   }
   USER_SIGNED_SCRATCH_BUSY = true;
   try {

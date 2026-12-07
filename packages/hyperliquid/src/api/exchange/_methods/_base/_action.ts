@@ -6,6 +6,7 @@
 import type * as v from "valibot";
 import { parse } from "../../../../_base.ts";
 import { canonicalize } from "../../../../signing/_canonicalize.ts";
+import { registerValidatedWireAction } from "../../../../transport/_wire.ts";
 
 interface SchemaLike {
   readonly type: string;
@@ -125,5 +126,9 @@ export function buildAction<TSchema extends v.GenericSchema>(
 ): v.InferOutput<TSchema> {
   if (options?.skipValidation) return input as v.InferOutput<TSchema>;
   const parsed = parse(schema, input);
-  return isValibotOutputGuaranteedCanonical(schema as unknown as SchemaLike) ? parsed : canonicalize(schema, parsed);
+  const canonical = isValibotOutputGuaranteedCanonical(schema as unknown as SchemaLike)
+    ? parsed
+    : canonicalize(schema, parsed);
+  registerValidatedWireAction(canonical);
+  return canonical;
 }

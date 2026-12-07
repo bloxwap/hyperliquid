@@ -34,7 +34,7 @@ import * as abort from "../_abort.ts";
 import { resolveTransportIsTestnet } from "../_network.ts";
 import { TokenBucketRateLimiter } from "../_rateLimiter.ts";
 import { redactSignature, UNSERIALIZABLE_REQUEST } from "../_redact.ts";
-import { exchangeWeight, exchangeWireJSON, type ExchangeWireWeight } from "../_wire.ts";
+import { directExchangeBilling, exchangeWeight, exchangeWireJSON, type ExchangeWireWeight } from "../_wire.ts";
 import { delay, resolveRuntime, systemRuntime, type Runtime } from "../runtime.ts";
 
 export { TokenBucketRateLimiter };
@@ -480,6 +480,9 @@ export class HttpRateLimitError extends HttpRequestError {
  * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
  * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint
  */
+/** Shared default JSON headers object for empty `fetchOptions` (avoids per-request allocation). */
+const DEFAULT_JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json" };
+
 export class HttpTransport implements IRequestTransport<"info" | "exchange" | "explorer"> {
   /**
    * Indicates this transport uses testnet endpoint.
@@ -651,13 +654,16 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
             verifiedType !== undefined
               ? infoWeight(verifiedType)
               : requestWeight(endpoint, (snapshot = JSON.parse(body)));
-        } else if (sdkEnvelope !== undefined) {
-          const actionDescriptor = Object.getOwnPropertyDescriptor(payload, "action");
-          const action =
-            actionDescriptor !== undefined && "value" in actionDescriptor ? actionDescriptor.value : undefined;
-          verifiedType = payloadType(action);
-          // The serializer cached the same trusted-tree calculation with the immutable action.
-          weight = billing?.weight ?? exchangeWeight({ action });
+        } else if (billing?.weight !== undefined) {
+          verifiedType = billing.type;
+          weight = billing.weight;
+        } else if (
+          billing !== undefined &&
+          directExchangeBilling(payload, this, billing) &&
+          billing.weight !== undefined
+        ) {
+          verifiedType = billing.type;
+          weight = billing.weight;
         } else {
           weight = requestWeight(endpoint, (snapshot = JSON.parse(body)));
         }
@@ -678,7 +684,7 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
       const init: RequestInit = isEmptyRequestInit(this.fetchOptions)
         ? {
             body,
-            headers: { "Content-Type": "application/json" },
+            headers: DEFAULT_JSON_HEADERS,
             method: "POST",
             signal: controller?.signal,
           }

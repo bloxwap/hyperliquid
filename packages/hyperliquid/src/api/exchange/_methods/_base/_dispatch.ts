@@ -238,10 +238,11 @@ function refresh(root: Slot, nonce: number): void {
 /** Whether an older outstanding request has exhausted its cumulative overtake budget. */
 function blockedBefore(root: Slot | undefined, nonce: number): boolean {
   if (root === undefined || root.minCredit > 0) return false;
+  // Credits are nondecreasing in nonce order, so any exhausted node in this subtree lives at or
+  // before `root.nonce` — if `root.nonce < nonce`, that exhausted node strictly precedes `nonce`.
+  if (root.nonce < nonce) return true;
   push(root);
-  if (root.nonce >= nonce) return blockedBefore(root.left, nonce);
-  if (root.credit === 0 || root.left?.minCredit === 0) return true;
-  return blockedBefore(root.right, nonce);
+  return blockedBefore(root.left, nonce);
 }
 
 /** Charge every older reservation for this send without walking that whole prefix. */

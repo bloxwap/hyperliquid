@@ -223,7 +223,7 @@ export async function executeWithShell<T>(
         const expiresAfter = extras?.expiresAfter;
         if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, now);
         const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
-        registerExchangeWireRequest(request, action);
+        registerExchangeWireRequest(request, action, config.transport);
         const response = await config.transport.request<T>("exchange", request, signal);
         assertSuccessResponse(response);
         return response;
@@ -243,7 +243,7 @@ export async function executeWithShell<T>(
         assertNonceTimestamp(nonce, dispatchNow);
         if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, dispatchNow);
         const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
-        registerExchangeWireRequest(request, action);
+        registerExchangeWireRequest(request, action, config.transport);
         response = config.transport.request<T>("exchange", request, signal);
       } finally {
         openGate();
@@ -287,7 +287,7 @@ export async function executeWithShell<T>(
         if (typeof expiresAfter === "number") assertExpiresAfterTimestamp(expiresAfter, dispatchNow);
       }
       const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
-      registerExchangeWireRequest(request, action);
+      registerExchangeWireRequest(request, action, config.transport);
       response = config.transport.request<T>("exchange", request, signal);
       if (bounded !== undefined) {
         const resolved = await response;
@@ -374,7 +374,7 @@ export async function executeWithShell<T>(
         // here. It is assigned rather than awaited so the gate below opens on dispatch, not on
         // the response.
         const request = extras === undefined ? { action, signature, nonce } : { action, signature, nonce, ...extras };
-        registerExchangeWireRequest(request, action);
+        registerExchangeWireRequest(request, action, config.transport);
         response = config.transport.request<T>("exchange", request, signal);
         // A bounded slot stays reserved until the response settles: until then the request may
         // still arrive after newer ones.

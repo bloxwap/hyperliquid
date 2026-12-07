@@ -472,7 +472,11 @@ function freezeResponse<T>(value: T): T {
       seen.add(current);
       // ArrayBuffer views expose one own property per byte; info JSON never is one.
       if (!ArrayBuffer.isView(current)) {
-        for (const key of Reflect.ownKeys(current)) {
+        const isArr = Array.isArray(current);
+        const ownKeys = Reflect.ownKeys(current);
+        for (let i = 0; i < ownKeys.length; i++) {
+          const key = ownKeys[i]!;
+          if (isArr && key === "length") continue;
           const desc = Object.getOwnPropertyDescriptor(current, key);
           const child = desc !== undefined && "value" in desc ? desc.value : undefined;
           if (child !== null && typeof child === "object") stack.push(child);
@@ -498,9 +502,31 @@ function cacheableType(payload: unknown): InfoCacheableRequestType | undefined {
  * Payloads reaching this wrapper are small plain-data records validated by the request schemas.
  */
 function stableKey(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
   if (typeof value === "object" && value !== null) {
+    if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
     const record = value as Record<string, unknown>;
+    // Fast path for 0-, 1-, and 2-key info requests (`meta`, `spotMeta`, `marginTable`, `l2Book`, …)
+    // without allocating and sorting an `Object.keys` array on every cache hit.
+    let k0: string | undefined;
+    let k1: string | undefined;
+    let count = 0;
+    for (const name in record) {
+      if (!Object.hasOwn(record, name) || record[name] === undefined) continue;
+      if (count === 0) k0 = name;
+      else if (count === 1) k1 = name;
+      else {
+        count = 3;
+        break;
+      }
+      count++;
+    }
+    if (count === 0) return "{}";
+    if (count === 1) return `{${JSON.stringify(k0)}:${stableKey(record[k0!])}}`;
+    if (count === 2) {
+      const a = k0! < k1! ? k0! : k1!;
+      const b = k0! < k1! ? k1! : k0!;
+      return `{${JSON.stringify(a)}:${stableKey(record[a])},${JSON.stringify(b)}:${stableKey(record[b])}}`;
+    }
     // Built in one pass rather than via a parts array and `join`: this runs on every cached and
     // coalesced request, including cache hits.
     let key = "{";

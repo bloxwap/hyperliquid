@@ -22,6 +22,7 @@
  * @module
  */
 
+import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative as pathRelative, resolve } from "node:path";
@@ -120,7 +121,11 @@ const DECLARATION_COMPILER: string =
  * @throws If the compiler reports any diagnostic; its output is streamed to this process' stdio.
  */
 async function emitDeclarations(): Promise<void> {
-  const compiler = Bun.spawn(["bunx", DECLARATION_COMPILER, "--project", BUILD_TSCONFIG], {
+  const localBin = join(ROOT_DIR, "node_modules", ".bin", DECLARATION_COMPILER);
+  const cmd = existsSync(localBin)
+    ? [localBin, "--project", BUILD_TSCONFIG]
+    : ["bunx", DECLARATION_COMPILER, "--project", BUILD_TSCONFIG];
+  const compiler = Bun.spawn(cmd, {
     cwd: ROOT_DIR,
     stdio: ["inherit", "inherit", "inherit"],
   });
@@ -154,6 +159,7 @@ async function bundleSources(root: RootManifest): Promise<number> {
     "signing/mod.ts",
     "signing/_canonicalize.ts",
     "transport/_base.ts",
+    "transport/_wire.ts",
     "transport/runtime.ts",
     "api/exchange/_methods/_base/_shell.ts",
     "api/exchange/_methods/_base/_nonce.ts",
@@ -169,7 +175,13 @@ async function bundleSources(root: RootManifest): Promise<number> {
   const aggregators = new Map<string, string>();
   for (const [index, name] of core.entries()) {
     const file = join(ROOT_DIR, "src", name);
-    const group = ["_errors.ts", "api/_errors.ts", "transport/_base.ts", "transport/runtime.ts"].includes(name)
+    const group = [
+      "_errors.ts",
+      "api/_errors.ts",
+      "transport/_base.ts",
+      "transport/_wire.ts",
+      "transport/runtime.ts",
+    ].includes(name)
       ? "runtime"
       : name === "_base.ts"
         ? "validation"

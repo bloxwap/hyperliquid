@@ -73,7 +73,6 @@ export default function Home() {
               </Link>
             </div>
             <InstallCommand />
-            <p className="runtime-note">Bun · Node.js · Browsers · React Native</p>
           </div>
           <div className="code-window">
             <div className="code-toolbar">
