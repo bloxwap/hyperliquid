@@ -219,10 +219,13 @@ export class HyperliquidEventTarget {
    */
   private _generation = 0;
 
-  /** Raw `{"channel":"<name>"` prefix of the last frame peeked on a listened channel. */
-  private _listenedPrefix: string | undefined;
-  /** The channel name {@linkcode _listenedPrefix} spells. */
-  private _listenedChannel = "";
+  /**
+   * 64-slot direct-mapped cache of `"<channel>\""` suffixes (starting right after `{"channel":"`)
+   * for channels currently in {@linkcode _channels}. Cleared whenever a channel leaves `_channels`,
+   * so a cache hit proves the channel is listened without slicing or hashing — even under
+   * interleaved multi-channel firehoses where a single-slot cache misses every frame.
+   */
+  private readonly _listenedPrefixes: (string | undefined)[] = new Array(64);
 
   addEventListener<K extends keyof HyperliquidEventMap>(
     type: K,
@@ -445,6 +448,7 @@ export class HyperliquidEventTarget {
       }
       if (dispatch.bare === undefined && dispatch.primary === undefined && dispatch.compound === undefined) {
         this._channels.delete(channel);
+        this._listenedPrefixes.fill(undefined);
       }
       this._generation++;
       return;
@@ -552,22 +556,20 @@ export class HyperliquidEventTarget {
    * dropped either way: the parse would throw and the frame would be ignored too.
    */
   private _isUnlistenedChannelFrame(text: string): boolean {
-    // A run of frames on one listened channel (the common stream) is recognized by comparing
-    // the raw prefix against the last listened one, without slicing out and hashing the name.
-    // `false` is always the safe answer, so a stale cache can only cost the slow check below.
-    const listened = this._listenedPrefix;
-    if (listened !== undefined && text.startsWith(listened) && this._channels.has(this._listenedChannel)) {
-      return false;
-    }
-    if (!text.startsWith(CHANNEL_PREFIX)) return false;
+    if (text.length < CHANNEL_PREFIX.length + 2 || !text.startsWith(CHANNEL_PREFIX)) return false;
+    // Direct-mapped lookup by the first two characters after `{"channel":"` avoids slicing and
+    // hashing on every listened frame, including interleaved multi-channel traffic.
+    const slot = (text.charCodeAt(CHANNEL_PREFIX.length) * 13 + text.charCodeAt(CHANNEL_PREFIX.length + 1)) & 63;
+    const cached = this._listenedPrefixes[slot];
+    if (cached !== undefined && text.startsWith(cached, CHANNEL_PREFIX.length)) return false;
+
     const end = text.indexOf('"', CHANNEL_PREFIX.length);
     if (end === -1) return false;
     const channel = text.slice(CHANNEL_PREFIX.length, end);
     if (channel.includes("\\")) return false;
     if (this._channels.has(channel)) {
-      this._listenedChannel = channel;
       // Through the closing quote, so `l2Book` never matches a frame on `l2BookX`.
-      this._listenedPrefix = text.slice(0, end + 1);
+      this._listenedPrefixes[slot] = text.slice(CHANNEL_PREFIX.length, end + 1);
       return false;
     }
     return text.indexOf('"channel"', end) === -1 && text.indexOf("\\u", end) === -1;

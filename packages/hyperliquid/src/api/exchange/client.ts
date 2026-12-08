@@ -94,6 +94,12 @@ import {
   type CDepositParameters,
   type CDepositSuccessResponse,
 } from "./_methods/cDeposit.ts";
+import {
+  cDeposit2,
+  type CDeposit2Options,
+  type CDeposit2Parameters,
+  type CDeposit2SuccessResponse,
+} from "./_methods/cDeposit2.ts";
 import { claimRewards, type ClaimRewardsOptions, type ClaimRewardsSuccessResponse } from "./_methods/claimRewards.ts";
 import {
   convertToMultiSigUser,
@@ -1170,6 +1176,41 @@ export class ExchangeClient<C extends ExchangeConfig = ExchangeSingleWalletConfi
    */
   cDeposit(params: CDepositParameters, opts?: CDepositOptions): Promise<CDepositSuccessResponse> {
     return cDeposit(this.config, params, opts);
+  }
+
+  /**
+   * Transfer native token from the user spot account into staking (method for agent wallet).
+   *
+   * Like {@link cDeposit} but signed as an L1 action by the agent wallet (instead of EIP-712 by the principal).
+   *
+   * Signing: L1 Action.
+   *
+   * @param params Parameters specific to the API request.
+   * @param opts Request execution options.
+   * @return Successful response without specific data.
+   *
+   * @throws {ValidationError} When the request parameters fail validation (before sending).
+   * @throws {TransportError} When the transport layer throws an error.
+   * @throws {ApiRequestError} When the API returns an unsuccessful response.
+   *
+   * @example
+   * ```ts
+   * import * as hl from "@bloxwap/hyperliquid";
+   * import { privateKeyToAccount } from "viem/accounts";
+   *
+   * const wallet = privateKeyToAccount("0x...");
+   * const transport = new hl.HttpTransport(); // or `WebSocketTransport`
+   * const client = new hl.ExchangeClient({ transport, wallet });
+   *
+   * await client.cDeposit2({
+   *   wei: 1 * 1e8,
+   * });
+   * ```
+   *
+   * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#deposit-into-staking-agent
+   */
+  cDeposit2(params: CDeposit2Parameters, opts?: CDeposit2Options): Promise<CDeposit2SuccessResponse> {
+    return cDeposit2(this.config, params, opts);
   }
 
   /**
@@ -3316,6 +3357,7 @@ export type {
   CancelByCloidSuccessResponse,
 } from "./_methods/cancelByCloid.ts";
 export type { CDepositOptions, CDepositParameters, CDepositSuccessResponse } from "./_methods/cDeposit.ts";
+export type { CDeposit2Options, CDeposit2Parameters, CDeposit2SuccessResponse } from "./_methods/cDeposit2.ts";
 export type { ClaimRewardsOptions, ClaimRewardsSuccessResponse } from "./_methods/claimRewards.ts";
 export type {
   ConvertToMultiSigUserOptions,

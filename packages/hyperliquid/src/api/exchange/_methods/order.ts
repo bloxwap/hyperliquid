@@ -97,6 +97,29 @@ export const OrderRequest = /* @__PURE__ */ (() => {
           b: Address,
           /** Builder fee in 0.1bps (1 = 0.001%). Max 100 for perps (0.1%), 1000 for spot (1%). */
           f: v.pipe(UnsignedInteger, v.maxValue(1000)),
+          /**
+           * Optional list of up to 5 sub-builders that receive part of the builder fee.
+           * Each share `s` is in units of `0.001%` (positive, summing to at most `100_000`, i.e. 100%);
+           * the primary builder receives the remainder.
+           */
+          s: v.optional(
+            v.pipe(
+              v.array(
+                v.object({
+                  /** Sub-builder address (must be an existing user). */
+                  b: Address,
+                  /** Share of the builder fee in units of `0.001%` (e.g. `50_000` = 50%). */
+                  s: v.pipe(UnsignedInteger, v.minValue(1), v.maxValue(100_000)),
+                }),
+              ),
+              v.minLength(1),
+              v.maxLength(5),
+              v.check(
+                (subs) => subs.reduce((sum, entry) => sum + entry.s, 0) <= 100_000,
+                "Sub-builder shares must sum to at most 100000 (100%)",
+              ),
+            ),
+          ),
         }),
       ),
     }),

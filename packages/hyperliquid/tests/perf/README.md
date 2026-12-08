@@ -26,7 +26,12 @@ bun run perf:gate
 # Re-record the baseline (do it on the machine that runs the gate, in the same commit)
 bun run .dev/perf/gate.ts --record
 
-# The robustness test (expected to FAIL until the fastAssetCtxs queue bug is fixed)
+# Tier 2 local-loopback connection, reconnect, heavy-traffic & soak benchmark (Bun or Node)
+bun run perf:load -- --quick --gate
+node .dev/perf/loopback_load.ts --quick --gate
+bun run perf:load -- --suite soak --soak-sec 60 --out /tmp/soak.json
+
+# The robustness & perf tooling tests
 bun test tests/perf/
 ```
 
@@ -39,8 +44,10 @@ bun test tests/perf/
 | `_helpers.ts`           | Mock transports and the fake global `WebSocket`.                                   |
 | `_fixtures.ts`          | Deterministic, mainnet-sized Info payloads.                                        |
 | `scenarios/*.ts`        | The scenarios themselves, one module per group.                                    |
-| `.dev/perf/compare.ts`  | Baseline vs. current comparison; also usable directly on two report files.         |
-| `.dev/perf/gate.ts`     | One-command gate: run the suite, compare, exit non-zero on a regression.           |
+| `.dev/perf/compare.ts`         | Baseline vs. current comparison; also usable directly on two report files.           |
+| `.dev/perf/gate.ts`            | One-command gate: run the suite, compare, exit non-zero on a regression.             |
+| `.dev/perf/_loopbackServer.ts` | Zero-dependency RFC 6455 WS + HTTP/1.1 keep-alive server with TCP fault injection.   |
+| `.dev/perf/loopback_load.ts`   | Tier 2 local-loopback connect, reconnect, firehose, HTTP storm, and soak benchmark.  |
 
 ## Methodology
 
@@ -122,6 +129,68 @@ pass inbound — so the measured cost is request validation, client plumbing, an
 
 `HttpTransport.request` against a stubbed `fetch` (with and without a caller `AbortSignal`, so the abort relay's cost is
 attributable) and a `WebSocketTransport.request` round trip through the dispatcher against the mock socket.
+
+### `connection` — connection, reconnection, and disconnect fan-out
+
+Offline, deterministic scenarios injected through `webSocketFactory` and `FakeRuntime` (zero network I/O or timer
+clamping) in `scenarios/connection.ts`:
+
+- `connection/ws_connect_ready` — full `WebSocketTransport` construction, quota admission, open, `ready()`, and close.
+- `connection/ws_ready_fanin_500` — 500 concurrent `transport.ready()` waiters resolving on `open`.
+- `connection/ws_preopen_flush_300` — 100 `post` + 200 `subscribe` frames queued while `CONNECTING`, flushed on `open`.
+- `connection/ws_clean_rotation_reconnect_200` — real clean `1000 "Expired"` rotation (`close` → `delay=0` reconnect →
+  `_handleOpen()` resubscribe → echoes → live post-reconnect frame delivery).
+- `connection/ws_disconnect_fanout_100_signed_posts` — abrupt `1006` disconnect rejecting 100 in-flight signed exchange
+  `post` frames (guards synchronous `frameError` `JSON.parse` + `redactSignature` stall; isolated in `disconnectNsPerPost`).
+- `connection/ws_resubscribe_rewritten_ooo_1000` — real reconnect of 1,000 mixed subscriptions (`l2Book`, `candle`,
+  `trades`, `clearinghouseState`) answered by rewritten AND shuffled echoes (defeating both exact-string and FIFO head probes).
+- `connection/ws_quota_admission_churn` — `WebSocketQuota.acquireConnection()` across 10 rolling 60 s windows with
+  waiters and mid-wait `AbortSignal` aborts.
+
+### `heavy_load` — multi-channel firehose & high-concurrency scaling
+
+Offline scaling scenarios in `scenarios/heavy_load.ts` targeting paths that single-channel / single-in-flight scenarios miss:
+
+- `heavy_load/ws_mixed_firehose_200_subs` — 1,000 interleaved frames across 200 mixed subscriptions (defeats the
+  single-channel `_listenedPrefix` cache) plus 15% unlistened/unsubscribed noise.
+- `heavy_load/ws_public_message_listener_penalty` — the exact same firehose with one public
+  `socket.addEventListener("message")` attached, quantifying the `_onFrame` bypass vs `MessageEvent` cliff.
+- `heavy_load/ws_multi_listener_and_churn` — 10 listeners per slot (`l2Book` + `allMids`), dynamic
+  unsubscribe/resubscribe churn, and an isolated throwing listener every 20th frame.
+- `heavy_load/fast_asset_ctxs_fanout_10_listeners` — 10 concurrent `fastAssetCtxs` listeners over mixed snapshots and deltas.
+- `heavy_load/ws_post_100_inflight_concurrent` — 100 simultaneous in-flight `WebSocketTransport.request()` calls
+  (at `MAX_INFLIGHT_POSTS`) with 10 mid-flight aborts and shuffled replies.
+- `heavy_load/timeout_wheel_mixed_deadlines_1000` — `TimeoutWheel` under 1,000 mixed out-of-order deadlines and 80%
+  out-of-order cancellations.
+- `heavy_load/rate_limiter_contended_1000_with_aborts` — `TokenBucketRateLimiter` with 1,000 queued waiters and 300
+  mid-queue aborts.
+- `heavy_load/order_batcher_burst_1000_with_aborts` — `OrderBatcher` with 1,000 orders across 4 partition keys and 100
+  pre-dispatch mid-queue aborts.
+
+### Tier 2: local-loopback load, reconnect & soak suite (`.dev/perf/loopback_load.ts`)
+
+Because in-memory mocks cannot observe real TCP framing, kernel backpressure, keep-alive half-open recovery, HTTP
+keep-alive pooling, event-loop lag, or memory drift, `.dev/perf/loopback_load.ts` runs real `WebSocketTransport` and
+`HttpTransport` instances against a zero-dependency local RFC 6455 + HTTP/1.1 loopback server (`.dev/perf/_loopbackServer.ts`)
+on both **Bun** and **Node**:
+
+- `connect` — real cold/warm TCP+WS handshake breakdown (TTFF/TTFR), overlapped `ready() + ExchangeClient.warmup()`,
+  and 10 concurrent sockets sharing `WebSocketQuota`.
+- `reconnect` — clean `1000 "Expired"` rotations with rewritten echoes, abrupt `1006` drop + mid-resubscribe flap with
+  an interleaved `post` under paced quota, and repeated silent half-open TCP blackholes probing `WebSocketKeepAlive`
+  detection and `WebSocketQuota.maxConnections` behavior.
+- `firehose` — mixed-channel market-data flood over real TCP measuring goodput (frames/s and MB/s), timestamped
+  wire-to-listener delivery tail latency (`p50`/`p99`/`max`), event-loop lag (`p50`/`p99`/`max` + stalls > 16 ms / 50 ms),
+  interleaved `post` & signed order latency, zero false keep-alive disconnects, and TCP outbound backpressure drain.
+- `fast_asset_ctxs` — real loopback `fastAssetCtxs` burst comparing the native sync fan-out path against the
+  browser-equivalent `DecompressionStream` async queue path.
+- `http` — real HTTP/1.1 keep-alive connection reuse ratio and a concurrent `429` + `Retry-After` storm with 16 KB
+  error bodies.
+- `soak` — sustained multi-second mixed firehose + periodic clean rotations + subscribe/unsubscribe churn + continuous
+  `post` traffic, checking heap slope, event-loop lag, and zero post-drain leaks across internal SDK maps/queues.
+
+Pass `--quick` for a ~6–8 s smoke run, `--gate` to exit non-zero on any SLO violation, `--suite <list>` to focus
+specific suites, `--soak-sec <N>` for longer soak windows, and `--out <path>` to save the JSON report.
 
 ### `fast_asset_ctxs.test.ts` — delivery-queue robustness (test, not a scenario)
 

@@ -15,7 +15,10 @@
  */
 
 export * from "./_base.ts";
+export * from "./_hedged.ts";
 export * from "./_infoCache.ts";
+export * from "./_multiWs.ts";
+export * from "./_split.ts";
 export * from "./http/mod.ts";
 export * from "./runtime.ts";
 export * from "./websocket/mod.ts";

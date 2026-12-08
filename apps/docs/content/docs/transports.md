@@ -206,17 +206,24 @@ separate users, and the limit applies to actions only, not info requests. Cancel
 Batching interacts differently with the two budgets: a batch of `n` orders (or cancels) counts as one request
 against the per-IP weight budget but as `n` requests against the address-based one.
 
-Three adjacent rules from the exchange-endpoint docs matter to anyone pacing orders:
+Four adjacent rules from the exchange-endpoint and latency docs matter to anyone pacing orders:
 
 - **Open-order limit** — 1000 open orders per user plus one more per 5M USDC of trading volume, capped at 5000
   total. An order placed while the user already has at least 1000 open orders is rejected if it is reduce-only or a
   trigger order.
-- **High-congestion throttling** — during high congestion an address is limited to 2x its previous-day maker-share
+- **High-congestion throttling** — during high congestion an address is limited to its previous-day maker-share
   percentage of the block space; the maker share is scaled by the asset's fee-tier volume contribution (HIP-3 assets
-  under growth mode count less) and computed once per UTC day. During high traffic it therefore helps not to resend
+  under growth mode count less) and computed once per UTC day. Block space carries a constant cost per signature, so
+  batching orders or cancels strictly decreases congestion weighting, and during high traffic it helps not to resend
   cancels whose results the API already returned.
 - **Stale `expiresAfter`** — an action canceled because its `expiresAfter` timestamp went stale consumes 5x the
   usual address-based rate limit.
+- **Mempool prioritization & daily caps** — mempool prioritization (including `f: true` fast cancels and `grouping: { p }`
+  write priority fees, which require a ≥ 10 HYPE delegatable balance that agents can top up via `cDeposit2`) only works
+  in Standard account abstraction; Unified Account and Portfolio Margin lose mempool prioritization and are capped at
+  50,000 user actions per day. Sending any non-trading HyperCore action (outside `noop`, `scheduleCancel`, `cancel`,
+  `cancelByCloid`, `order`, `modify`, and `batchModify`) deprioritizes all actions for that account until it commits,
+  and an address that directly sends a CoreWriter action is deprioritized in the mempool.
 
 ## WebSocket
 

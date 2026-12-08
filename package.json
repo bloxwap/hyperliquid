@@ -28,6 +28,8 @@
     "bench": "cd packages/hyperliquid && bun run bench",
     "perf": "cd packages/hyperliquid && bun run perf",
     "perf:gate": "cd packages/hyperliquid && bun run perf:gate",
+    "perf:load": "cd packages/hyperliquid && bun run perf:load",
+    "edge:relay": "cd packages/hyperliquid && bun run edge:relay",
     "build": "cd packages/hyperliquid && bun run build",
     "docs:dev": "cd apps/docs && bun run dev",
     "docs:build": "cd apps/docs && bun run build",

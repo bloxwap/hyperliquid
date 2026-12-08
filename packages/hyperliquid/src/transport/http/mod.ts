@@ -709,84 +709,83 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
       // `window.fetch`) throw "Illegal invocation" when their receiver is not the global.
       const fetchImpl = this._fetch;
       for (let attempt = 0; ; attempt++) {
-        try {
-          const response = await (fetchImpl === undefined ? fetch(url, init) : fetchImpl(url, init));
-          if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) {
-            const clone = response.clone();
-            const text = await response.text().catch(() => undefined); // releases connection, clone stays readable
-            // 429 gets its own subclass so callers can back off programmatically.
-            const ErrorClass = clone.status === 429 ? HttpRateLimitError : HttpRequestError;
-            throw new ErrorClass({
-              response: clone,
-              detail: text ? truncate(text) : undefined,
-              ...errorRequest(body, snapshot),
-            });
-          }
-
-          // --- Parse ---------------------------------------------------------
-          // The try covers ONLY the parse itself: the envelope check below throws HttpRequestError,
-          // which this catch would otherwise rewrap as an "Invalid JSON response body".
-          const text = await response.text();
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(text);
-          } catch (error) {
-            throw new HttpRequestError({
-              response: recreateResponse(response, text),
-              detail: "Invalid JSON response body",
-              cause: error,
-              ...errorRequest(body, snapshot),
-            });
-          }
-
-          // Hyperliquid reports some failures inside a 200 OK: a top-level `{ type: "error", message }`
-          // envelope (the explorer/rpc failure shape). Surface it here with the server's own message,
-          // instead of handing the envelope to callers as data — where schema-validated methods would
-          // fail with a confusing ValidationError and unvalidated ones would return it as a "result".
-          // Exchange-level failures use a different envelope — `{ status: "err", response }`, handled
-          // at the API layer — so they still resolve here, as do array bodies and objects that merely
-          // nest a `type: "error"` somewhere below the top level.
-          if (isErrorEnvelope(parsed)) {
-            throw new HttpRequestError({
-              response: recreateResponse(response, text), // the body stream is already consumed
-              detail: typeof parsed.message === "string" ? parsed.message : truncate(text),
-              ...errorRequest(body, snapshot),
-            });
-          }
-
-          // Response-size surcharges can only be billed after the fact: debit the bucket so
-          // later requests wait off the real cost instead of the pre-request estimate.
-          if (rateLimit !== null && Array.isArray(parsed) && parsed.length > 0) {
-            // The surcharge keys off the request `type` alone: bill off a stand-in carrying
-            // the type verified before sending, or parse the wire form now — explorer skipped
-            // the pre-send parse (flat weight 40), and a fallback path may have as well. The
-            // stand-in is local to this branch; `snapshot` stays the parsed wire form.
-            const surcharge = responseSurcharge(
-              endpoint,
-              snapshot ?? (verifiedType !== undefined ? { type: verifiedType } : (snapshot = JSON.parse(body))),
-              parsed,
+        const response = await (fetchImpl === undefined ? fetch(url, init) : fetchImpl(url, init));
+        if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) {
+          // Drain the body first so the underlying HTTP/1.1 connection returns to the pool
+          // immediately without `response.clone()` teeing a live `ReadableStream`.
+          const text = await response.text().catch(() => undefined);
+          if (response.status === 429 && retry !== null && attempt < retry.maxRetries) {
+            // Re-parsed against the runtime's wall clock: an HTTP-date header is relative to `now`.
+            const delayMs = retryDelayMs(
+              parseRetryAfter(response.headers.get("Retry-After"), this._runtime.now()),
+              attempt,
+              retry.maxDelayMs,
+              this._runtime.random,
             );
-            if (surcharge > 0) rateLimit.charge(surcharge);
+            if (delayMs !== undefined) {
+              // A retry is another billed attempt (the server bills attempts, not logical
+              // requests): debit the bucket WITHOUT waiting, so later requests pace off the real
+              // cost while this retry waits out the server's own delay rather than the refill.
+              if (rateLimit !== null) rateLimit.charge(weight);
+              await delay(delayMs, this._runtime, controller?.signal);
+              continue;
+            }
           }
-          return parsed as T;
-        } catch (error) {
-          // Only a 429 is retried, and only while attempts remain; every other failure —
-          // a non-429 HttpRequestError included — propagates to the outer classifier as-is.
-          if (!(error instanceof HttpRateLimitError) || retry === null || attempt >= retry.maxRetries) throw error;
-          // Re-parsed against the runtime's wall clock: an HTTP-date header is relative to `now`.
-          const delayMs = retryDelayMs(
-            parseRetryAfter(error.response?.headers.get("Retry-After") ?? null, this._runtime.now()),
-            attempt,
-            retry.maxDelayMs,
-            this._runtime.random,
-          );
-          if (delayMs === undefined) throw error; // the asked wait exceeds the configured bound
-          // A retry is another billed attempt (the server bills attempts, not logical
-          // requests): debit the bucket WITHOUT waiting, so later requests pace off the real
-          // cost while this retry waits out the server's own delay rather than the refill.
-          if (rateLimit !== null) rateLimit.charge(weight);
-          await delay(delayMs, this._runtime, controller?.signal);
+          // 429 gets its own subclass so callers can back off programmatically.
+          const ErrorClass = response.status === 429 ? HttpRateLimitError : HttpRequestError;
+          throw new ErrorClass({
+            response: recreateResponse(response, text ?? ""),
+            detail: text ? truncate(text) : undefined,
+            ...errorRequest(body, snapshot),
+          });
         }
+
+        // --- Parse ---------------------------------------------------------
+        // The try covers ONLY the parse itself: the envelope check below throws HttpRequestError,
+        // which this catch would otherwise rewrap as an "Invalid JSON response body".
+        const text = await response.text();
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch (error) {
+          throw new HttpRequestError({
+            response: recreateResponse(response, text),
+            detail: "Invalid JSON response body",
+            cause: error,
+            ...errorRequest(body, snapshot),
+          });
+        }
+
+        // Hyperliquid reports some failures inside a 200 OK: a top-level `{ type: "error", message }`
+        // envelope (the explorer/rpc failure shape). Surface it here with the server's own message,
+        // instead of handing the envelope to callers as data — where schema-validated methods would
+        // fail with a confusing ValidationError and unvalidated ones would return it as a "result".
+        // Exchange-level failures use a different envelope — `{ status: "err", response }`, handled
+        // at the API layer — so they still resolve here, as do array bodies and objects that merely
+        // nest a `type: "error"` somewhere below the top level.
+        if (isErrorEnvelope(parsed)) {
+          throw new HttpRequestError({
+            response: recreateResponse(response, text), // the body stream is already consumed
+            detail: typeof parsed.message === "string" ? parsed.message : truncate(text),
+            ...errorRequest(body, snapshot),
+          });
+        }
+
+        // Response-size surcharges can only be billed after the fact: debit the bucket so
+        // later requests wait off the real cost instead of the pre-request estimate.
+        if (rateLimit !== null && Array.isArray(parsed) && parsed.length > 0) {
+          // The surcharge keys off the request `type` alone: bill off a stand-in carrying
+          // the type verified before sending, or parse the wire form now — explorer skipped
+          // the pre-send parse (flat weight 40), and a fallback path may have as well. The
+          // stand-in is local to this branch; `snapshot` stays the parsed wire form.
+          const surcharge = responseSurcharge(
+            endpoint,
+            snapshot ?? (verifiedType !== undefined ? { type: verifiedType } : (snapshot = JSON.parse(body))),
+            parsed,
+          );
+          if (surcharge > 0) rateLimit.charge(surcharge);
+        }
+        return parsed as T;
       }
     } catch (error) {
       if (error instanceof TransportError) throw error;
@@ -805,6 +804,66 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
         });
       }
       throw new HttpRequestError({ cause: error, ...errorRequest(body, snapshot) });
+    } finally {
+      timeout?.cancel();
+      detachRelay();
+    }
+  }
+
+  /**
+   * Pre-warms DNS, TCP, TLS, and HTTP keep-alive / HTTP/2 connection pooling for an endpoint
+   * without spending Hyperliquid API rate-limit weight.
+   *
+   * Sends a lightweight `HEAD` request to the target endpoint URL and immediately cancels its body
+   * stream. Any HTTP response status (including `404` or `405`) counts as a successful warm-up
+   * because the underlying socket is now established in the runtime's connection pool; only
+   * network errors, timeouts, or aborts reject with {@linkcode HttpRequestError}.
+   *
+   * @param options Optional target endpoint (`"info"` by default) and abort signal.
+   *
+   * @example
+   * ```ts
+   * import { HttpTransport } from "@bloxwap/hyperliquid";
+   *
+   * const transport = new HttpTransport();
+   * await transport.warmup({ endpoint: "exchange" });
+   * ```
+   */
+  async warmup(options?: { endpoint?: "info" | "exchange" | "explorer"; signal?: AbortSignal }): Promise<void> {
+    const endpoint = options?.endpoint ?? "info";
+    const signal = options?.signal;
+    const fetchSignal = this.fetchOptions.signal;
+    const hasSignal = signal !== undefined || (fetchSignal !== undefined && fetchSignal !== null);
+    const timeoutMs =
+      endpoint === "exchange" && this.exchangeTimeout !== undefined ? this.exchangeTimeout : this.timeout;
+    const hasTimeout = timeoutMs !== null && Number.isFinite(timeoutMs);
+    const controller = hasSignal || hasTimeout ? new AbortController() : undefined;
+    const detachRelay = controller !== undefined && hasSignal ? abort.relay2(signal, fetchSignal, controller) : noop;
+    const timeout = controller !== undefined && hasTimeout ? this._timeouts.schedule(controller, timeoutMs) : undefined;
+    try {
+      const url = this._endpointUrl(endpoint === "explorer" ? this.rpcUrl : this.apiUrl, endpoint);
+      const fetchImpl = this._fetch;
+      const init: RequestInit = {
+        ...this.fetchOptions,
+        method: "HEAD",
+        signal: controller?.signal,
+      };
+      const response = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+      await response.body?.cancel();
+    } catch (error) {
+      if (timeout !== undefined && error === timeout.reason) {
+        throw new HttpRequestError({
+          detail: `Request timed out after ${timeoutMs} ms`,
+          cause: error,
+        });
+      }
+      if (controller?.signal.aborted && error === controller.signal.reason) {
+        throw new HttpRequestError({
+          detail: "Request aborted",
+          cause: error,
+        });
+      }
+      throw new HttpRequestError({ cause: error });
     } finally {
       timeout?.cancel();
       detachRelay();

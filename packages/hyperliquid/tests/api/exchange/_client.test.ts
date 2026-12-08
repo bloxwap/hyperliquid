@@ -210,6 +210,11 @@ const METHOD_CASES: Record<string, MethodCase> = {
     action: { type: "cDeposit", ...US, wei: 1, nonce: FIXED_NONCE },
     invalid: (c) => c.cDeposit({} as never),
   },
+  cDeposit2: {
+    run: (c) => c.cDeposit2({ wei: 1 }),
+    action: { type: "cDeposit2", wei: 1 },
+    invalid: (c) => c.cDeposit2({} as never),
+  },
   claimRewards: {
     run: (c) => c.claimRewards(),
     action: { type: "claimRewards" },

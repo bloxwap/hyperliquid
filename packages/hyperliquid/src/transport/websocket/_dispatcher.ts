@@ -817,36 +817,61 @@ function frameError(
   entry?: PendingRequest,
   withCause?: { cause: unknown },
 ): WebSocketRequestError {
-  const snapshot = payloadSnapshot(frame, post, entry);
   const options: ErrorOptions & { request?: unknown } = withCause === undefined ? {} : { cause: withCause.cause };
-  if (frame !== undefined && !frame.includes('"signature')) {
-    const error = new WebSocketRequestError(message, options);
-    error.request = snapshot;
+  const error = new WebSocketRequestError(message, options);
+  if (frame === undefined) {
+    error.request = UNSERIALIZABLE_REQUEST;
     return error;
   }
-  options.request = snapshot;
-  return new WebSocketRequestError(message, options);
+  // Materialize and redact `error.request` lazily on first read: an abrupt disconnect with
+  // 100 in-flight signed orders otherwise pays `JSON.parse` + recursive `redactSignature`
+  // synchronously across the entire queue even when callers only retry on the error. The wire
+  // frame is immutable and never stored on a public property; once materialized (or overwritten)
+  // the closure drops its references and replaces the accessor with a plain own data property.
+  let rawFrame: string | undefined = frame;
+  let echoSub: unknown =
+    !post && entry?.echo !== undefined && entry.frame === entry.id
+      ? (entry.echo.request as SubscribeUnsubscribeRequest).subscription
+      : undefined;
+  Object.defineProperty(error, "request", {
+    enumerable: true,
+    configurable: true,
+    get(): unknown {
+      const f = rawFrame!;
+      const sub = echoSub;
+      rawFrame = undefined;
+      echoSub = undefined;
+      const snapshot = payloadSnapshot(f, post, sub);
+      const value = f.includes('"signature') ? redactSignature(snapshot) : snapshot;
+      Object.defineProperty(this, "request", { value, writable: true, enumerable: true, configurable: true });
+      return value;
+    },
+    set(value: unknown): void {
+      rawFrame = undefined;
+      echoSub = undefined;
+      Object.defineProperty(this, "request", { value, writable: true, enumerable: true, configurable: true });
+    },
+  });
+  return error;
 }
 
 /**
  * The payload as the one wire serialization produced it, for the `request` field of dispatcher
  * errors: always a plain-data snapshot, never the live object. `post` envelopes carry it under
  * `request`, subscription envelopes under `subscription` — and a post always parses: the frame
- * is its only copy. When the frame was never produced (the serialization itself failed), a safe
- * constant remains and the original is never traversed as a fallback.
+ * is its only copy.
  *
  * A subscription entry whose frame IS its string id — the subscription-manager hint path, where
  * the frame is literally the serialization of the normalized envelope `entry.echo.request` —
- * already holds the parsed subscription, so {@linkcode jsonClone} copies that subtree instead of
- * re-parsing the frame. The echo object is SHARED with the subscription manager's
+ * already holds the parsed subscription (`echoSub`), so {@linkcode jsonClone} copies that subtree
+ * instead of re-parsing the frame. The echo object is SHARED with the subscription manager's
  * `SubscriptionState.payload`, so the copy is mandatory (the error must never hand out the live
  * object), and it is taken only when the clone is provably identical to what
  * `JSON.parse(frame).subscription` would produce; anything else falls back to the parse.
  */
-function payloadSnapshot(frame: string | undefined, post: boolean, entry?: PendingRequest): unknown {
-  if (frame === undefined) return UNSERIALIZABLE_REQUEST;
-  if (!post && entry?.echo !== undefined && entry.frame === entry.id) {
-    const cloned = jsonClone((entry.echo.request as SubscribeUnsubscribeRequest).subscription);
+function payloadSnapshot(frame: string, post: boolean, echoSub: unknown): unknown {
+  if (echoSub !== undefined) {
+    const cloned = jsonClone(echoSub);
     if (cloned !== NOT_JSON) return cloned;
   }
   const parsed = JSON.parse(frame) as Record<string, unknown>;

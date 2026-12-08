@@ -19,7 +19,7 @@ import {
   singleWalletConfig,
 } from "./_mockTransport.ts";
 
-// All 70 modules under `src/actions/*.ts`
+// All 71 modules under `src/actions/*.ts`
 import * as actionsCanonical from "../../../src/actions/_canonical.ts";
 import * as actionsExecution from "../../../src/actions/execution.ts";
 import * as actionsMod from "../../../src/actions/mod.ts";
@@ -36,6 +36,7 @@ import * as actionBorrowLend from "../../../src/actions/borrowLend.ts";
 import * as actionCancel from "../../../src/actions/cancel.ts";
 import * as actionCancelByCloid from "../../../src/actions/cancelByCloid.ts";
 import * as actionCDeposit from "../../../src/actions/cDeposit.ts";
+import * as actionCDeposit2 from "../../../src/actions/cDeposit2.ts";
 import * as actionClaimRewards from "../../../src/actions/claimRewards.ts";
 import * as actionConvertToMultiSigUser from "../../../src/actions/convertToMultiSigUser.ts";
 import * as actionCreateSubAccount from "../../../src/actions/createSubAccount.ts";
@@ -91,7 +92,7 @@ import * as actionVaultTransfer from "../../../src/actions/vaultTransfer.ts";
 import * as actionWithdraw from "../../../src/actions/withdraw.ts";
 import * as actionWithdraw3 from "../../../src/actions/withdraw3.ts";
 
-// Corresponding 66 modules under `src/api/exchange/_methods/*.ts`
+// Corresponding 67 modules under `src/api/exchange/_methods/*.ts`
 import * as methodActivateOutcomeDeployer from "../../../src/api/exchange/_methods/activateOutcomeDeployer.ts";
 import * as methodAgentEnableDexAbstraction from "../../../src/api/exchange/_methods/agentEnableDexAbstraction.ts";
 import * as methodAgentSendAsset from "../../../src/api/exchange/_methods/agentSendAsset.ts";
@@ -104,6 +105,7 @@ import * as methodBorrowLend from "../../../src/api/exchange/_methods/borrowLend
 import * as methodCancel from "../../../src/api/exchange/_methods/cancel.ts";
 import * as methodCancelByCloid from "../../../src/api/exchange/_methods/cancelByCloid.ts";
 import * as methodCDeposit from "../../../src/api/exchange/_methods/cDeposit.ts";
+import * as methodCDeposit2 from "../../../src/api/exchange/_methods/cDeposit2.ts";
 import * as methodClaimRewards from "../../../src/api/exchange/_methods/claimRewards.ts";
 import * as methodConvertToMultiSigUser from "../../../src/api/exchange/_methods/convertToMultiSigUser.ts";
 import * as methodCreateSubAccount from "../../../src/api/exchange/_methods/createSubAccount.ts";
@@ -269,6 +271,7 @@ const REEXPORT_MODULES: readonly {
     methodMod: methodBorrowLend,
   },
   { file: "cDeposit.ts", builderName: "buildCDeposit", actionMod: actionCDeposit, methodMod: methodCDeposit },
+  { file: "cDeposit2.ts", builderName: "buildCDeposit2", actionMod: actionCDeposit2, methodMod: methodCDeposit2 },
   {
     file: "cSignerAction.ts",
     builderName: "buildCSignerAction",
@@ -546,7 +549,7 @@ describe("src/actions module re-exports & type-only modules", () => {
       ...REEXPORT_MODULES.map((m) => m.file),
     ].sort();
     expect(checked).toEqual(onDisk);
-    expect(onDisk).toHaveLength(70);
+    expect(onDisk).toHaveLength(71);
   });
 
   test("core src/actions modules re-export expected symbols through src/actions/mod.ts", () => {
@@ -563,8 +566,8 @@ describe("src/actions module re-exports & type-only modules", () => {
     expect(actionsMod.createOrderBatcher).toBe(actionsOrderBatcher.createOrderBatcher);
   });
 
-  test("all 66 src/actions/<op>.ts re-exports match src/api/exchange/_methods/<op>.ts and src/actions/mod.ts", () => {
-    expect(REEXPORT_MODULES).toHaveLength(66);
+  test("all 67 src/actions/<op>.ts re-exports match src/api/exchange/_methods/<op>.ts and src/actions/mod.ts", () => {
+    expect(REEXPORT_MODULES).toHaveLength(67);
     const modRecord = actionsMod as Record<string, unknown>;
     for (const { builderName, actionMod, methodMod } of REEXPORT_MODULES) {
       expect(Object.keys(actionMod)).toEqual([builderName]);
@@ -599,7 +602,7 @@ describe("src/actions module re-exports & type-only modules", () => {
 });
 
 // ============================================================
-// 2. Every `build*` function (all 66 builders)
+// 2. Every `build*` function (all 67 builders)
 // ============================================================
 
 interface BuilderCase {
@@ -695,6 +698,12 @@ const BUILDER_CASES: readonly BuilderCase[] = [
     kind: "user",
     nonceField: "nonce",
     build: () => actionsMod.buildCDeposit({ wei: 1 }),
+  },
+  {
+    name: "buildCDeposit2",
+    expectedType: "cDeposit2",
+    kind: "l1",
+    build: () => actionsMod.buildCDeposit2({ wei: 1 }),
   },
   {
     name: "buildCSignerAction",
@@ -1130,14 +1139,14 @@ const BUILDER_CASES: readonly BuilderCase[] = [
   },
 ];
 
-describe("all 66 canonical action builders", () => {
+describe("all 67 canonical action builders", () => {
   test("BUILDER_CASES covers every build* export in src/actions/mod.ts", () => {
     const exportedBuilders = Object.keys(actionsMod)
       .filter((k) => k.startsWith("build"))
       .sort();
     const testedBuilders = BUILDER_CASES.map((c) => c.name).sort();
     expect(testedBuilders).toEqual(exportedBuilders);
-    expect(testedBuilders).toHaveLength(66);
+    expect(testedBuilders).toHaveLength(67);
   });
 
   for (const entry of BUILDER_CASES) {

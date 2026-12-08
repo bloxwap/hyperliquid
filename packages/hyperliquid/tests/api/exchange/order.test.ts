@@ -1,8 +1,8 @@
 import { ApiRequestError } from "@bloxwap/hyperliquid";
-import { type OrderParameters, OrderRequest, order } from "@bloxwap/hyperliquid/api/exchange";
+import { buildOrder, type OrderParameters, OrderRequest, order } from "@bloxwap/hyperliquid/api/exchange";
 import { formatPrice, formatSize } from "@bloxwap/hyperliquid/utils";
 import * as v from "valibot";
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { assertRejects, assertThrows } from "@jsr/std__assert";
 import { ValidationError } from "@bloxwap/hyperliquid";
 import type { IRequestTransport } from "@bloxwap/hyperliquid";
@@ -122,7 +122,13 @@ runTest({
 
     const data = await Promise.all(params.map((p) => exchClient.order(p)));
 
-    schemaCoverage(paramsSchema, [...params, priorityParam]);
+    schemaCoverage(
+      paramsSchema,
+      [...params, priorityParam],
+      [
+        "#/properties/builder/properties/s", // sub-builder splits require an additional existing user on testnet
+      ],
+    );
     schemaCoverage(responseSchema, data, [
       "#/properties/response/properties/data/properties/statuses/items/anyOf/2", // "waitingForFill"
     ]);
@@ -163,6 +169,89 @@ describe("order (offline)", () => {
       () => order({ transport, wallet }, { orders: baseOrders, grouping: { p: 100_000_001 } }),
       ValidationError,
       "Invalid value",
+    );
+  });
+
+  test("builder.s validates up to 5 sub-builders with positive shares summing to <= 100000", async () => {
+    const transport: IRequestTransport = {
+      isTestnet: true,
+      request: () => Promise.reject(new Error("validation passed")),
+    };
+    const b = "0x0000000000000000000000000000000000000001" as const;
+    const sub = (n: number) => `0x000000000000000000000000000000000000000${n}` as const;
+
+    // Valid: 5 sub-builders summing to 100% (100_000) with mixed-case address normalized to lowercase.
+    const fiveSubs = [
+      { b: "0xABCDEF0000000000000000000000000000000002" as const, s: 20_000 },
+      { b: sub(3), s: 20_000 },
+      { b: sub(4), s: 20_000 },
+      { b: sub(5), s: 20_000 },
+      { b: sub(6), s: 20_000 },
+    ];
+    await assertRejects(
+      () => order({ transport, wallet }, { orders: baseOrders, builder: { b, f: 10, s: fiveSubs } }),
+      Error,
+      "validation passed",
+    );
+
+    const canonical = buildOrder({
+      orders: baseOrders,
+      builder: { b, f: 10, s: [{ s: 50_000, b: "0xABCDEF0000000000000000000000000000000002" }] },
+    });
+    expect(canonical.payload.builder).toEqual({
+      b,
+      f: 10,
+      s: [{ b: "0xabcdef0000000000000000000000000000000002", s: 50_000 }],
+    });
+    expect(Object.keys((canonical.payload.builder as { s: object[] }).s[0]!)).toEqual(["b", "s"]);
+
+    // Invalid: empty sub-builder list.
+    assertThrows(
+      () => order({ transport, wallet }, { orders: baseOrders, builder: { b, f: 10, s: [] } }),
+      ValidationError,
+      "Invalid length",
+    );
+    // Invalid: more than 5 sub-builders.
+    assertThrows(
+      () =>
+        order(
+          { transport, wallet },
+          { orders: baseOrders, builder: { b, f: 10, s: [2, 3, 4, 5, 6, 7].map((n) => ({ b: sub(n), s: 10_000 })) } },
+        ),
+      ValidationError,
+      "Invalid length",
+    );
+    // Invalid: zero share.
+    assertThrows(
+      () => order({ transport, wallet }, { orders: baseOrders, builder: { b, f: 10, s: [{ b: sub(2), s: 0 }] } }),
+      ValidationError,
+      "Invalid value",
+    );
+    // Invalid: single share > 100_000.
+    assertThrows(
+      () => order({ transport, wallet }, { orders: baseOrders, builder: { b, f: 10, s: [{ b: sub(2), s: 100_001 }] } }),
+      ValidationError,
+      "Invalid value",
+    );
+    // Invalid: combined shares exceed 100_000.
+    assertThrows(
+      () =>
+        order(
+          { transport, wallet },
+          {
+            orders: baseOrders,
+            builder: {
+              b,
+              f: 10,
+              s: [
+                { b: sub(2), s: 60_000 },
+                { b: sub(3), s: 40_001 },
+              ],
+            },
+          },
+        ),
+      ValidationError,
+      "Sub-builder shares must sum to at most 100000",
     );
   });
 });

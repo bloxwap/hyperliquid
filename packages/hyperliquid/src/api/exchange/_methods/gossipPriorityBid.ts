@@ -17,8 +17,8 @@ export const GossipPriorityBidRequest = /* @__PURE__ */ (() => {
     action: v.object({
       /** Type of action. */
       type: v.literal("gossipPriorityBid"),
-      /** Auction slot identifier (`0` or `1`). Lower-indexed slots are strictly prioritized over higher ones. */
-      slotId: v.pipe(UnsignedInteger, v.maxValue(1)),
+      /** Auction slot identifier (`0`, `1`, or `2`). Lower-indexed slots are strictly prioritized over higher ones. */
+      slotId: v.pipe(UnsignedInteger, v.maxValue(2)),
       /** IP address (IPv4 or IPv6) that should be prioritized. Any address may bid on behalf of any IP. */
       ip: v.pipe(v.string(), v.ip()),
       /** Max gas in wei (`1 HYPE = 10^8 wei`) charged from spot balance. Min auction price is `0.1 HYPE`. */

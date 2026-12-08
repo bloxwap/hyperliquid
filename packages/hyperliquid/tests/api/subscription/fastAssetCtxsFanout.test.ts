@@ -423,3 +423,78 @@ test("SDK tracking layers forward method retirement to their shared decoder", as
   for (const callback of callbacks) callback(new CustomEvent("fastAssetCtxs", { detail: data(1) }));
   expect(observed).toEqual(["raw"]);
 });
+
+test("stream FIFO compacts cleanly across >64 queued frames while preserving arrival order", async () => {
+  installMockWebSocket();
+  _setForceStreamDecompressForTests(true);
+  const transport = createTransport();
+  try {
+    await transport.ready();
+    const client = new SubscriptionClient({ transport });
+    const observed: number[] = [];
+    await client.fastAssetCtxs((event) => {
+      observed.push(Number(event.COIN.markPx));
+    });
+    const socket = lastMockWebSocket();
+    const total = 75;
+    for (let i = 0; i < total; i++) {
+      socket.serverSend({ channel: "fastAssetCtxs", data: data(i) });
+    }
+    const deadline = performance.now() + 5_000;
+    while (observed.length < total && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(observed).toEqual(Array.from({ length: total }, (_, i) => i));
+  } finally {
+    transport.close();
+    _setForceStreamDecompressForTests(false);
+    restoreWebSocket();
+  }
+});
+
+test("queued multi-recipient frame skips decoding when all captured leases retire while a late lease remains", async () => {
+  installMockWebSocket();
+  _setForceStreamDecompressForTests(true);
+  const transport = createTransport();
+  const parse = JSON.parse;
+  let decodes = 0;
+  const spy = spyOn(JSON, "parse").mockImplementation((text: string) => {
+    if (text.startsWith('{"COIN":')) decodes++;
+    return parse(text);
+  });
+  try {
+    await transport.ready();
+    const client = new SubscriptionClient({ transport });
+    const abort1 = new AbortController();
+    const abort2 = new AbortController();
+    const retired: string[] = [];
+    const late: string[] = [];
+    await client.fastAssetCtxs((event) => retired.push(event.COIN.markPx!), { signal: abort1.signal });
+    await client.fastAssetCtxs((event) => retired.push(event.COIN.markPx!), { signal: abort2.signal });
+
+    const socket = lastMockWebSocket();
+    // Captured with targets=[r1, r2]; drain() is deferred by one microtask.
+    socket.serverSend({ channel: "fastAssetCtxs", data: data(1) });
+    // Join r3 synchronously so recipients stays non-empty, then retire both captured leases.
+    const lateSub = client.fastAssetCtxs((event) => late.push(event.COIN.markPx!));
+    abort1.abort();
+    abort2.abort();
+    await lateSub;
+    await drain();
+
+    expect(decodes).toBe(0);
+    expect(retired).toEqual([]);
+    expect(late).toEqual([]);
+
+    // Subsequent frame is decoded and delivered to the late lease.
+    socket.serverSend({ channel: "fastAssetCtxs", data: data(2) });
+    await drain();
+    expect(decodes).toBe(1);
+    expect(late).toEqual(["2"]);
+  } finally {
+    spy.mockRestore();
+    transport.close();
+    _setForceStreamDecompressForTests(false);
+    restoreWebSocket();
+  }
+});

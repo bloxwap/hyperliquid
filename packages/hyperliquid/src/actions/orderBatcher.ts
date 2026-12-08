@@ -53,6 +53,18 @@ function orderClass(order: OrderParameters["orders"][number], priority: boolean)
   return tif === "Alo" ? "alo" : "other";
 }
 
+function formatBuilderKey(builder: OrderRequest["action"]["builder"]): string {
+  if (builder === undefined) return "";
+  let key = `${builder.b}:${builder.f}`;
+  if (builder.s !== undefined) {
+    for (let i = 0; i < builder.s.length; i++) {
+      const sub = builder.s[i]!;
+      key += `,${sub.b}:${sub.s}`;
+    }
+  }
+  return key;
+}
+
 /** Queue limits and scheduling. */
 export interface OrderBatcherOptions {
   /** Maximum queued plus in-flight orders. Default: 1000. */
@@ -91,7 +103,7 @@ export class OrderBatcher {
   private readonly _maxBatch: number;
   private readonly _interval: number;
   private readonly _config: ExchangeConfig;
-  private readonly _queue: Entry[] = [];
+  private readonly _queue: Set<Entry> = new Set();
   /** Compatible queued counts avoid a full backlog scan on every enqueue. */
   private readonly _queuedByKey = new Map<string, number>();
   private readonly _active = new Set<Entry>();
@@ -160,7 +172,7 @@ export class OrderBatcher {
           ? cls
           : typeof vaultAddress === "string" && vaultAddress.includes("\0")
             ? JSON.stringify([params.grouping, params.builder, signingOptions, cls])
-            : `${typeof params.grouping === "string" ? params.grouping : `p:${params.grouping.p}`}\0${params.builder ? `${params.builder.b}:${params.builder.f}` : ""}\0${vaultAddress ?? ""}\0${resolvedExpiresAfter ?? ""}\0${cls}`;
+            : `${typeof params.grouping === "string" ? params.grouping : `p:${params.grouping.p}`}\0${formatBuilderKey(params.builder)}\0${vaultAddress ?? ""}\0${resolvedExpiresAfter ?? ""}\0${cls}`;
       return new Promise<OrderOutcome>((resolve, reject) => {
         const entry: Entry = {
           key,
@@ -179,20 +191,18 @@ export class OrderBatcher {
               // Keep capacity occupied until the actual batch settles: server acceptance is unknown.
               this._settle(entry, undefined, signal.reason, true);
             } else {
-              const index = this._queue.indexOf(entry);
-              if (index >= 0) {
-                this._queue.splice(index, 1);
+              if (this._queue.delete(entry)) {
                 this._decrementQueued(entry.key);
               }
               this._settle(entry, undefined, signal.reason);
-              if (this._queue.length === 0) this._clearTimer();
+              if (this._queue.size === 0) this._clearTimer();
             }
           };
           signal.addEventListener("abort", onAbort, { once: true });
           entry.detach = (): void => signal.removeEventListener("abort", onAbort);
         }
         this._active.add(entry);
-        this._queue.push(entry);
+        this._queue.add(entry);
         const queued = (this._queuedByKey.get(key) ?? 0) + 1;
         this._queuedByKey.set(key, queued);
         if (queued >= this._maxBatch) this._dispatch();
@@ -217,7 +227,7 @@ export class OrderBatcher {
     if (options?.drain === false) {
       const error = new HyperliquidError("Order batcher closed; dispatched orders may already be accepted");
       this._abort.abort(error);
-      this._queue.length = 0;
+      this._queue.clear();
       this._queuedByKey.clear();
       for (const entry of this._active) this._settle(entry, undefined, error);
       return Promise.resolve();
@@ -235,7 +245,7 @@ export class OrderBatcher {
     else this._queuedByKey.set(key, remaining);
   }
   private _armTimer(): void {
-    if (this._timer === undefined && this._queue.length > 0)
+    if (this._timer === undefined && this._queue.size > 0)
       this._timer = this._runtime.setTimeout(() => {
         this._timer = undefined;
         this._dispatch();
@@ -251,9 +261,12 @@ export class OrderBatcher {
   }
   private _dispatch(): void {
     this._clearTimer();
+    if (this._queue.size === 0) return;
     this._queuedByKey.clear();
+    const queued = [...this._queue];
+    this._queue.clear();
     const groups = new Map<string, Entry[]>();
-    for (const entry of this._queue.splice(0)) {
+    for (const entry of queued) {
       let group = groups.get(entry.key);
       if (!group || group.length === this._maxBatch) {
         if (group) this._post(group);

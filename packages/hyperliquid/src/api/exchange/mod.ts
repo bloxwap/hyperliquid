@@ -68,6 +68,7 @@ export * from "./_methods/borrowLend.ts";
 export * from "./_methods/cancel.ts";
 export * from "./_methods/cancelByCloid.ts";
 export * from "./_methods/cDeposit.ts";
+export * from "./_methods/cDeposit2.ts";
 export * from "./_methods/claimRewards.ts";
 export * from "./_methods/convertToMultiSigUser.ts";
 export * from "./_methods/createSubAccount.ts";

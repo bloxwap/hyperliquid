@@ -232,6 +232,40 @@ test("a batch carries the same canonical wire action as one order() call for its
   expect(JSON.stringify(calls[0].action)).toBe(JSON.stringify(buildOrder({ orders, grouping: "na", builder }).payload));
 });
 
+test("builder sub-builder splits share a batch when identical and partition when they differ", async () => {
+  const { config, clock, calls } = harness();
+  const batcher = createOrderBatcher(config, { runtime: clock, flushIntervalMs: 10 });
+  const b = "0x1111111111111111111111111111111111111111" as const;
+  const sub1 = "0x2222222222222222222222222222222222222222" as const;
+  const sub2 = "0x3333333333333333333333333333333333333333" as const;
+  const splitA = { b, f: 10, s: [{ b: sub1, s: 50_000 }] };
+  const splitB = { b, f: 10, s: [{ b: sub1, s: 25_000 }] };
+  const splitC = {
+    b,
+    f: 10,
+    s: [
+      { b: sub1, s: 25_000 },
+      { b: sub2, s: 25_000 },
+    ],
+  };
+
+  const results = [
+    batcher.enqueue(input, { builder: { b, f: 10 } }),
+    batcher.enqueue(input, { builder: splitA }),
+    batcher.enqueue(input, { builder: splitA }),
+    batcher.enqueue(input, { builder: splitB }),
+    batcher.enqueue(input, { builder: splitC }),
+  ];
+  await batcher.flush();
+  await Promise.all(results);
+
+  expect(calls).toHaveLength(4);
+  expect(calls.map((call) => call.action.orders.length)).toEqual([1, 2, 1, 1]);
+  expect(JSON.stringify(calls[1]!.action)).toBe(
+    JSON.stringify(buildOrder({ orders: [input, input], grouping: "na", builder: splitA }).payload),
+  );
+});
+
 test("TP/SL groupings are rejected so independent orders are never linked", async () => {
   const { config, clock, calls } = harness();
   const batcher = createOrderBatcher(config, { runtime: clock });

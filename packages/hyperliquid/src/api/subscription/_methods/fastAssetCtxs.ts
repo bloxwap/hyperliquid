@@ -146,11 +146,46 @@ const DECODERS = new WeakMap<ISubscriptionTransport, Decoder>();
 /** Logged for a nonterminal corrupt frame or throwing listener. */
 const DELIVERY_FAILED = "fastAssetCtxs: failed to deliver an event, continuing with the next one:";
 
+interface QueuedFrame {
+  data: string;
+  targets: Recipient | Recipient[];
+}
+
 function createDecoder(): Decoder {
   const recipients = new Set<Recipient>();
   let sole: Recipient | undefined;
-  let queue = Promise.resolve();
-  let queued = 0;
+  // Flat FIFO drained by a single async loop instead of a per-frame `queue = queue.then(...)`
+  // promise chain: eliminates per-frame promise/closure allocations, releases base64 payloads
+  // immediately before awaiting inflate, and drops the backlog in O(1) when all leases retire.
+  const pending: (QueuedFrame | undefined)[] = [];
+  let head = 0;
+  let draining = false;
+
+  const drain = async (): Promise<void> => {
+    try {
+      while (head < pending.length) {
+        const item = pending[head]!;
+        pending[head++] = undefined;
+        if (head === pending.length) {
+          pending.length = 0;
+          head = 0;
+        } else if (head >= 64) {
+          pending.splice(0, head);
+          head = 0;
+        }
+        // Retired leases must not spend decompression/parse work ahead of live queued frames.
+        if (!hasActiveRecipient(item.targets)) continue;
+        try {
+          fanOut(await decompress(item.data), item.targets);
+        } catch (error) {
+          console.error(DELIVERY_FAILED, error);
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
   return {
     add(recipient: Recipient): void {
       recipients.add(recipient);
@@ -159,6 +194,10 @@ function createDecoder(): Decoder {
     delete(recipient: Recipient): void {
       recipients.delete(recipient);
       sole = recipients.size === 1 ? recipients.values().next().value : undefined;
+      if (recipients.size === 0) {
+        pending.length = 0;
+        head = 0;
+      }
     },
     onFrame: (event: CustomEvent<string>): void => {
       // Capture the recycled shell and current leases synchronously. Later subscribers must
@@ -167,7 +206,7 @@ function createDecoder(): Decoder {
       if (count === 0) return;
       const data = event.detail;
       const targets = count === 1 ? sole! : [...recipients];
-      if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests && queued === 0) {
+      if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests && !draining) {
         try {
           fanOut(decompressSync(data), targets);
         } catch (error) {
@@ -175,18 +214,13 @@ function createDecoder(): Decoder {
         }
         return;
       }
-      queued++;
-      queue = queue.then(async () => {
-        try {
-          // Retired leases must not spend decompression/parse work ahead of live queued frames.
-          if (!hasActiveRecipient(targets)) return;
-          fanOut(await decompress(data), targets);
-        } catch (error) {
-          console.error(DELIVERY_FAILED, error);
-        } finally {
-          queued--;
-        }
-      });
+      pending.push({ data, targets });
+      if (!draining) {
+        draining = true;
+        // Defer the first pop by one microtask so same-turn unsubscribe/abort/close retires
+        // queued frames before decompression starts.
+        queueMicrotask(() => void drain());
+      }
     },
   };
 }

@@ -143,3 +143,72 @@ test("connection guards can be disabled and reservations release idempotently", 
   expect(() => quota.acquireConnection(abort.signal)).toThrow();
   expect(() => sharedQuota({ maxConnections: 0 })).toThrow(TypeError);
 });
+test("blackholed closing sockets release their quota slot after closeTimeout and late close is idempotent", async () => {
+  const quota = sharedQuota({ maxConnections: 1, maxConnectionAttemptsPerMinute: null });
+  const first = transport(quota);
+  transport(quota);
+  expect(Socket.instances.length).toBe(1);
+  expect(quota.connections).toBe(1);
+
+  // Close without finishClose() (simulates a half-open TCP blackhole): slot stays held until closeTimeout (1_000 ms).
+  first.close();
+  clock.advance(999);
+  await settle();
+  expect(Socket.instances.length).toBe(1);
+  expect(quota.connections).toBe(1);
+
+  // At closeTimeout the abandoned slot releases and the queued transport connects immediately.
+  clock.advance(1);
+  await settle();
+  expect(Socket.instances.length).toBe(2);
+  expect(quota.connections).toBe(1);
+
+  // A late OS TCP close event on the abandoned socket must not double-release the active transport's slot.
+  Socket.instances[0].finishClose();
+  await settle();
+  expect(quota.connections).toBe(1);
+});
+test("repeated silent blackholes never exhaust maxConnections when closeTimeout bounds abandoned sockets", async () => {
+  const quota = sharedQuota({ maxConnections: 10, maxConnectionAttemptsPerMinute: null });
+  const active = new WebSocketTransport({
+    url: "wss://test.local/ws",
+    quota,
+    reconnect: { connectionTimeout: null, closeTimeout: 200, reconnectionDelay: 0 },
+    runtime: clock,
+    webSocketFactory: (url) => new Socket(url) as unknown as WebSocket,
+  });
+  transports.push(active);
+  expect(Socket.instances.length).toBe(1);
+
+  // 15 consecutive blackholed reconnects (> maxConnections=10), never calling finishClose().
+  for (let i = 0; i < 15; i++) {
+    active.socket.reconnect();
+    clock.advance(200);
+    await settle();
+  }
+  expect(Socket.instances.length).toBe(16);
+  expect(quota.connections).toBe(1);
+});
+test("closeTimeout: null keeps holding the slot until the underlying close event arrives", async () => {
+  const quota = sharedQuota({ maxConnections: 1, maxConnectionAttemptsPerMinute: null });
+  const first = new WebSocketTransport({
+    url: "wss://test.local/ws",
+    quota,
+    reconnect: { connectionTimeout: null, closeTimeout: null, reconnectionDelay: 0 },
+    runtime: clock,
+    webSocketFactory: (url) => new Socket(url) as unknown as WebSocket,
+  });
+  transports.push(first);
+  transport(quota);
+
+  first.close();
+  clock.advance(60_000);
+  await settle();
+  expect(Socket.instances.length).toBe(1);
+  expect(quota.connections).toBe(1);
+
+  Socket.instances[0].finishClose();
+  await settle();
+  expect(Socket.instances.length).toBe(2);
+  expect(quota.connections).toBe(1);
+});

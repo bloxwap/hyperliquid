@@ -83,6 +83,15 @@ export interface ReconnectingWebSocketOptions {
    */
   connectionTimeout?: number | null;
   /**
+   * Maximum time in ms an abandoned closing socket (from `close()`, `reconnect()`, or a
+   * `connectionTimeout`) may hold its `acquireConnection` quota slot while waiting for the
+   * underlying `"close"` event. Prevents half-open TCP blackholes from exhausting per-IP
+   * connection quotas until OS TCP timeouts expire. Set to `null` to wait indefinitely.
+   *
+   * Default: `1_000`
+   */
+  closeTimeout?: number | null;
+  /**
    * Time in ms a connection must stay open before the retry counter resets.
    *
    * Default: `3_000`
@@ -277,7 +286,7 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
   reconnectOptions: Required<Omit<ReconnectingWebSocketOptions, "acquireConnection" | "runtime" | "webSocketFactory">> &
     Pick<ReconnectingWebSocketOptions, "acquireConnection">;
   private _attemptController: AbortController | undefined;
-  private _releaseConnection: (() => void) | undefined;
+  private _abandonSocket: ((code?: number, reason?: string) => void) | undefined;
   /** Scheduler and jitter source, resolved once at construction. */
   private readonly _runtime: Runtime;
   /** Creates each underlying socket; the global `WebSocket` unless one was injected. */
@@ -338,6 +347,7 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
       maxRetries: Infinity,
       maxEnqueuedMessages: Infinity,
       connectionTimeout: 10_000,
+      closeTimeout: 1_000,
       stableTimeout: 3_000,
       reconnectionDelay: (attempt: number): number => defaultReconnectionDelay(attempt, random),
       shouldReconnect: (): boolean => true,
@@ -402,8 +412,35 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
       return;
     }
 
+    let closeTimer: TimerHandle | undefined;
+    let released = false;
+    const releaseSlot =
+      release === undefined
+        ? undefined
+        : (): void => {
+            if (released) return;
+            released = true;
+            this._runtime.clearTimeout(closeTimer);
+            closeTimer = undefined;
+            release();
+          };
+    const abandon = (code?: number, reason?: string): void => {
+      try {
+        socket.close(code, reason);
+      } catch {
+        releaseSlot?.();
+        return;
+      }
+      if (releaseSlot === undefined || released) return;
+      const closeTimeout = this.reconnectOptions.closeTimeout;
+      if (closeTimeout !== null) {
+        closeTimer = this._runtime.setTimeout(releaseSlot, closeTimeout);
+        (closeTimer as unknown as { unref?: () => void }).unref?.();
+      }
+    };
+
     this._socket = socket;
-    this._releaseConnection = release;
+    this._abandonSocket = abandon;
 
     socket.addEventListener("open", () => {
       if (this._socket !== socket) return;
@@ -431,9 +468,9 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
       this.dispatchEvent(new Event("error"));
     });
     socket.addEventListener("close", (event) => {
-      release?.(); // Also release superseded/closing sockets; their other events are ignored.
+      releaseSlot?.(); // Also release superseded/closing sockets; their other events are ignored.
       if (this._socket !== socket) return;
-      this._releaseConnection = undefined;
+      this._abandonSocket = undefined;
       this._socket = undefined;
       this._runtime.clearTimeout(this._connectionTimer);
       this._connectionTimer = undefined;
@@ -453,14 +490,10 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
       this._connectionTimer = this._runtime.setTimeout(() => {
         this._connectionTimer = undefined;
         if (this._socket !== socket) return;
+        this._abandonSocket = undefined;
         this._socket = undefined;
         // A stuck handshake is a failed attempt; recycle through the normal retry policy.
-        try {
-          socket.close();
-        } catch {
-          release?.();
-          // Already closing/closed — its events are ignored either way.
-        }
+        abandon();
         this._handleClosed(new CloseEvent_("close", { code: 1006, reason: "connection timeout" }));
       }, connectionTimeout);
     }
@@ -505,18 +538,16 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
       return;
     }
 
+    // A clean close is a routine endpoint rotation (Hyperliquid rotates connections
+    // with 1000 "Expired"), not a failure: the first retry of a streak reconnects
+    // directly without waiting on a timer (avoiding 1-4 ms `setTimeout(0)` clamping)
+    // and reconnectionDelay is not consulted at all — a throwing callback must not
+    // break the rotation path. Later attempts keep the configured backoff, so a server
+    // that keeps closing cleanly is not hammered.
+    const immediateRotation = event.code === 1000 && this._retryCount === 0;
     if (failure === undefined && declined) {
       failure = new ReconnectingWebSocketError("RECONNECTION_DECLINED", event);
-    } else if (
-      failure === undefined &&
-      // A clean close is a routine endpoint rotation (Hyperliquid rotates connections
-      // with 1000 "Expired"), not a failure: the first retry of a streak is immediate
-      // (delay stays 0) and reconnectionDelay is not consulted at all — a throwing
-      // callback must not break the rotation path. Later attempts keep the configured
-      // backoff, so a server that keeps closing cleanly is not hammered. No `error`
-      // event accompanies a clean close, so this path stays quiet.
-      !(event.code === 1000 && this._retryCount === 0)
-    ) {
+    } else if (failure === undefined && !immediateRotation) {
       try {
         delay =
           typeof options.reconnectionDelay === "function"
@@ -545,6 +576,10 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
     // reconnected it: the pending retry belongs to a superseded connection plan.
     if (this._abortController.signal.aborted) return;
     if (this._connectGeneration !== generation) return;
+    if (immediateRotation) {
+      void this._connect();
+      return;
+    }
     this._retryTimer = this._runtime.setTimeout(() => {
       this._retryTimer = undefined;
       void this._connect();
@@ -866,17 +901,11 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
     assertValidCloseParams(code, reason);
     if (this._abortController.signal.aborted) return;
 
-    const socket = this._socket;
-    if (socket !== undefined) {
-      const release = this._releaseConnection;
-      this._releaseConnection = undefined;
+    if (this._socket !== undefined) {
+      const abandon = this._abandonSocket;
+      this._abandonSocket = undefined;
       this._socket = undefined; // its events are ignored from here on
-      try {
-        socket.close(code, reason);
-      } catch {
-        release?.();
-        // Already closing/closed.
-      }
+      abandon?.(code, reason);
     }
 
     this._terminate(
@@ -905,10 +934,9 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
     this._runtime.clearTimeout(this._retryTimer);
     this._retryTimer = undefined;
 
-    const socket = this._socket;
-    if (socket !== undefined) {
-      const release = this._releaseConnection;
-      this._releaseConnection = undefined;
+    if (this._socket !== undefined) {
+      const abandon = this._abandonSocket;
+      this._abandonSocket = undefined;
       this._socket = undefined; // its events are ignored from here on
       this._runtime.clearTimeout(this._connectionTimer);
       this._connectionTimer = undefined;
@@ -917,12 +945,7 @@ export class ReconnectingWebSocket extends EventTarget implements WebSocket {
       // Close before dispatching the synthetic close: a close listener that terminates the
       // instance (e.g. transport.close()) aborts the rest of this method, and the abandoned
       // socket must not be left open when that happens.
-      try {
-        socket.close(code, reason);
-      } catch {
-        release?.();
-        // Already closing/closed.
-      }
+      abandon?.(code, reason);
       // Consumers observe the drop exactly like a server close, except it never counts as a retry.
       const generation = this._connectGeneration;
       this._dispatchClose(new CloseEvent_("close", { code: code ?? 1000, reason: reason ?? "", wasClean: true }));

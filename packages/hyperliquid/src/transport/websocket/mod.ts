@@ -137,6 +137,14 @@ export const MAINNET_RPC_WS_URL = "wss://rpc.hyperliquid.xyz/ws";
 /** Testnet RPC WebSocket URL. */
 export const TESTNET_RPC_WS_URL = "wss://rpc.hyperliquid-testnet.xyz/ws";
 
+/** Pending caller awaiting {@linkcode WebSocketTransport.ready}. */
+interface ReadyWaiter {
+  resolve: () => void;
+  reject: (reason?: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+
 /**
  * WebSocket transport for the Hyperliquid API.
  *
@@ -206,6 +214,10 @@ export class WebSocketTransport implements IRequestTransport<"info" | "exchange"
   private readonly _hlEvents: HyperliquidEventTarget;
   private readonly _dispatcher: WebSocketDispatcher;
   private readonly _subscriptionManager: WebSocketSubscriptionManager;
+  private readonly _readyWaiters: Set<ReadyWaiter> = new Set();
+  private _readyListening = false;
+  private readonly _onReadyOpen: () => void;
+  private readonly _onReadyTerminated: () => void;
 
   /**
    * Creates the transport and immediately starts connecting.
@@ -252,6 +264,35 @@ export class WebSocketTransport implements IRequestTransport<"info" | "exchange"
       options?.resubscribe ?? true,
       this.quota,
     );
+
+    // One shared pair of socket listeners fans out to all concurrent `ready()` callers and
+    // detaches as soon as the waiter set empties, avoiding per-caller AbortController and
+    // EventTarget listener churn during startup and reconnect bursts.
+    this._onReadyOpen = (): void => {
+      this._detachReadyListeners();
+      const waiters = [...this._readyWaiters];
+      this._readyWaiters.clear();
+      for (const waiter of waiters) {
+        if (waiter.onAbort !== undefined) waiter.signal!.removeEventListener("abort", waiter.onAbort);
+        waiter.resolve();
+      }
+    };
+    this._onReadyTerminated = (): void => {
+      this._detachReadyListeners();
+      const waiters = [...this._readyWaiters];
+      this._readyWaiters.clear();
+      const reason = this.socket.terminationSignal.reason;
+      for (const waiter of waiters) {
+        if (waiter.onAbort !== undefined) waiter.signal!.removeEventListener("abort", waiter.onAbort);
+        waiter.reject(new WebSocketRequestError("Failed to establish WebSocket connection", { cause: reason }));
+      }
+    };
+  }
+
+  private _detachReadyListeners(): void {
+    this._readyListening = false;
+    this.socket.removeEventListener("open", this._onReadyOpen);
+    this.socket.terminationSignal.removeEventListener("abort", this._onReadyTerminated);
   }
 
   /**
@@ -358,31 +399,38 @@ export class WebSocketTransport implements IRequestTransport<"info" | "exchange"
    * ```
    */
   ready(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(
+        new WebSocketRequestError("Waiting for the connection was aborted", { cause: signal.reason }),
+      );
+    }
+    if (this.socket.terminationSignal.aborted) {
+      return Promise.reject(
+        new WebSocketRequestError("Failed to establish WebSocket connection", {
+          cause: this.socket.terminationSignal.reason,
+        }),
+      );
+    }
+    if (this.socket.readyState === ReconnectingWebSocket.OPEN) return Promise.resolve();
+
     return new Promise((resolve, reject) => {
-      const failTerminated = (): void =>
-        reject(
-          new WebSocketRequestError("Failed to establish WebSocket connection", {
-            cause: this.socket.terminationSignal.reason,
-          }),
-        );
-      const failAborted = (): void =>
-        reject(new WebSocketRequestError("Waiting for the connection was aborted", { cause: signal?.reason }));
-
-      if (signal?.aborted) return failAborted();
-      if (this.socket.terminationSignal.aborted) return failTerminated();
-      if (this.socket.readyState === ReconnectingWebSocket.OPEN) return resolve();
-
-      const done = new AbortController();
-      const settle = (fn: () => void): (() => void) => {
-        return (): void => {
-          done.abort();
-          fn();
+      const waiter: ReadyWaiter = { resolve, reject };
+      if (signal !== undefined) {
+        const onAbort = (): void => {
+          this._readyWaiters.delete(waiter);
+          if (this._readyWaiters.size === 0) this._detachReadyListeners();
+          reject(new WebSocketRequestError("Waiting for the connection was aborted", { cause: signal.reason }));
         };
-      };
-
-      this.socket.addEventListener("open", settle(resolve), { signal: done.signal });
-      this.socket.terminationSignal.addEventListener("abort", settle(failTerminated), { signal: done.signal });
-      signal?.addEventListener("abort", settle(failAborted), { signal: done.signal });
+        waiter.signal = signal;
+        waiter.onAbort = onAbort;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this._readyWaiters.add(waiter);
+      if (!this._readyListening) {
+        this._readyListening = true;
+        this.socket.addEventListener("open", this._onReadyOpen);
+        this.socket.terminationSignal.addEventListener("abort", this._onReadyTerminated);
+      }
     });
   }
 

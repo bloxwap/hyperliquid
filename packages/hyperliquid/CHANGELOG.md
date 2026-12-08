@@ -2,6 +2,55 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.11.0 - 2026-12-08
+
+### Added
+
+- Multi-upstream and low-latency transport primitives exported from `@bloxwap/hyperliquid` and
+  `@bloxwap/hyperliquid/transport`:
+  - `SplitTransport` for routing `info`, `exchange`, `explorer`, and per-`info`-type overrides (with optional
+    `fallbackOnError`) across independent transports.
+  - `HedgedTransport` for adaptive EWMA latency ranking, circuit breaking, read tail-latency hedging with losing-arm
+    cancellation, per-upstream endpoint/`infoTypes` scoping, `.stats()` telemetry, and opt-in `exchangePolicy: "race"`
+    with duplicate-nonce hold.
+  - `MultiWebSocketTransport` for active-active racing (monotonic/ring-set deduplication on `l2Book`, `bbo`, `trades`,
+    `orderUpdates`, `userFills`, or custom `dedup` tokens) and 0 ms hot-standby failover on unversioned snapshot
+    channels (`allMids`, `fastAssetCtxs`, `assetCtxs`).
+  - `HttpTransport.warmup()` for zero-weight `HEAD` pre-warming of DNS, TCP, TLS, and HTTP keep-alive/HTTP/2 pools.
+- `ReconnectingWebSocketOptions.closeTimeout` (default `1_000` ms) to release `WebSocketQuota` slots stuck on
+  half-open / TCP-blackholed sockets.
+- `cDeposit2` L1 exchange action (`ExchangeClient.cDeposit2`, `@bloxwap/hyperliquid/api/exchange/cDeposit2`,
+  `@bloxwap/hyperliquid/actions/cDeposit2`) for agent-wallet staking deposits.
+- Sub-builder fee sharing (`builder.s`) on `order` (up to 5 sub-builders in `0.001%` share units summing to at most
+  `100_000`).
+- `gossipPriorityBid` now supports `slotId` `0`, `1`, or `2`.
+
+### Performance
+
+- `WebSocketTransport.ready()` fans in concurrent callers over a single shared socket listener pair (~20x faster under
+  500 concurrent waiters).
+- Clean server `1000` WebSocket rotations reconnect immediately without a `setTimeout(..., 0)` timer clamp.
+- `WebSocketDispatcher` parses and redacts `error.request` lazily on first read (~2.2x faster disconnect fan-out on
+  in-flight signed posts).
+- `HyperliquidEventTarget` expands its listened-channel prefix cache to a 64-slot direct-mapped table for interleaved
+  multi-channel firehoses.
+- `TimeoutWheel` switches to an indexed binary min-heap for O(log N) mixed-deadline scheduling and tombstone-free
+  cancellation (~30% faster under 1,000 mixed deadlines).
+- `OrderBatcher` switches its pending queue to a `Set` for O(1) pre-dispatch aborts (~16% faster under burst aborts).
+- `HttpTransport` fast-paths auto-retried `429` responses in-loop without `response.clone()`, error allocation, or
+  request redaction.
+- `fastAssetCtxs` stream fallback drains via a flat FIFO async loop instead of a per-frame promise chain, dropping
+  retired backlogs in O(1).
+- Additional micro-optimizations across `MsgpackWriter`, `fastDigest`, `InfoCacheTransport` expiry heap,
+  `exchangeWireJSON`, and `SymbolConverter`.
+
+### Fixed
+
+- Repeated silent TCP blackholes no longer exhaust `WebSocketQuota.maxConnections` and permanently deadlock
+  reconnection.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.10.0...v0.11.0
+
 ## 0.10.0 - 2026-12-03
 
 ### Performance

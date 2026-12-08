@@ -48,7 +48,7 @@ yarn add @bloxwap/hyperliquid
 
 ## Release status
 
-`0.10.0` is an early developer preview; expect breaking changes before `1.0`.
+`0.11.0` is an early developer preview; expect breaking changes before `1.0`.
 
 ## Usage
 

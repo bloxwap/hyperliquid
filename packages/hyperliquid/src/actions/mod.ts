@@ -10,6 +10,7 @@ export * from "./authorizeAqav2Role.ts";
 export * from "./batchModify.ts";
 export * from "./borrowLend.ts";
 export * from "./cDeposit.ts";
+export * from "./cDeposit2.ts";
 export * from "./cSignerAction.ts";
 export * from "./cValidatorAction.ts";
 export * from "./cWithdraw.ts";

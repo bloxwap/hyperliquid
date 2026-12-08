@@ -20,6 +20,7 @@ import { delay, resolveRuntime, systemRuntime } from "../../src/transport/runtim
 import { WebSocketDispatcher, WebSocketRequestError } from "../../src/transport/websocket/_dispatcher.ts";
 import { HyperliquidEventTarget } from "../../src/transport/websocket/_events.ts";
 import { WebSocketQuota } from "../../src/transport/websocket/_quota.ts";
+import { WebSocketTransport } from "../../src/transport/websocket/mod.ts";
 import {
   ReconnectingWebSocket,
   type ReconnectingWebSocketError,
@@ -156,6 +157,32 @@ describe("_abort.ts coverage", () => {
     expect(handle.reason).toBeInstanceOf(Error);
     expect(handle.reason).toBe(handle.reason);
     handle.cancel();
+  });
+
+  test("TimeoutWheel mid-heap cancel sifts replacement up when last leaf precedes replaced parent", () => {
+    const clock = new FakeRuntime();
+    const wheel = new TimeoutWheel(clock);
+    const fired: string[] = [];
+    const add = (label: string, ms: number) => {
+      const c = new AbortController();
+      c.signal.addEventListener("abort", () => fired.push(label));
+      return wheel.schedule(c, ms);
+    };
+    // Heap indices: 0(10), 1(50), 2(20), 3(60), 4(70), 5(25), 6(30), 7(80), 8(90), 9(15?) ->
+    // Build a heap where index 4 has parent index 1 (50), and the last leaf has deadline < 50:
+    // 0:10, 1:50, 2:20, 3:60, 4:70, 5:25, 6:30 -> cancelling index 4 swaps with index 6 (30 < parent 50) -> sifts UP!
+    add("10", 10);
+    add("50", 50);
+    add("20", 20);
+    add("60", 60);
+    const h70 = add("70", 70);
+    add("25", 25);
+    add("30", 30);
+
+    h70.cancel();
+    clock.advance(100);
+    expect(fired).toEqual(["10", "20", "25", "30", "50", "60"]);
+    expect(clock.pendingTimers).toBe(0);
   });
 });
 
@@ -542,6 +569,57 @@ describe("websocket/_dispatcher.ts coverage", () => {
       expect((err as WebSocketRequestError).request).toEqual(expected);
       socket.terminate();
     }
+  });
+
+  test("lazy frameError request getter caches once materialized and supports direct overwrite via setter", async () => {
+    const socket = new MockWebSocket() as unknown as ReconnectingWebSocket & MockWebSocket;
+    const events = new HyperliquidEventTarget(socket);
+    const dispatcher = new WebSocketDispatcher(socket, events, 5_000);
+
+    const p1 = dispatcher.request("post", { type: "allMids" }).catch((e: unknown) => e);
+    const p2 = dispatcher.request("post", { type: "meta" }).catch((e: unknown) => e);
+    socket.disconnect();
+
+    const err1 = (await p1) as WebSocketRequestError;
+    const err2 = (await p2) as WebSocketRequestError;
+
+    // First read materializes & replaces getter with plain own data property; repeat read returns same object.
+    const snap1 = err1.request;
+    expect(snap1).toEqual({ type: "allMids" });
+    expect(err1.request).toBe(snap1);
+
+    // Writing before reading exercises the setter and drops the closed-over frame cleanly.
+    err2.request = { custom: true };
+    expect(err2.request).toEqual({ custom: true });
+    socket.terminate();
+  });
+});
+
+describe("websocket/mod.ts ready() fan-in coverage", () => {
+  test("shared ready() fan-in rejects all pending waiters (with and without signals) on termination and detaches on sole abort", async () => {
+    const clock = new FakeRuntime();
+    const transport = new WebSocketTransport({
+      url: "wss://test.invalid",
+      runtime: clock,
+      quota: new WebSocketQuota({ runtime: clock }),
+      webSocketFactory: () => new FakeSocket() as unknown as WebSocket,
+    });
+
+    // Sole waiter aborts -> detaches shared listeners cleanly.
+    const soleAbort = new AbortController();
+    const sole = transport.ready(soleAbort.signal);
+    soleAbort.abort(new Error("sole-cancel"));
+    await expect(sole).rejects.toThrow("Waiting for the connection was aborted");
+
+    // Two concurrent waiters (one with signal, one without) -> both reject when transport closes before open.
+    const waiterSignal = new AbortController();
+    const w1 = transport.ready(waiterSignal.signal);
+    const w2 = transport.ready();
+    transport.close();
+    await expect(w1).rejects.toThrow("Failed to establish WebSocket connection");
+    await expect(w2).rejects.toThrow("Failed to establish WebSocket connection");
+    // Aborting the signal afterward must be a no-op (listener was detached on termination).
+    waiterSignal.abort(new Error("late-abort"));
   });
 });
 
