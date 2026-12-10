@@ -172,6 +172,35 @@ const CASES: MethodCase[] = [
     misses: [{ dex: "", user: USER, clearinghouseState: CLEARINGHOUSE_STATE }],
   },
   {
+    // Normalization: `s`/`m` default to null when omitted.
+    name: "l2",
+    subscribe: (client, listener, options) => client.l2({ c: "ETH" }, listener, options),
+    invalid: [
+      (client) => client.l2({ c: 123 } as never, () => {}),
+      (client) => client.l2({ c: "ETH", s: 1 } as never, () => {}),
+      (client) => client.l2({ c: "ETH", s: 6 } as never, () => {}),
+      (client) => client.l2({ c: "ETH", s: "3" } as never, () => {}),
+      (client) => client.l2({ c: "ETH", m: 1 } as never, () => {}),
+      (client) => client.l2({ c: "ETH", m: 3 } as never, () => {}),
+    ],
+    channel: "l2",
+    payload: { type: "l2", c: "ETH", s: null, m: null },
+    match: { s: { coin: "ETH", time: 1, levels: [[], []] } },
+    misses: [{ s: { coin: "BTC", time: 1, levels: [[], []] } }, { u: { c: "BTC", t: 1, l: [[], []], r: [[], []] } }],
+  },
+  {
+    name: "l2 (s + m)",
+    subscribe: (client, listener, options) => client.l2({ c: "ETH", s: 5, m: 2 }, listener, options),
+    invalid: [],
+    channel: "l2",
+    payload: { type: "l2", c: "ETH", s: 5, m: 2 },
+    match: { u: { c: "ETH", t: 1, l: [[{ p: "100", s: "1" }], []], r: [[], []], s: "0.1" } },
+    misses: [
+      { s: { coin: "BTC", time: 1, levels: [[], []], spread: "1" } },
+      { u: { c: "BTC", t: 1, l: [[], []], r: [[], []], s: "1" } },
+    ],
+  },
+  {
     // Normalization: `nSigFigs`/`mantissa` default to null when omitted.
     name: "l2Book",
     subscribe: (client, listener, options) => client.l2Book({ coin: "ETH" }, listener, options),
@@ -883,4 +912,54 @@ describe("fastAssetCtxs", () => {
       }
     },
   );
+});
+
+// =============================================================
+// l2 (snapshots, uncompressed diffs, and compressed diffs)
+// =============================================================
+
+describe("l2", () => {
+  test("delivers snapshots, uncompressed diffs, and decompressed diffs in order and filters by coin", async () => {
+    const transport = new MockSubscriptionTransport();
+    const client = new SubscriptionClient({ transport });
+    const received: unknown[] = [];
+    await client.l2({ c: "ETH", s: 5, m: 2 }, (data) => received.push(data));
+
+    const snapshot = { s: { coin: "ETH", time: 1, levels: [[{ px: "3000", sz: "1", n: 2 }], []], spread: "0.1" } };
+    const uncompressed = { u: { c: "ETH", t: 2, l: [[{ p: "3000", s: "2" }], []], r: [[], []], s: "0.1" } };
+    const compressedDiff = { c: "ETH", t: 3, l: [[], [{ p: "3000.1", s: "4" }]], r: [[0], []], s: "0.1" };
+    const otherCompressed = { c: "BTC", t: 4, l: [[], []], r: [[], []] };
+
+    transport.emit(snapshot);
+    transport.emit({ s: { coin: "BTC", time: 1, levels: [[], []] } });
+    transport.emit(uncompressed);
+    transport.emit({ u: { c: "BTC", t: 2, l: [[], []], r: [[], []] } });
+    transport.emit({ c: await compressToBase64(otherCompressed) });
+    transport.emit({ c: await compressToBase64(compressedDiff) });
+    transport.emit(null);
+    transport.emit({ unknown: true });
+
+    expect(received).toEqual([snapshot, uncompressed, { u: compressedDiff }]);
+  });
+
+  test("undecodable or malformed compressed frames are logged and skipped without killing delivery", async () => {
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const transport = new MockSubscriptionTransport();
+      const client = new SubscriptionClient({ transport });
+      const received: unknown[] = [];
+      await client.l2({ c: "ETH" }, (data) => received.push(data));
+
+      const validDiff = { c: "ETH", t: 5, l: [[], []], r: [[], []] };
+      transport.emit({ c: "%%%not-base64%%%" });
+      transport.emit({ c: await compressToBase64(null) });
+      transport.emit({ c: await compressToBase64({ missingCoin: true }) });
+      transport.emit({ c: await compressToBase64(validDiff) });
+
+      expect(received).toEqual([{ u: validDiff }]);
+      expect(errorSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

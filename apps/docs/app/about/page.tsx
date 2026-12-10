@@ -1,20 +1,20 @@
-import { HomeLayout } from "fumadocs-ui/layouts/home";
 import type { Metadata } from "next";
+import { HomeLayout } from "@/components/home-layout";
 import { SiteFooter } from "@/components/site-footer";
-import { baseOptions } from "@/lib/layout.shared";
-import { siteUrl } from "@/lib/social";
+import { siteName, socialMetadata } from "@/lib/social";
+
+const description =
+  "About the Bloxwap Hyperliquid SDK: an open-source, fully typed TypeScript client for the Hyperliquid API, maintained by Bloxwap, Inc.";
 
 export const metadata: Metadata = {
+  ...socialMetadata("/about/", `About · ${siteName}`, description, "/"),
   title: "About",
-  description:
-    "About the Bloxwap Hyperliquid SDK: an open-source, fully typed TypeScript client for the Hyperliquid API, maintained by Bloxwap, Inc.",
-  alternates: { canonical: new URL("about/", siteUrl).href },
 };
 
 export default function AboutPage() {
   return (
-    <HomeLayout {...baseOptions()} className="min-h-dvh">
-      <main className="landing prose trust-page">
+    <HomeLayout>
+      <main id="main-content" className="landing prose trust-page" tabIndex={-1}>
         <h1>About the Hyperliquid SDK</h1>
         <p>
           The Hyperliquid SDK (<code>@bloxwap/hyperliquid</code>) is an open-source TypeScript and JavaScript client for

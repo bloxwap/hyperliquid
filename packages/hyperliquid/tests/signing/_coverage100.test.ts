@@ -48,7 +48,8 @@ import {
 const ORIGINAL_VIEM_ACCOUNTS = { ...originalViemAccounts };
 const ORIGINAL_NOBLE_SECP256K1 = { ...originalNobleSecp256k1 };
 
-const TEST_KEY = "0x822e9959e022b78423eb653a62ea0020cd283e71a2a8133a6ff2aeffaf373cff" as const;
+// Default Foundry/Anvil account #0 (0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266).
+const ANVIL_ACCOUNT_0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as const;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 const VALID_SIG_HEX = `0x${"11".repeat(32)}${"22".repeat(32)}1b` as const;
 const VALID_SIG: Signature = {
@@ -293,7 +294,7 @@ describe("src/signing/_privateKeyWallet.ts coverage", () => {
           signRecoverable: real.signRecoverable,
         }),
       );
-      await expect(preloadPrivateKeyWallet(createPrivateKeyWallet(TEST_KEY))).rejects.toThrow(
+      await expect(preloadPrivateKeyWallet(createPrivateKeyWallet(ANVIL_ACCOUNT_0))).rejects.toThrow(
         "Failed to derive the public key from the private key",
       );
 
@@ -304,7 +305,7 @@ describe("src/signing/_privateKeyWallet.ts coverage", () => {
           signRecoverable: real.signRecoverable,
         }),
       );
-      await expect(preloadPrivateKeyWallet(createPrivateKeyWallet(TEST_KEY))).rejects.toThrow(
+      await expect(preloadPrivateKeyWallet(createPrivateKeyWallet(ANVIL_ACCOUNT_0))).rejects.toThrow(
         "Failed to derive the public key from the private key",
       );
     } finally {
@@ -327,7 +328,7 @@ describe("src/signing/_privateKeyWallet.ts coverage", () => {
         }),
       );
 
-      const wallet = createPrivateKeyWallet(TEST_KEY);
+      const wallet = createPrivateKeyWallet(ANVIL_ACCOUNT_0);
       await preloadPrivateKeyWallet(wallet);
       const signer = (wallet as unknown as PrivateKeySignerCarrier)[PRIVATE_KEY_SIGNER]!;
 
@@ -356,7 +357,7 @@ describe("src/signing/_privateKeyWallet.ts coverage", () => {
         },
       }));
 
-      const wallet = createPrivateKeyWallet(TEST_KEY);
+      const wallet = createPrivateKeyWallet(ANVIL_ACCOUNT_0);
       await expect(signRawDigestBytes({ wallet, digest: () => new Uint8Array(32).fill(0x33) })).rejects.toThrow(
         "@noble/curves returned a signature that cannot be recovered",
       );
@@ -373,7 +374,7 @@ describe("src/signing/_privateKeyWallet.ts coverage", () => {
         privateKeyToAccount: undefined,
       }));
 
-      const wallet = createPrivateKeyWallet(TEST_KEY);
+      const wallet = createPrivateKeyWallet(ANVIL_ACCOUNT_0);
       const err = await signTypedData({
         wallet,
         domain: { name: "Exchange", version: "1", chainId: 1337, verifyingContract: ZERO_ADDRESS },
@@ -498,7 +499,7 @@ describe("src/signing/_abstractWallet.ts coverage", () => {
   });
 
   test("signRawDigestBytesSync rethrows AbstractWalletError and wraps other errors", async () => {
-    const fast = await createFastLocalWallet(TEST_KEY);
+    const fast = await createFastLocalWallet(ANVIL_ACCOUNT_0);
     const direct = new AbstractWalletError("already wrapped");
     expect(() =>
       signRawDigestBytesSync(fast, () => {
@@ -604,7 +605,7 @@ describe("src/signing/_keccak.ts coverage", () => {
 
 describe("src/signing/_multiSig.ts coverage", () => {
   test("signMultiSigL1 rejects malformed signatureChainId in signMultiSigOuter", async () => {
-    const signer = originalViemAccounts.privateKeyToAccount(TEST_KEY);
+    const signer = originalViemAccounts.privateKeyToAccount(ANVIL_ACCOUNT_0);
     await expect(
       signMultiSigL1({
         signers: [signer],
@@ -626,10 +627,10 @@ describe("src/signing/_fastWallet.ts coverage", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       _setEccLoaderForTests(() => Promise.reject(new Error("loader rejected")));
-      const wallet = await createFastLocalWallet(TEST_KEY, {
+      const wallet = await createFastLocalWallet(ANVIL_ACCOUNT_0, {
         privateKeyToAccount: originalViemAccounts.privateKeyToAccount,
       });
-      expect(wallet.address).toBe(originalViemAccounts.privateKeyToAccount(TEST_KEY).address);
+      expect(wallet.address).toBe(originalViemAccounts.privateKeyToAccount(ANVIL_ACCOUNT_0).address);
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
@@ -638,7 +639,7 @@ describe("src/signing/_fastWallet.ts coverage", () => {
   });
 
   test("SIGN_DIGEST_BYTES async capability signs a 32-byte digest directly", async () => {
-    const wallet = (await createFastLocalWallet(TEST_KEY)) as AbstractViemLocalAccount & DigestBytesCapable;
+    const wallet = (await createFastLocalWallet(ANVIL_ACCOUNT_0)) as AbstractViemLocalAccount & DigestBytesCapable;
     const hex = await wallet[SIGN_DIGEST_BYTES]!(new Uint8Array(32).fill(0xab));
     expect(hex.length).toBe(132);
     expect(hex.startsWith("0x")).toBe(true);

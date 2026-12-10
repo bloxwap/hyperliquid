@@ -12,8 +12,9 @@ import { allMids } from "@bloxwap/hyperliquid/api/info/allMids";
 import { buildOrder } from "@bloxwap/hyperliquid/actions/order";
 import { order } from "@bloxwap/hyperliquid/api/exchange/order";
 import { signAction, submitAction } from "@bloxwap/hyperliquid/actions/execution";
-import { fastAssetCtxs as barrelFastAssetCtxs } from "@bloxwap/hyperliquid/api/subscription";
+import { fastAssetCtxs as barrelFastAssetCtxs, l2 as barrelL2 } from "@bloxwap/hyperliquid/api/subscription";
 import { fastAssetCtxs as individualFastAssetCtxs } from "@bloxwap/hyperliquid/api/subscription/fastAssetCtxs";
+import { l2 as individualL2 } from "@bloxwap/hyperliquid/api/subscription/l2";
 import { SubscriptionClient as IndividualSubscriptionClient } from "@bloxwap/hyperliquid/api/subscription/client";
 import { unsubscribeAll as individualUnsubscribeAll } from "@bloxwap/hyperliquid/api/subscription/unsubscribeAll";
 
@@ -27,6 +28,7 @@ for (const ErrorClass of [TransportError, AbstractWalletError, CanonicalizeError
 assert.equal(root.ApiRequestError, ApiRequestError);
 assert.equal(root.systemRuntime, systemRuntime);
 assert.equal(barrelFastAssetCtxs, individualFastAssetCtxs);
+assert.equal(barrelL2, individualL2);
 const expectedEntries = JSON.parse(readFileSync(new URL("./entries.json", import.meta.url), "utf8"));
 for (const [specifier, expected] of Object.entries(expectedEntries)) {
   assert.deepEqual(Object.keys(await import(specifier)).sort(), expected, specifier);
@@ -125,5 +127,38 @@ assert.deepEqual(rawPrices, ["1", "2"]);
 assert.deepEqual(clientPrices, ["1"]);
 assert.deepEqual(otherPrices, ["1"]);
 await rawFeed.unsubscribe();
+assert.equal(listeners.size, 0);
+
+// Mixed published entry points must also share l2 decoder identity and lease tracking.
+const l2RawTimes = [];
+const l2ClientTimes = [];
+const l2OtherTimes = [];
+const l2RawFeed = await individualL2({ transport: subscriptionTransport }, { c: "BTC" }, (data) => {
+  if ("u" in data) {
+    l2RawTimes.push(data.u.t);
+    data.u.l[0].push({ p: "0", s: "0" });
+  }
+});
+await new root.SubscriptionClient({ transport: subscriptionTransport }).l2({ c: "BTC" }, (data) => {
+  if ("u" in data) l2ClientTimes.push(data.u.t + data.u.l[0].length);
+});
+await new IndividualSubscriptionClient({ transport: subscriptionTransport }).l2({ c: "BTC" }, (data) => {
+  if ("u" in data) l2OtherTimes.push(data.u.t + data.u.l[0].length);
+});
+assert.equal(listeners.size, 1, "one l2 decode callback across root/client/function entry points");
+const deliverL2 = (t) => {
+  const encoded = deflateRawSync(JSON.stringify({ c: "BTC", t, l: [[], []], r: [[], []] })).toString("base64");
+  for (const listener of listeners.keys()) listener(new CustomEvent("l2", { detail: { c: encoded } }));
+};
+deliverL2(10);
+assert.deepEqual(l2RawTimes, [10]);
+assert.deepEqual(l2ClientTimes, [10]);
+assert.deepEqual(l2OtherTimes, [10]);
+await individualUnsubscribeAll({ transport: subscriptionTransport });
+deliverL2(20);
+assert.deepEqual(l2RawTimes, [10, 20]);
+assert.deepEqual(l2ClientTimes, [10]);
+assert.deepEqual(l2OtherTimes, [10]);
+await l2RawFeed.unsubscribe();
 assert.equal(listeners.size, 0);
 console.log("Published mixed-entry subscription decoding, isolation, and lease tracking passed.");

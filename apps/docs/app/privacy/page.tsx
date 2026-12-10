@@ -1,20 +1,20 @@
-import { HomeLayout } from "fumadocs-ui/layouts/home";
 import type { Metadata } from "next";
+import { HomeLayout } from "@/components/home-layout";
 import { SiteFooter } from "@/components/site-footer";
-import { baseOptions } from "@/lib/layout.shared";
-import { siteUrl } from "@/lib/social";
+import { siteName, socialMetadata } from "@/lib/social";
+
+const description =
+  "Privacy policy for the Hyperliquid SDK documentation site: no analytics, no cookies, and no data collection by this site.";
 
 export const metadata: Metadata = {
+  ...socialMetadata("/privacy/", `Privacy · ${siteName}`, description, "/"),
   title: "Privacy",
-  description:
-    "Privacy policy for the Hyperliquid SDK documentation site: no analytics, no cookies, and no data collection by this site.",
-  alternates: { canonical: new URL("privacy/", siteUrl).href },
 };
 
 export default function PrivacyPage() {
   return (
-    <HomeLayout {...baseOptions()} className="min-h-dvh">
-      <main className="landing prose trust-page">
+    <HomeLayout>
+      <main id="main-content" className="landing prose trust-page" tabIndex={-1}>
         <h1>Privacy</h1>
         <p>
           This page describes how the Hyperliquid SDK documentation site at{" "}

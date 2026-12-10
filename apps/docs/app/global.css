@@ -8,133 +8,220 @@
 @source "../node_modules/fumadocs-ui/dist/**/*.js";
 
 @theme inline {
-  --font-sans: var(--font-bloxwap-sans), ui-rounded, system-ui, sans-serif;
-  --font-mono: var(--font-bloxwap-mono), ui-monospace, monospace;
+  --font-sans: var(--hig-font-sans);
+  --font-mono: var(--hig-font-mono);
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: 0.875rem;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --radius-sm: var(--hig-radius-sm);
+  --radius-md: var(--hig-radius-md);
+  --radius-lg: var(--hig-radius-lg);
+  --radius-xl: var(--hig-radius-xl);
 }
 
-/* Bridge Fumadocs and local recipe names to the shared HIG geometry and motion tokens. */
+/* Bridge Fumadocs and local recipe names to the shared HIG geometry, target, and motion tokens. */
 :root {
+  --docs-target-size: var(--hig-button);
   --radius: var(--hig-radius-lg);
   --radius-md: var(--hig-radius-md);
   --radius-xl: var(--hig-radius-xl);
   --ease-out: var(--hig-motion-easing-standard);
   --duration-interactive: var(--hig-motion-duration-fast);
 }
-@theme {
-  --text-3xs: 0.625rem;
-  --text-3xs--line-height: 0.875rem;
-  --text-2xs: 0.75rem;
-  --text-2xs--line-height: 1.125rem;
+@media (pointer: coarse) {
+  :root {
+    --docs-target-size: var(--hig-density-comfortable-target);
+    --hig-button: var(--hig-density-comfortable-target);
+  }
 }
 
-#nd-sidebar {
-  border-color: var(--hig-border);
-}
-
-/* Fumadocs mappings from monorepo/workers/docs/src/app/global.css. */
+/* Unified Fumadocs token bridge (declared on :root, .dark, .dark #nd-sidebar to beat neutral.css specificity). */
 :root,
 .dark,
 .dark #nd-sidebar {
   --color-fd-background: var(--hig-background);
   --color-fd-foreground: var(--hig-text);
-  --color-fd-card: var(--hig-background);
-  --color-fd-card-foreground: var(--hig-text);
-  --color-fd-popover: var(--hig-surface);
-  --color-fd-popover-foreground: var(--hig-text);
   --color-fd-muted: var(--hig-nested);
   --color-fd-muted-foreground: var(--hig-muted);
+  --color-fd-popover: var(--hig-nested);
+  --color-fd-popover-foreground: var(--hig-text);
+  --color-fd-card: var(--hig-surface);
+  --color-fd-card-foreground: var(--hig-text);
   --color-fd-secondary: var(--hig-surface);
   --color-fd-secondary-foreground: var(--hig-text);
-  --color-fd-border: var(--hig-border);
-  --color-fd-primary: var(--hig-action);
-  --color-fd-primary-foreground: var(--hig-onAction);
   --color-fd-accent: var(--hig-surface);
   --color-fd-accent-foreground: var(--hig-text);
-  --color-fd-ring: var(--hig-action);
+  --color-fd-border: var(--hig-nested);
+  --color-fd-primary: var(--hig-action);
+  --color-fd-primary-foreground: var(--hig-onAction);
+  --color-fd-ring: var(--hig-focus);
 }
-html {
-  scrollbar-gutter: stable;
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+    scroll-padding-top: 5rem;
+  }
+  body {
+    background: var(--hig-background);
+    color: var(--hig-text);
+    font-family: var(--font-sans);
+    font-size: var(--hig-type-body-size);
+    line-height: var(--hig-type-body-line-height);
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+  }
 }
-body {
-  font-family: var(--font-sans);
-  font-synthesis: none;
-}
-/* HIG recipes use the host's next/font families (the package CSS names 'Bloxwap Sans' literally). */
-.hig-button {
-  min-height: var(--hig-button);
-  font-family: var(--font-sans);
-}
+
 html > body[data-scroll-locked] {
-  /* biome-ignore lint/complexity/noImportantStyles: Override the dialog's inline scrollbar compensation, as in the monorepo docs. */
+  /* biome-ignore lint/complexity/noImportantStyles: Override the dialog's inline scrollbar compensation. */
   margin-right: 0 !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Override logical inline-end scrollbar compensation in RTL. */
+  margin-inline-end: 0 !important;
   /* biome-ignore lint/complexity/noImportantStyles: The stable scrollbar gutter already reserves this space. */
   --removed-body-scroll-bar-size: 0px !important;
 }
+
 ::selection {
   background: color-mix(in srgb, var(--hig-action) 25%, transparent);
   color: var(--hig-text);
 }
 
-/* Keyboard focus ring for links and buttons. Text fields get their own focus treatment instead
-   of a ring drawn around them (see .search-header). */
+/* Skip-to-content link mounted once in root app/layout.tsx. */
+.skip-link {
+  position: fixed;
+  top: var(--hig-space-md);
+  inset-inline-start: var(--hig-space-md);
+  z-index: 100;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--docs-target-size);
+  padding: 0 var(--hig-space-xl);
+  border: 0;
+  border-radius: var(--hig-radius-pill);
+  background: var(--hig-action);
+  color: var(--hig-onAction);
+  font: var(--hig-type-label);
+  text-decoration: none;
+  transform: translateY(calc(-100% - var(--hig-space-section)));
+}
+.skip-link:is(:focus-visible, :focus) {
+  transform: translateY(0);
+  color: var(--hig-onAction);
+}
+
+/* Keyboard focus ring for links and buttons; suppress double Fumadocs box-shadow rings. */
 :focus-visible {
   outline: 2px solid var(--hig-focus);
-  outline-offset: 2px;
+  outline-offset: 3px;
 }
-input:focus-visible,
-textarea:focus-visible {
+:is(#nd-nav, #nd-subnav, #nd-sidebar, #nd-sidebar-mobile, #nd-page) :is(a, button, summary, [tabindex]):focus-visible {
+  box-shadow: none;
+}
+.search-header :is(input, textarea):focus-visible {
   outline: none;
 }
 
-/* Fumadocs navigation keeps its own layout, with the shared HIG target size. */
+/* Fumadocs navigation keeps its own layout, with the shared 44px fine / 48px coarse target size. */
 [data-toc-popover-trigger],
-[id="nd-nav"] :is(a, button),
-[id="nd-subnav"] :is(a, button),
-[id="nd-sidebar"] :is(a, button),
+[data-toc-popover-content] a,
+[id="nd-nav"] :where(a, button),
+[id="nd-subnav"] :where(a, button),
+[id="nd-sidebar"] :where(a, button),
+[id="nd-sidebar-mobile"] :where(a, button),
 [id="nd-toc"] a {
-  min-width: var(--hig-button);
-  min-height: var(--hig-button);
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
+}
+[id="nd-toc"] a,
+[data-toc-popover-content] a {
+  display: block;
+  align-content: center;
 }
 [id="nd-nav"] button:where(:not([data-search-full])),
 [id="nd-subnav"] button {
   padding: 0;
 }
+[data-toc-popover-trigger] {
+  height: var(--fd-toc-popover-height);
+  min-height: var(--docs-target-size);
+}
+@media (max-width: 79.999rem) {
+  #nd-docs-layout:has([data-toc-popover-trigger]) {
+    --fd-toc-popover-height: 2.75rem;
+  }
+}
+@media (pointer: coarse) {
+  #nd-docs-layout:has([data-toc-popover-trigger]) {
+    --fd-toc-popover-height: 3rem;
+  }
+}
 
-/* One interaction recipe for every custom interactive element. */
+/* One interaction recipe for custom interactive elements and HIG buttons. */
+:where(body) .hig-button,
+.seg button,
+.copy-button,
+button[data-search-full],
+.search-header button,
+.search-empty a,
+.feature-card,
+.page-nav > a,
+.prose [data-card="true"],
+#nd-page .edit-on-github,
+.docs-app-link {
+  touch-action: manipulation;
+}
 .feature-card h2,
 .feature-card h2 > svg,
 .footer-col a,
 .footer-base a,
-.edit-link,
 .docs-app-link,
+.docs-sidebar-links a,
+.not-found-links a,
 .prose a {
   transition-property: color, background-color, text-decoration-color, transform, filter;
   transition-duration: var(--duration-interactive);
   transition-timing-function: var(--ease-out);
 }
+[dir="rtl"] .rtl-flip {
+  scale: -1 1;
+}
 
+.brand,
 .brand-lockup {
   display: inline-flex;
   align-items: center;
   gap: var(--hig-space-md);
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   white-space: nowrap;
 }
+.brand img,
 .brand-lockup img {
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--hig-radius-sm);
 }
-/* With the symbol standing in for the Bloxwap name, a hairline separates it from the product title. */
+/* With the symbol standing in for the Bloxwap name, a quiet hairline separates it from the product title. */
 .brand-product {
   min-width: 0;
   overflow: hidden;
-  border-left: 1px solid var(--hig-border);
-  padding-left: var(--hig-space-md);
+  border-inline-start: 1px solid var(--hig-nested);
+  padding-inline-start: var(--hig-space-md);
   color: var(--hig-muted);
   text-overflow: ellipsis;
-  font-size: var(--text-sm);
-  font-weight: 600;
+  font-size: var(--hig-type-label-size);
+  font-weight: var(--hig-type-label-weight);
+  line-height: 1.3;
 }
 
 /* Landing */
@@ -164,8 +251,11 @@ textarea:focus-visible {
   gap: --spacing(2);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
   color: var(--hig-muted);
 }
 .eyebrow > span,
@@ -178,10 +268,11 @@ textarea:focus-visible {
 .hero h1 {
   margin: --spacing(7) 0 --spacing(5);
   font-family: var(--font-sans);
-  font-size: clamp(50px, 5.5vw, 72px);
-  line-height: 1.08;
-  font-weight: 700;
-  letter-spacing: -0.045em;
+  font-size: clamp(2.25rem, 4.4vw, 4rem);
+  line-height: 1.07;
+  font-weight: var(--hig-type-display-weight);
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
 }
 .hero-description {
   max-width: 430px;
@@ -214,16 +305,15 @@ textarea:focus-visible {
   flex-wrap: wrap;
   padding: var(--hig-space-xs);
   gap: var(--hig-space-xs);
+  border: 0;
   border-radius: var(--hig-radius-pill);
   background: var(--hig-surface);
   max-width: 100%;
 }
-.seg::-webkit-scrollbar {
-  display: none;
-}
 .seg button {
   flex: none;
-  min-height: var(--hig-button);
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
   max-width: 100%;
   padding: var(--hig-space-xs) var(--hig-space-lg);
   overflow-wrap: anywhere;
@@ -235,10 +325,8 @@ textarea:focus-visible {
   cursor: pointer;
   transition:
     background-color var(--duration-interactive) var(--ease-out),
-    color var(--duration-interactive) var(--ease-out);
-}
-.seg button:hover {
-  color: var(--hig-text);
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
 }
 .seg button[aria-checked="true"],
 .seg button[aria-selected="true"] {
@@ -248,7 +336,7 @@ textarea:focus-visible {
 .seg--mono button {
   font-family: var(--font-mono);
 }
-/* Copy actions are HIG ghost icon buttons: a 48px circular target with the icon centred. */
+/* Copy actions are HIG ghost icon buttons: a 48px circular target with the icon centered. */
 .copy-button {
   flex: none;
   display: inline-grid;
@@ -258,9 +346,6 @@ textarea:focus-visible {
   min-height: var(--hig-control);
   padding: 0;
   color: var(--hig-muted);
-}
-.copy-button:hover:not(:disabled) {
-  color: var(--hig-text);
 }
 .copy-button[data-state="copied"] {
   color: var(--hig-action);
@@ -280,7 +365,9 @@ textarea:focus-visible {
   gap: var(--hig-space-lg);
   min-width: 0;
   margin-top: var(--hig-space-md);
-  padding: var(--hig-space-xs) var(--hig-space-xs) var(--hig-space-xs) var(--hig-space-xl);
+  padding: var(--hig-space-xs);
+  padding-inline-start: var(--hig-space-xl);
+  border: 0;
   border-radius: var(--hig-radius-pill);
   background: var(--hig-surface);
   font: 600 var(--text-sm) / 1.5 var(--font-mono);
@@ -299,7 +386,7 @@ textarea:focus-visible {
   padding: 0;
 }
 .install-command .copy-button {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 .install-platforms {
   margin: var(--hig-space-lg) 0 0;
@@ -311,10 +398,11 @@ textarea:focus-visible {
 .code-window {
   min-width: 0;
   overflow: hidden;
-  border-radius: var(--radius-xl);
+  border: 0;
+  border-radius: var(--hig-radius-xl);
   background: var(--hig-surface);
+  box-shadow: none;
   color: var(--hig-text);
-  transform: translateY(12px);
 }
 .code-toolbar {
   display: flex;
@@ -347,7 +435,7 @@ textarea:focus-visible {
   flex: none;
   align-items: center;
   gap: var(--hig-space-xs);
-  margin-right: calc(-1 * var(--hig-space-md));
+  margin-inline-end: calc(-1 * var(--hig-space-md));
 }
 .code-language {
   font-size: var(--text-2xs);
@@ -361,14 +449,17 @@ textarea:focus-visible {
   line-height: 1.85;
   tab-size: 2;
 }
-.syntax-purple {
-  color: var(--hig-warning);
+.code-window pre:focus-visible {
+  outline-offset: -3px;
 }
-.syntax-green {
+.syntax-keyword {
+  color: color-mix(in oklab, var(--hig-negative) 70%, var(--hig-text));
+}
+.syntax-string {
   color: var(--hig-action);
 }
-.syntax-blue {
-  color: var(--hig-info);
+.syntax-type {
+  color: color-mix(in oklab, var(--hig-info) 60%, var(--hig-text));
 }
 .syntax-muted {
   color: var(--hig-muted);
@@ -405,9 +496,9 @@ textarea:focus-visible {
 .section-intro h2 {
   font-family: var(--font-sans);
   font-size: var(--text-3xl);
-  font-weight: 700;
+  font-weight: var(--hig-type-title-weight);
   line-height: 1.2;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.025em;
 }
 .section-intro > p:not(.eyebrow) {
   max-width: 440px;
@@ -417,7 +508,6 @@ textarea:focus-visible {
 }
 .playground {
   min-width: 0;
-  transform: none;
 }
 /* Wide: controls and code on the left, the live output filling the right column. */
 .playground-body {
@@ -453,7 +543,7 @@ textarea:focus-visible {
 /* Asset and feed options are HIG buttons: primary when pressed, secondary otherwise, in the label type role. */
 .playground-options > .hig-button {
   padding: 0 --spacing(4);
-  font-size: 0.875rem;
+  font-size: var(--hig-type-label-size);
 }
 .playground-code {
   position: relative;
@@ -477,9 +567,10 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  margin: --spacing(4) --spacing(4) --spacing(4) 0;
+  margin: --spacing(4);
+  margin-inline-start: 0;
   padding: --spacing(4);
-  border-radius: var(--radius-lg);
+  border-radius: var(--hig-radius-lg);
   background: var(--hig-background);
 }
 .playground-output-toolbar {
@@ -492,6 +583,9 @@ textarea:focus-visible {
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   color: var(--hig-muted);
+}
+.playground-event-count {
+  font-variant-numeric: tabular-nums;
 }
 .playground-status {
   display: inline-flex;
@@ -551,22 +645,12 @@ textarea:focus-visible {
   gap: --spacing(2);
   width: 100%;
   text-align: start;
-  background: var(--hig-surface);
 }
 @keyframes playground-pulse {
   50% {
     opacity: 0.4;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .playground-status i {
-    animation: none;
-  }
-  .seg button {
-    transition: none;
-  }
-}
-
 /* Feature links: fill-only cards, matching the code window. */
 .feature-grid {
   display: grid;
@@ -577,16 +661,18 @@ textarea:focus-visible {
 .feature-card {
   display: block;
   padding: --spacing(6);
-  border-radius: var(--radius-xl);
+  border: 0;
+  border-radius: var(--hig-radius-xl);
   background: var(--hig-surface);
-  transition: background-color var(--duration-interactive) var(--ease-out);
-}
-.feature-card:hover {
-  background: var(--hig-nested);
+  box-shadow: none;
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
 }
 .feature-number {
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
   color: var(--hig-muted);
 }
 .feature-card h2 {
@@ -596,7 +682,7 @@ textarea:focus-visible {
   margin: --spacing(2) 0 --spacing(2);
   font-size: var(--text-xl);
   font-family: var(--font-sans);
-  font-weight: 700;
+  font-weight: var(--hig-type-title-weight);
   letter-spacing: -0.02em;
 }
 .feature-grid .feature-card h2 > svg {
@@ -608,8 +694,8 @@ textarea:focus-visible {
   font-size: var(--text-sm);
   line-height: 1.7;
 }
-/* Site footer, ported from bloxwap.com and aligned to the header column like .landing. */
-/* Footer follows the content so it cannot cover the playground or keyboard targets. */
+
+/* Site footer, aligned to the header column on Home/404 and flush inside #nd-page on docs pages. */
 .site-footer {
   position: static;
   width: 100%;
@@ -617,6 +703,9 @@ textarea:focus-visible {
   padding: var(--hig-space-section)
     max(var(--hig-space-lg), calc((100% - var(--fd-layout-width, 1400px)) / 2 + var(--hig-space-lg)));
   background: var(--hig-background);
+}
+#nd-page .site-footer {
+  padding-inline: 0;
 }
 /* Logo block and the three link columns share the width evenly. */
 .footer-grid {
@@ -629,33 +718,36 @@ textarea:focus-visible {
   flex-direction: column;
   align-items: flex-start;
   gap: var(--hig-space-md);
+  min-width: 0;
 }
 .footer-lockup {
   display: flex;
   align-items: center;
   gap: var(--hig-space-sm);
-  min-height: var(--hig-button);
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
+  max-width: 100%;
 }
-.footer-lockup img {
+.footer-icon {
+  flex: none;
   width: 36px;
   height: 36px;
+  border-radius: var(--hig-radius-lg);
 }
+/* The wordmark's box reserves descender room for the "p"; shift it so the cap height centers on the icon. */
 .footer-wordmark {
-  display: block;
-  height: 22.27px;
   width: auto;
-  overflow: visible;
-}
-.wordmark-letters {
-  fill: var(--hig-text);
-}
-.wordmark-x {
-  stroke: var(--hig-action);
+  height: 32px;
+  max-width: 100%;
+  transform: translateY(15.3%);
 }
 .footer-brand p {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--hig-muted);
+}
+.footer-col {
+  min-width: 0;
 }
 .footer-col h2 {
   margin: 0 0 var(--hig-space-md);
@@ -665,18 +757,18 @@ textarea:focus-visible {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--hig-muted);
+  overflow-wrap: anywhere;
 }
 .footer-col a {
   display: flex;
   align-items: center;
-  min-height: var(--hig-button);
+  width: fit-content;
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
   padding: var(--hig-space-xs) 0;
   font-size: var(--text-sm);
   color: color-mix(in oklab, var(--hig-text) 80%, transparent);
-}
-.footer-col a:hover,
-.footer-base a:hover {
-  color: var(--hig-action);
+  overflow-wrap: anywhere;
 }
 .footer-base {
   display: flex;
@@ -691,125 +783,208 @@ textarea:focus-visible {
 .footer-base a {
   display: inline-flex;
   align-items: center;
-  min-width: var(--hig-button);
-  min-height: var(--hig-button);
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
 }
 .footer-legal {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--hig-space-sm);
+  max-width: 100%;
 }
 
-/* Entrance: three attention layers, 200 ms apart — headline, then supporting copy and actions,
-   then the code window. `translate` composes with the code window's resting `transform`. */
-@keyframes landing-rise {
-  from {
-    opacity: 0;
-    translate: 0 8px;
-  }
+/* 404 */
+.not-found {
+  flex: 1;
+  width: 100%;
+  max-width: 37.5rem;
+  margin: 0 auto;
+  padding: 7.5rem var(--hig-space-xxl);
 }
-.hero-copy > .eyebrow,
-.hero-copy > h1,
-.hero-copy > :not(.eyebrow, h1),
-.hero .code-window {
-  animation: landing-rise 600ms var(--ease-out) both;
+.not-found h1 {
+  margin: var(--hig-space-xl) 0;
+  font-family: var(--font-sans);
+  font-size: clamp(1.875rem, 3vw, 2.25rem);
+  font-weight: var(--hig-type-title-weight);
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
 }
-.hero-copy > :not(.eyebrow, h1) {
-  animation-delay: 200ms;
+.not-found > p:not(.eyebrow) {
+  color: var(--hig-muted);
+  line-height: 1.7;
 }
-.hero .code-window {
-  animation-delay: 400ms;
+.not-found .hig-button {
+  margin-top: var(--hig-space-xxl);
+}
+.not-found-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hig-space-sm) var(--hig-space-xl);
+  margin-top: var(--hig-space-xxxl);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+  letter-spacing: 0.09em;
+}
+.not-found-links a {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
+  color: var(--hig-muted);
 }
 
 /* Docs */
+#nd-page .edit-on-github,
 .edit-link {
   display: inline-flex;
+  align-self: flex-start;
   gap: var(--hig-space-sm);
   align-items: center;
   width: fit-content;
-  min-height: var(--hig-button);
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
   margin-top: var(--hig-space-xxl);
   padding: 0 var(--hig-space-md);
+  border: 0;
   border-radius: var(--hig-radius-pill);
+  background: transparent;
+  box-shadow: none;
   color: var(--hig-muted);
   font-size: var(--text-sm);
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
 }
-.edit-link:hover {
-  background: var(--hig-surface);
-  color: var(--hig-text);
+/* Trust pages (about, contact, privacy): constrained readable article column inside the landing width. */
+.landing.trust-page,
+.trust-page {
+  max-width: 52rem;
+  margin-inline: auto;
 }
-/* Trust pages (about, contact, privacy, 404): a readable article column inside the landing width. */
 .trust-page h1 {
   font-family: var(--font-sans);
   font-size: clamp(1.875rem, 3vw, 2.5rem);
-  font-weight: 700;
+  font-weight: var(--hig-type-title-weight);
   letter-spacing: -0.035em;
   line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 #nd-page {
-  max-width: 52rem;
+  max-width: 64rem;
+  min-width: 0;
 }
 #nd-page[data-full="true"] {
   max-width: 73rem;
 }
-#nd-page h1 {
+#nd-page > h1 {
   font-family: var(--font-sans);
   font-size: clamp(1.875rem, 3vw, 2.5rem);
-  font-weight: 700;
+  font-weight: var(--hig-type-title-weight);
   letter-spacing: -0.035em;
   line-height: 1.2;
   /* Package names such as "@bloxwap/hyperliquid" are one unbreakable word wider than a phone. */
   overflow-wrap: anywhere;
 }
+#nd-page > p {
+  font-size: var(--hig-type-body-size);
+  line-height: var(--hig-type-body-line-height);
+}
 .prose {
   line-height: 1.75;
+  overflow-wrap: anywhere;
 }
 .prose h2 {
   font-family: var(--font-sans);
-  font-size: var(--text-2xl);
-  font-weight: 700;
+  font-size: var(--hig-type-title-size);
+  font-weight: var(--hig-type-title-weight);
+  line-height: var(--hig-type-title-line-height);
   letter-spacing: -0.02em;
 }
-.feature-card:hover h2 {
-  color: var(--hig-action);
-}
-.feature-card:hover h2 > svg {
-  color: var(--hig-action);
-  transform: translateX(2px);
-}
 .prose h3 {
-  font-weight: 700;
+  font-weight: var(--hig-type-title-weight);
+  line-height: 1.4;
+}
+.prose :not(pre) > code {
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.docs-table-scroll {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: var(--hig-space-xxl);
+  border-radius: var(--hig-radius-lg);
+}
+.prose table {
+  min-width: 32rem;
+  font-size: var(--text-sm);
+  overflow-wrap: normal;
+}
+.prose table :is(th, td) {
+  font-variant-numeric: tabular-nums;
+}
+.prose th {
+  white-space: nowrap;
+}
+.prose td {
+  vertical-align: top;
+}
+.prose td:first-child {
+  min-width: 8rem;
+}
+.prose td:first-child code {
+  white-space: nowrap;
+}
+.prose [data-card="true"] {
+  padding: var(--hig-space-xl);
+  border: 0;
+  border-radius: var(--hig-radius-xl);
+  background: var(--hig-surface);
+  box-shadow: none;
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
+}
+.prose [data-card="true"] h3 {
+  font-size: var(--hig-type-body-size);
+  line-height: var(--hig-type-body-line-height);
 }
 .prose a:not([data-card]):not(.not-prose a) {
   text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
   text-underline-offset: 0.2em;
 }
-.prose a:not([data-card]):hover {
-  color: var(--hig-action);
-}
 .prose details {
   padding: --spacing(3) --spacing(4);
-  border-radius: var(--radius);
+  border-radius: var(--hig-radius-lg);
   background: var(--hig-surface);
 }
-/* Fumadocs code blocks: its card fill is the page black, so swap the stroke for a raised fill. */
-.prose figure.shiki:not(.bg-fd-secondary) {
+/* Fumadocs code blocks and heading anchor copy buttons: unified HIG fill card & safe copy-button geometry. */
+.prose figure.shiki:not(.bg-fd-secondary),
+#nd-page figure.shiki:not(.bg-fd-secondary) {
   border: 0;
-  box-shadow: none;
+  border-radius: var(--hig-radius-xl);
   background: var(--hig-surface);
+  box-shadow: none;
 }
-.prose figure.shiki > .border-b {
+.prose figure.shiki > .border-b,
+#nd-page figure.shiki > .border-b {
   border-bottom: 0;
 }
-.prose figure.shiki button[aria-live="polite"] {
-  min-width: var(--hig-button);
-  min-height: var(--hig-button);
-  border-radius: var(--hig-radius-pill);
-  color: var(--hig-muted);
+#nd-page figure.shiki:has(> .absolute > button[aria-live]) {
+  min-height: max(60px, calc(var(--docs-target-size) + var(--hig-space-lg)));
 }
-.prose figure.shiki button[aria-live="polite"]:hover {
-  background: var(--hig-nested);
-  color: var(--hig-text);
+#nd-page figure.shiki > .absolute:has(> button[aria-live]) {
+  top: var(--hig-space-sm);
+  inset-inline-end: var(--hig-space-sm);
+  backdrop-filter: none;
+}
+#nd-page figure.shiki > .absolute:has(> button[aria-live]) + [role="region"] {
+  margin-inline-end: max(56px, calc(var(--docs-target-size) + var(--hig-space-md)));
 }
 .prose summary {
   cursor: pointer;
@@ -818,13 +993,12 @@ textarea:focus-visible {
 .prose figure {
   box-shadow: none;
 }
-#nd-sidebar a[data-active="true"] {
+:is(#nd-sidebar, #nd-sidebar-mobile) a[data-active="true"] {
   background: color-mix(in srgb, var(--hig-action) 8%, transparent);
   color: var(--hig-action);
 }
-/* Fumadocs' sidebar icon-link bar ships as a stroked box; with GitHub its only link, drop the box
-   and leave the icon. */
-#nd-sidebar div:has(> a[href="https://github.com/bloxwap/hyperliquid"]) {
+/* Fumadocs' sidebar icon-link bar ships as a stroked box; with GitHub its only link, drop the box. */
+:is(#nd-sidebar, #nd-sidebar-mobile) div:has(> a[aria-label="GitHub"]) {
   border: 0;
   background: none;
 }
@@ -832,13 +1006,13 @@ textarea:focus-visible {
 .page-nav > a {
   padding: --spacing(5) --spacing(6);
   border: 0;
-  border-radius: var(--radius-xl);
+  border-radius: var(--hig-radius-xl);
   background: var(--hig-surface);
-  transition: background-color var(--duration-interactive) var(--ease-out);
-}
-.page-nav > a:hover {
-  background: var(--hig-nested);
-  color: var(--hig-action);
+  box-shadow: none;
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
 }
 .docs-sidebar-footer {
   padding-top: --spacing(2);
@@ -847,23 +1021,38 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: var(--hig-button);
+  min-height: var(--docs-target-size);
   padding: var(--hig-space-sm) var(--hig-space-md);
+  border: 0;
   border-radius: var(--hig-radius-pill);
-  font-size: var(--text-sm);
-  font-weight: 700;
+  font-size: var(--hig-type-label-size);
+  font-weight: var(--hig-type-label-weight);
+  line-height: var(--hig-type-label-line-height);
 }
-.docs-app-link:hover {
-  background: var(--hig-surface);
-  color: var(--hig-action);
+.docs-sidebar-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--hig-space-lg);
+  padding-top: var(--hig-space-sm);
+  padding-inline: var(--hig-space-md);
+  font-size: var(--text-xs);
+  color: var(--hig-muted);
+}
+.docs-sidebar-links a {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
 }
 
 /* Search box (Fumadocs' full search trigger, in the header and the docs sidebar): a fill-only
-   pill like the hero buttons, with borderless key chips one step lighter than the box. */
-[data-search-full] {
+   pill with borderless key chips one step lighter than the box. */
+button[data-search-full] {
   gap: var(--hig-space-sm);
-  min-height: var(--hig-button);
-  padding: 0 var(--hig-space-sm) 0 var(--hig-space-md);
+  min-height: var(--docs-target-size);
+  padding-block: 0;
+  padding-inline: var(--hig-space-md) var(--hig-space-sm);
   border: 0;
   border-radius: var(--hig-radius-pill);
   background: var(--hig-surface);
@@ -871,13 +1060,10 @@ textarea:focus-visible {
   font-size: var(--text-sm);
   transition:
     background-color var(--duration-interactive) var(--ease-out),
-    color var(--duration-interactive) var(--ease-out);
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
 }
-[data-search-full]:hover {
-  background: var(--hig-nested);
-  color: var(--hig-text);
-}
-[data-search-full] kbd {
+button[data-search-full] kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -890,15 +1076,68 @@ textarea:focus-visible {
   color: var(--hig-text);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
+  transition: background-color var(--duration-interactive) var(--ease-out);
 }
 
-/* Search dialog: focus shows as an accent line under the field, matching the dialog's own edges,
-   instead of the global ring drawn tight around the input. */
-.search-header {
-  transition: box-shadow var(--duration-interactive) var(--ease-out);
+/* Search dialog: borderless in dark mode with transparent 1px fallback for forced-colors, and 100dvh height clamp. */
+.search-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 2rem);
+  border: 1px solid transparent;
 }
+@media (max-height: 560px) {
+  .search-dialog {
+    top: 1rem;
+  }
+}
+.search-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+/* Search header: 2px inset accent underline on focus-within (no box-shadow transition). */
 .search-header:focus-within {
-  box-shadow: inset 0 -1px 0 var(--hig-focus);
+  box-shadow: inset 0 -2px 0 var(--hig-focus);
+}
+.search-header input {
+  min-height: var(--docs-target-size);
+}
+.search-header button {
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
+  border: 0;
+  border-radius: var(--hig-radius-pill);
+  background: var(--hig-surface);
+  color: var(--hig-muted);
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
+}
+#nd-page .group\/heading > button,
+#nd-page figure.shiki button[aria-live] {
+  min-width: var(--docs-target-size);
+  min-height: var(--docs-target-size);
+  border-radius: var(--hig-radius-pill);
+  touch-action: manipulation;
+}
+#nd-page figure.shiki button[aria-live] {
+  color: var(--hig-muted);
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
+}
+#nd-page .group\/heading > button:focus-visible {
+  opacity: 1;
+  transition: none;
+}
+.search-list [role="option"],
+#fd-search-list [role="option"] {
+  min-height: var(--docs-target-size);
+}
+#fd-search-list [role="option"][aria-selected="true"] {
+  background: var(--hig-surface);
 }
 /* Search loading uses HIG skeleton rows. */
 .search-skeleton {
@@ -907,7 +1146,7 @@ textarea:focus-visible {
   gap: --spacing(2);
   padding: --spacing(3);
 }
-/* HIG empty state inside the dialog list; suggestions stay as quick links. */
+/* HIG empty state inside the dialog list; strip 0.2.0 resting surface stroke. */
 .search-empty {
   padding: --spacing(3);
   font-size: var(--text-sm);
@@ -917,11 +1156,12 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: --spacing(2);
+  border-color: transparent;
   background: transparent;
 }
-.search-empty h3 {
+.search-empty .hig-surface h3 {
   color: var(--hig-text);
-  font-weight: 600;
+  font-weight: var(--hig-type-label-weight);
 }
 .search-empty ul {
   display: flex;
@@ -935,29 +1175,137 @@ textarea:focus-visible {
   min-height: var(--hig-control);
   padding: 0 --spacing(4);
   border-radius: var(--hig-radius-pill);
-  background: var(--hig-nested);
+  background: var(--hig-surface);
   color: var(--hig-text);
-  transition: color var(--duration-interactive) var(--ease-out);
+  transition:
+    background-color var(--duration-interactive) var(--ease-out),
+    color var(--duration-interactive) var(--ease-out),
+    transform var(--duration-interactive) var(--ease-out);
 }
-.search-empty a:hover {
-  color: var(--hig-action);
+
+/* Tactile :active press feedback for custom interactive controls and cards. */
+.seg button:active,
+.copy-button:active:not(:disabled),
+button[data-search-full]:active,
+.search-header button:active,
+.search-empty a:active,
+#nd-page .edit-on-github:active,
+#nd-page figure.shiki button[aria-live]:active {
+  transform: scale(0.98);
+}
+.docs-app-link:active {
+  background: var(--hig-nested);
+  transform: scale(0.98);
+}
+.feature-card:active,
+.page-nav > a:active,
+.prose [data-card="true"]:active {
+  background: var(--hig-nested);
+  transform: scale(0.99);
+}
+
+/* 100% touch-safe hover gating: apply :hover styles only on fine pointers with true hover support. */
+@media (hover: hover) and (pointer: fine) {
+  .seg button:hover {
+    color: var(--hig-text);
+  }
+  .copy-button:hover:not(:disabled) {
+    color: var(--hig-text);
+  }
+  .feature-card:hover {
+    background: var(--hig-nested);
+  }
+  .feature-card:hover h2 {
+    color: var(--hig-action);
+  }
+  .feature-card:hover h2 > svg {
+    color: var(--hig-action);
+    transform: translateX(2px);
+  }
+  [dir="rtl"] .feature-card:hover h2 > svg {
+    transform: translateX(-2px);
+  }
+  .footer-col a:hover,
+  .footer-base a:hover {
+    color: var(--hig-action);
+  }
+  #nd-page .edit-on-github:hover,
+  .edit-link:hover {
+    background: var(--hig-surface);
+    color: var(--hig-text);
+  }
+  .prose [data-card="true"]:hover {
+    background: var(--hig-nested);
+  }
+  .prose a:not([data-card]):not(.not-prose a):hover {
+    color: var(--hig-action);
+  }
+  #nd-page figure.shiki button[aria-live]:hover {
+    background: var(--hig-nested);
+    color: var(--hig-text);
+  }
+  .page-nav > a:hover {
+    background: var(--hig-nested);
+    color: var(--hig-action);
+  }
+  .docs-app-link:hover {
+    background: var(--hig-nested);
+    color: var(--hig-action);
+  }
+  .docs-sidebar-links a:hover,
+  .not-found-links a:hover {
+    color: var(--hig-text);
+  }
+  button[data-search-full]:hover {
+    background: var(--hig-nested);
+    color: var(--hig-text);
+  }
+  button[data-search-full]:hover kbd {
+    background: var(--hig-surface);
+  }
+  .search-header button:hover {
+    background: var(--hig-border);
+    color: var(--hig-text);
+  }
+  .search-empty a:hover {
+    background: var(--hig-border);
+    color: var(--hig-action);
+  }
+}
+
+/* Contextual touch-hover reset for pinned @bloxwap/hig@0.2.0 and visible heading copy buttons on touch. */
+@media (hover: none), (pointer: coarse) {
+  :where(body) .hig-button:hover:not(:disabled) {
+    filter: none;
+  }
+  :where(body) .hig-button[data-intent="ghost"]:hover:not(:disabled) {
+    background: transparent;
+    color: var(--hig-muted);
+  }
+  #nd-page .group\/heading > button {
+    opacity: 1;
+  }
+}
+
+/* Responsive footer breakpoints aligned with sibling docs sites (860px -> 3 col, 480px -> 2 col). */
+@media (max-width: 860px) {
+  .footer-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--hig-space-xl);
+  }
+  .footer-brand {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 480px) {
+  .footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 850px) {
   .landing {
     padding-top: --spacing(12);
-  }
-  /* Stacked, the footer is too tall to keep on screen; it follows the content instead. */
-  .site-footer {
-    position: static;
-  }
-  /* The logo takes its own row; the three columns stay even below it. */
-  .footer-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    column-gap: --spacing(6);
-  }
-  .footer-brand {
-    grid-column: 1 / -1;
   }
   .hero {
     grid-template-columns: 1fr;
@@ -968,7 +1316,6 @@ textarea:focus-visible {
   }
   .hero .code-window {
     max-width: 580px;
-    transform: none;
   }
   .playground-section {
     margin-top: --spacing(16);
@@ -993,16 +1340,13 @@ textarea:focus-visible {
 @media (max-width: 600px) {
   .install-command {
     gap: var(--hig-space-sm);
-    padding-left: var(--hig-space-lg);
-    font-size: clamp(var(--text-xs), 3.4vw, var(--text-sm));
+    padding-inline-start: var(--hig-space-lg);
+    font-size: var(--text-sm);
   }
 }
 @media (max-width: 540px) {
   .landing {
     padding: --spacing(9) --spacing(4) --spacing(6);
-  }
-  .hero h1 {
-    font-size: clamp(40px, 12vw, 56px);
   }
   .hero-description {
     font-size: var(--text-base);
@@ -1024,7 +1368,7 @@ textarea:focus-visible {
     display: none;
   }
   .code-toolbar > span {
-    margin-right: auto;
+    margin-inline-end: auto;
   }
   .code-window pre {
     padding: --spacing(6) --spacing(4);
@@ -1038,57 +1382,93 @@ textarea:focus-visible {
   .feature-card p {
     max-width: none;
   }
-  .footer-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :is(
+    #nd-nav > div,
+    #nd-subnav,
+    [data-toc-popover] > header,
+    .backdrop-blur-lg,
+    .backdrop-blur-sm,
+    .backdrop-blur-xs,
+    .search-overlay,
+    .bg-fd-overlay,
+    [class*="backdrop-blur"]
+  ) {
+    /* biome-ignore lint/complexity/noImportantStyles: Reduced transparency must disable third-party backdrop blur. */
+    backdrop-filter: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Reduced transparency must disable prefixed backdrop blur. */
+    -webkit-backdrop-filter: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Reduced transparency must force an opaque background. */
+    background-color: var(--hig-background) !important;
   }
 }
-@media (pointer: coarse) {
-  .hig-button,
-  .edit-link,
-  .docs-app-link,
-  .footer-lockup,
-  [data-toc-popover-trigger],
-  [data-search-full],
-  .seg button,
-  .footer-col a,
-  .footer-base a,
-  [id="nd-nav"] :is(a, button),
-  [id="nd-subnav"] :is(a, button),
-  [id="nd-sidebar"] :is(a, button),
-  [id="nd-toc"] a,
-  .prose figure.shiki button[aria-live="polite"] {
-    min-width: var(--hig-density-comfortable-target);
-    min-height: var(--hig-density-comfortable-target);
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
+  .search-header:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+  :is(
+    .seg button[aria-selected="true"],
+    .seg button[aria-checked="true"],
+    .playground-options > .hig-button[aria-pressed="true"],
+    #nd-sidebar a[data-active="true"],
+    #nd-sidebar-mobile a[data-active="true"],
+    #fd-search-list [role="option"][aria-selected="true"],
+    .search-list [role="option"][aria-selected="true"]
+  ) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hero-copy > .eyebrow,
-  .hero-copy > h1,
-  .hero-copy > :not(.eyebrow, h1),
-  .hero .code-window {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: Reduced motion must override third-party animation styles. */
+    animation: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Reduced motion must override third-party transition styles. */
+    transition: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Reduced motion must override third-party scrolling styles. */
+    scroll-behavior: auto !important;
   }
-  .hig-button:active {
+  :is(
+    .hig-button,
+    .seg button,
+    .copy-button,
+    button[data-search-full],
+    .search-header button,
+    .search-empty a,
+    .feature-card,
+    .feature-card h2 > svg,
+    .page-nav > a,
+    .prose [data-card="true"],
+    #nd-page .edit-on-github,
+    .docs-app-link,
+    #nd-page figure.shiki button[aria-live]
+  ):is(:hover, :active) {
     transform: none;
-  }
-  .feature-card,
-  .feature-card h2,
-  [data-search-full],
-  .feature-card h2 > svg,
-  .footer-col a,
-  .footer-base a,
-  .edit-link,
-  .docs-app-link,
-  .page-nav > a,
-  .prose a,
-  .search-empty a,
-  .search-header {
-    transition: none;
   }
 }
 
 [data-hig-motion] {
-  min-height: 100vh;
+  min-height: 100dvh;
+}
+.search-list > p[role="status"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 .search-error {
   padding: var(--hig-space-lg);
@@ -1100,17 +1480,38 @@ textarea:focus-visible {
   flex-direction: column;
   gap: --spacing(2);
 }
-/* GitHub alert blockquotes render as HIG callouts (lib/remark-callouts.ts); severity sets the edge color. */
+/* Offline HIG 0.12 parity for Alert/Callout surfaces: replace 0.2.0 2px stroke + neon glow with 10% tinted fill. */
+:is(.docs-callout, .search-error, .playground-error) .hig-surface[data-severity] {
+  --docs-alert-tone: var(--hig-info);
+  border: 1px solid transparent;
+  border-radius: var(--hig-radius-xl);
+  background: color-mix(in srgb, var(--docs-alert-tone) 10%, var(--hig-surface));
+  box-shadow: none;
+}
+:is(.docs-callout, .search-error, .playground-error) .hig-surface[data-severity="error"] {
+  --docs-alert-tone: var(--hig-negative);
+}
+:is(.docs-callout, .search-error, .playground-error) .hig-surface[data-severity="warning"] {
+  --docs-alert-tone: var(--hig-warning);
+}
+:is(.docs-callout, .search-error, .playground-error) .hig-surface:is([data-severity="success"], [data-severity="tip"]) {
+  --docs-alert-tone: var(--hig-positive);
+}
+:is(.docs-callout, .search-error, .playground-error) .hig-surface[data-severity="default"] {
+  --docs-alert-tone: var(--hig-text);
+  background: color-mix(in srgb, var(--hig-text) 6%, var(--hig-surface));
+}
+/* GitHub alert blockquotes render as HIG callouts (lib/remark-callouts.ts). */
 .docs-callout {
   margin-block: --spacing(6);
 }
 .docs-callout .hig-surface {
   padding: --spacing(4) --spacing(5);
-  border-radius: var(--radius);
+  border-radius: var(--hig-radius-xl);
 }
 .docs-callout .hig-surface > strong {
   font-size: var(--text-sm);
 }
-.prose .docs-callout p {
+#nd-page .docs-callout p {
   margin: 0;
 }

@@ -98,6 +98,8 @@ describe("broadcast fallback", () => {
   test("an unrouted channel keys neither side", () => {
     assertEquals(payloadEventType("allMids", { type: "allMids" }), "allMids");
     assert(delivers("allMids", "allMids", { mids: {} }));
+    assertEquals(payloadEventType("l2", { type: "l2", c: "BTC" }), "l2");
+    assert(delivers("l2", "l2", { c: "AAAA" }));
   });
 
   test("an unknown channel is left alone", () => {

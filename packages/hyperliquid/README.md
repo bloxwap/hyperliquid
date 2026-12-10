@@ -1,36 +1,23 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bloxwap/hyperliquid/main/.github/hyperliquid-light.svg">
-    <img alt="Hyperliquid" src="https://raw.githubusercontent.com/bloxwap/hyperliquid/main/.github/hyperliquid-dark.svg" height="50">
-  </picture>
-  <br>
-  <strong>Blazing fast typescript
-    <a href="https://bloxwap.github.io/hyperliquid/docs/">Hyperliquid SDK</a></strong>
-</p>
+<h1 align="center">Bloxwap Hyperliquid SDK</h1>
+
+<p align="center"><strong>Blazing fast TypeScript SDK for Hyperliquid. <a href="https://bloxwap.github.io/hyperliquid/">Try the docs</a>.</strong></p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm version" src="https://img.shields.io/npm/v/@bloxwap/hyperliquid?color=blue&style=flat-square"></a>
-  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@bloxwap/hyperliquid.svg?style=flat-square"></a>
-  <a href="https://codecov.io/gh/bloxwap/hyperliquid"><img alt="Codecov coverage" src="https://img.shields.io/codecov/c/github/bloxwap/hyperliquid?branch=main&style=flat-square"></a>
+  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm version" src="https://img.shields.io/npm/v/@bloxwap/hyperliquid?style=flat-square&amp;color=blue"></a>
+  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@bloxwap/hyperliquid?style=flat-square&amp;color=blue"></a>
+  <a href="https://github.com/bloxwap/hyperliquid/actions/workflows/tests_offline.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/bloxwap/hyperliquid/tests_offline.yml?branch=main&amp;label=CI&amp;style=flat-square"></a>
+  <a href="https://codecov.io/gh/bloxwap/hyperliquid"><img alt="Codecov coverage" src="https://img.shields.io/codecov/c/github/bloxwap/hyperliquid?branch=main&amp;style=flat-square"></a>
   <a href="https://bundlejs.com/?q=@bloxwap/hyperliquid&amp;config=%7B%22esbuild%22%3A%7B%22external%22%3A%5B%22viem%22%2C%22tiny-secp256k1%22%2C%22hash-wasm%22%5D%7D%7D"><img alt="Bundle size" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdeno.bundlejs.com%2F%3Fq%3D%40bloxwap%2Fhyperliquid%26config%3D%257B%2522esbuild%2522%253A%257B%2522external%2522%253A%255B%2522viem%2522%252C%2522tiny-secp256k1%2522%252C%2522hash-wasm%2522%255D%257D%257D&amp;query=%24.size.compressedSize&amp;label=minzipped+size&amp;style=flat-square&amp;color=blue"></a>
+  <a href="https://github.com/bloxwap/hyperliquid/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/npm/l/@bloxwap/hyperliquid?style=flat-square&amp;color=blue"></a>
 </p>
 
 ## Features
 
-- **Typed**: Source code is 100% TypeScript.
-- **Tested**: Good code coverage and type relevance.
-- **Minimal dependencies**: A few small trusted dependencies.
-- **Cross-Environment Support**: Compatible with all major JS runtimes.
-- **Integratable**: Easy to use with [viem](https://github.com/wevm/viem) accounts — local (private key) or JSON-RPC
-  (browser wallet).
-
-## Documentation
-
-Browse the [SDK documentation](https://bloxwap.github.io/hyperliquid/docs/) for installation, clients, transports, signing,
-utilities, and guides.
-
-The documentation uses [Fumadocs](https://www.fumadocs.dev/) and is hosted on GitHub Pages. Its Markdown source lives in
-`apps/docs/content/docs/` in the [repository](https://github.com/bloxwap/hyperliquid).
+- **Typed.** Source code is 100% TypeScript with comprehensive type safety.
+- **Minimal dependencies.** A few small, trusted dependencies keep the bundle lean.
+- **Cross-environment support.** Compatible with Bun, Node.js, React Native, and all major JavaScript runtimes.
+- **Easy integration.** Works seamlessly with [viem](https://github.com/wevm/viem) accounts, local private keys, or JSON-RPC browser wallets.
+- **Tested.** Offline and online test suites run in CI.
 
 ## Installation
 
@@ -43,7 +30,7 @@ bun add @bloxwap/hyperliquid
 ### Node.js 22.12+ / React Native 0.86+
 
 ```sh
-npm i @bloxwap/hyperliquid
+npm install @bloxwap/hyperliquid
 ```
 
 ### pnpm
@@ -58,22 +45,25 @@ pnpm add @bloxwap/hyperliquid
 yarn add @bloxwap/hyperliquid
 ```
 
-> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86 — see the
-> [documentation](https://bloxwap.github.io/hyperliquid/docs/).
+> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
 
-## Quick Example
+## Release status
+
+`0.12.0` is an early developer preview; expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
+
+## Usage
 
 ### Read
 
 ```ts
-// 1. Import module
+// Import module
 import { HttpTransport, InfoClient } from "@bloxwap/hyperliquid";
 
-// 2. Set up client with transport
+// Set up client with transport
 const transport = new HttpTransport();
 const info = new InfoClient({ transport });
 
-// 3. Query data
+// Query data
 
 // Retrieve mids for all coins
 const mids = await info.allMids();
@@ -87,18 +77,20 @@ const book = await info.l2Book({ coin: "BTC" });
 
 ### Trade
 
+Install the optional `viem` package if you use `viem/accounts` (or pass a raw private key string directly as `wallet`).
+
 ```ts
-// 1. Import modules
+// Import modules
 import { ExchangeClient, HttpTransport } from "@bloxwap/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
 
-// 2. Set up client with wallet and transport
+// Set up client with wallet and transport
 const wallet = privateKeyToAccount("0x...");
 
 const transport = new HttpTransport();
 const exchange = new ExchangeClient({ transport, wallet });
 
-// 3. Execute an action
+// Execute an action
 
 // Place an order
 const result = await exchange.order({
@@ -120,23 +112,19 @@ await exchange.updateLeverage({ asset: 0, isCross: true, leverage: 5 });
 await exchange.withdraw3({ destination: "0x...", amount: "1" });
 ```
 
-For low-latency bots, pass the raw private key string as `wallet`: the client then signs with WASM secp256k1 by
-default, with a pure-JS fallback where WASM cannot load (~274 to ~104 µs per order on Node 24, ~155 to ~102 µs on
-Bun 1.4). Install the optional `hash-wasm` package for ambient keccak acceleration. Trusted callers can also pass
-`{ skipValidation: true }`. See the
-[low-latency recipe](https://bloxwap.github.io/hyperliquid/docs/signing/#low-latency-recipe-bots--hft).
+For low-latency bots, pass the raw private key string as `wallet`: the client then signs with WASM secp256k1 by default, with a pure-JS fallback where WASM cannot load (~274 to ~104 µs per order on Node 24, ~155 to ~102 µs on Bun 1.4, measured on a Linux box). Install the optional `hash-wasm` package for ambient keccak acceleration; trusted callers can also pass `{ skipValidation: true }`. Batch many orders into one `exchange.order({ orders: [...] })` call: ~161 µs down to ~3.2 µs per order when 100 orders share one call. Details in the [low-latency recipe](https://bloxwap.github.io/hyperliquid/docs/signing/#low-latency-recipe-bots--hft).
 
 ### Subscribe
 
 ```ts
-// 1. Import module
+// Import module
 import { SubscriptionClient, WebSocketTransport } from "@bloxwap/hyperliquid";
 
-// 2. Set up client with transport
+// Set up client with transport
 const transport = new WebSocketTransport();
 const subs = new SubscriptionClient({ transport });
 
-// 3. Subscribe to events
+// Subscribe to events
 
 // Subscribe to mids for all coins
 await subs.allMids((data) => {
@@ -154,10 +142,20 @@ await subs.l2Book({ coin: "ETH" }, (data) => {
 });
 ```
 
-> [!WARNING]
->
-> - **Never hardcode private keys** in source or commit them to git. Load them from environment variables or a secret
->   store (Bun auto-loads a local `.env`, which is gitignored in this repo).
-> - For trading bots, prefer a Hyperliquid **agent wallet** (API wallet) over the master account key: an agent key can
->   trade but cannot withdraw, and it can be revoked without rotating the master key.
-> - See [Signing](https://bloxwap.github.io/hyperliquid/docs/signing/) for how wallets, signatures, and nonces work.
+## Documentation
+
+Browse the [SDK documentation](https://bloxwap.github.io/hyperliquid/docs/) for installation, clients, transports, signing, utilities, and guides.
+
+The documentation uses [Fumadocs](https://www.fumadocs.dev/) and is hosted on GitHub Pages. Its Markdown source lives in `apps/docs/content/docs/` in the [Bloxwap Hyperliquid SDK repository](https://github.com/bloxwap/hyperliquid).
+
+## Security
+
+**This SDK handles private keys and wallet operations.** Never hardcode private keys in source or commit them to version control. Load them from environment variables or a secret store, and keep any local `.env` files out of source control (Bun auto-loads a local `.env`).
+
+For trading bots, prefer a Hyperliquid agent wallet (API wallet) over the master account key: an agent key can trade but cannot withdraw, and it can be revoked without rotating the master key.
+
+See [Signing](https://bloxwap.github.io/hyperliquid/docs/signing/) for how wallets, signatures, and nonces work.
+
+## License
+
+[MIT](https://github.com/bloxwap/hyperliquid/blob/main/LICENSE)

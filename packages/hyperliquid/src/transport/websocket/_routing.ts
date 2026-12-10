@@ -123,10 +123,10 @@ const BY_USER_STATE: ChannelRoute = {
  *
  * Channels deliberately absent — they are broadcast, and must stay that way:
  * `allMids`, `assetCtxs`, `spotAssetCtxs`, `allDexsAssetCtxs` (keyed on an optional `dex` whose
- * absent and empty forms are not distinguishable in the frame), `fastAssetCtxs` (compressed body),
- * and `notification`, `orderUpdates`, `outcomeMetaUpdates`, `userEvents` (the subscribed `user` is
- * not part of the frame at all). The transport's own `subscriptionResponse`, `post`, `error`, `pong`
- * and `explorer*_` channels are broadcast for the same reason.
+ * absent and empty forms are not distinguishable in the frame), `fastAssetCtxs` and `l2`
+ * (compressed body), and `notification`, `orderUpdates`, `outcomeMetaUpdates`, `userEvents` (the
+ * subscribed `user` is not part of the frame at all). The transport's own `subscriptionResponse`,
+ * `post`, `error`, `pong` and `explorer*_` channels are broadcast for the same reason.
  */
 const ROUTES: Map<string, ChannelRoute> = new Map([
   // --- Coin channels ---------------------------------------------------------

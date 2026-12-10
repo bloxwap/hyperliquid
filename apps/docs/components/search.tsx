@@ -15,7 +15,7 @@ import {
   type SharedProps,
 } from "fumadocs-ui/components/dialog/search";
 import Link from "next/link";
-import { useEffect } from "react";
+import { type KeyboardEvent, useEffect, useRef } from "react";
 
 const client = staticClient({ from: `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/search-index.json` });
 
@@ -26,6 +26,10 @@ const SUGGESTIONS = [
   { title: "Signing", href: "/docs/signing/" },
   { title: "Guides", href: "/docs/guides/" },
 ];
+
+function allowNativeEnter(event: KeyboardEvent<HTMLElement>) {
+  if (event.key === "Enter") event.stopPropagation();
+}
 
 /** HIG skeleton rows; only the first is announced, the others are decorative. */
 function SearchSkeleton() {
@@ -48,7 +52,7 @@ function SearchEmpty({ onNavigate }: { onNavigate: () => void }) {
           <ul>
             {SUGGESTIONS.map((suggestion) => (
               <li key={suggestion.href}>
-                <Link href={suggestion.href} onClick={onNavigate}>
+                <Link href={suggestion.href} onClick={onNavigate} onKeyDown={allowNativeEnter}>
                   {suggestion.title}
                 </Link>
               </li>
@@ -62,6 +66,17 @@ function SearchEmpty({ onNavigate }: { onNavigate: () => void }) {
 
 export default function DocsSearchDialog(props: SharedProps) {
   const { search, setSearch, query } = useDocsSearch({ client });
+  const openerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  // Capture the trigger before Radix moves focus into the dialog so closing restores focus cleanly.
+  if (props.open && !wasOpenRef.current && typeof document !== "undefined") {
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    wasOpenRef.current = true;
+  } else if (!props.open && wasOpenRef.current) {
+    wasOpenRef.current = false;
+  }
 
   // The static index (~800 KB) is fetched and parsed on first use. Start that when the dialog
   // opens, so it is usually ready by the first keystroke instead of stalling the first query.
@@ -74,26 +89,50 @@ export default function DocsSearchDialog(props: SharedProps) {
   const pending = search.length > 0 && (query.isLoading || query.data === "empty");
   const items = query.data !== "empty" ? query.data : pending ? [] : null;
 
+  const handleNavigate = () => {
+    openerRef.current = null;
+    props.onOpenChange(false);
+  };
+
   return (
-    <SearchDialog search={search} onSearchChange={setSearch} isLoading={query.isLoading} {...props}>
-      <SearchDialogOverlay />
-      <SearchDialogContent>
+    <SearchDialog
+      search={search}
+      onSearchChange={setSearch}
+      onSelect={() => {
+        openerRef.current = null;
+      }}
+      isLoading={query.isLoading}
+      error={query.error ?? undefined}
+      {...props}
+    >
+      <SearchDialogOverlay className="search-overlay" />
+      <SearchDialogContent
+        className="search-dialog"
+        onCloseAutoFocus={(event) => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) {
+            event.preventDefault();
+            opener.focus();
+          }
+        }}
+      >
         <SearchDialogHeader className="search-header">
           <SearchDialogIcon />
-          <SearchDialogInput />
-          <SearchDialogClose />
+          <SearchDialogInput aria-label="Search documentation" aria-busy={query.isLoading || undefined} />
+          <SearchDialogClose onKeyDown={allowNativeEnter} />
         </SearchDialogHeader>
-        {query.error ? (
+        <SearchDialogList
+          className="search-list"
+          items={query.error ? null : items}
+          Empty={() => (pending ? <SearchSkeleton /> : <SearchEmpty onNavigate={handleNavigate} />)}
+        />
+        {query.error && (
           <div className="search-error">
-            <Alert severity="error" title="Search unavailable">
+            <Alert severity="error" title="Search unavailable" announce={false}>
               <p>Reload to retry, or use the navigation.</p>
             </Alert>
           </div>
-        ) : (
-          <SearchDialogList
-            items={items}
-            Empty={() => (pending ? <SearchSkeleton /> : <SearchEmpty onNavigate={() => props.onOpenChange(false)} />)}
-          />
         )}
       </SearchDialogContent>
     </SearchDialog>

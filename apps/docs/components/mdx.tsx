@@ -1,7 +1,7 @@
 import { type AlertSeverity, Callout as HIGCallout } from "@bloxwap/hig/react/status";
 import defaultComponents from "fumadocs-ui/mdx";
 import type { MDXComponents } from "mdx/types";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { CalloutType } from "@/lib/remark-callouts";
 
 const callouts: Record<CalloutType, { title: string; severity: AlertSeverity }> = {
@@ -24,6 +24,15 @@ export function Callout({ type = "note", children }: { type?: CalloutType; child
   );
 }
 
+function ScrollableTable(props: ComponentProps<"table">) {
+  return (
+    /* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll wide tables horizontally. */
+    <section className="docs-table-scroll prose-no-margin" aria-label="Scrollable table" tabIndex={0}>
+      <table {...props} />
+    </section>
+  );
+}
+
 export function getMDXComponents(components?: MDXComponents): MDXComponents {
-  return { ...defaultComponents, Callout, ...components };
+  return { ...defaultComponents, Callout, table: ScrollableTable, ...components };
 }

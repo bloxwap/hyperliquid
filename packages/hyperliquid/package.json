@@ -1,6 +1,6 @@
 {
   "name": "@bloxwap/hyperliquid",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Blazing fast TypeScript Hyperliquid SDK.",
   "license": "MIT",
   "type": "module",
@@ -228,6 +228,7 @@
     "./api/subscription/candle": "./src/api/subscription/_methods/candle.ts",
     "./api/subscription/clearinghouseState": "./src/api/subscription/_methods/clearinghouseState.ts",
     "./api/subscription/fastAssetCtxs": "./src/api/subscription/_methods/fastAssetCtxs.ts",
+    "./api/subscription/l2": "./src/api/subscription/_methods/l2.ts",
     "./api/subscription/l2Book": "./src/api/subscription/_methods/l2Book.ts",
     "./api/subscription/notification": "./src/api/subscription/_methods/notification.ts",
     "./api/subscription/openOrders": "./src/api/subscription/_methods/openOrders.ts",

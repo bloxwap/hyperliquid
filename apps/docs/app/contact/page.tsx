@@ -1,20 +1,20 @@
-import { HomeLayout } from "fumadocs-ui/layouts/home";
 import type { Metadata } from "next";
+import { HomeLayout } from "@/components/home-layout";
 import { SiteFooter } from "@/components/site-footer";
-import { baseOptions } from "@/lib/layout.shared";
-import { siteUrl } from "@/lib/social";
+import { siteName, socialMetadata } from "@/lib/social";
+
+const description =
+  "How to contact the Bloxwap team about the Hyperliquid SDK: email support, GitHub issues, and community channels.";
 
 export const metadata: Metadata = {
+  ...socialMetadata("/contact/", `Contact · ${siteName}`, description, "/"),
   title: "Contact",
-  description:
-    "How to contact the Bloxwap team about the Hyperliquid SDK: email support, GitHub issues, and community channels.",
-  alternates: { canonical: new URL("contact/", siteUrl).href },
 };
 
 export default function ContactPage() {
   return (
-    <HomeLayout {...baseOptions()} className="min-h-dvh">
-      <main className="landing prose trust-page">
+    <HomeLayout>
+      <main id="main-content" className="landing prose trust-page" tabIndex={-1}>
         <h1>Contact</h1>
         <p>
           The Hyperliquid SDK is maintained by Bloxwap, Inc. Choose the channel that matches what you need; the team

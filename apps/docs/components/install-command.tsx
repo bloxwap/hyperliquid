@@ -19,7 +19,7 @@ export function InstallCommand() {
   const { command } = managers[selected]!;
 
   return (
-    <div className="package-install">
+    <div className="package-install" dir="ltr">
       <div className="seg seg--mono" role="tablist" aria-label="Package manager">
         {managers.map(({ name }, index) => (
           <button

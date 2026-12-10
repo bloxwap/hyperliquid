@@ -149,7 +149,7 @@ export function homeStructuredData(): Record<string, unknown> {
         name: organization.name,
         alternateName: "Bloxwap",
         url: organization.url,
-        logo: absoluteUrl("logos/bloxwap-symbol.svg"),
+        logo: absoluteUrl("icon.svg"),
         email: organization.email,
         sameAs: organization.sameAs,
         contactPoint: {

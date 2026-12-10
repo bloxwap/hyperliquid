@@ -75,10 +75,10 @@ function highlight(element: HTMLElement, text: string): void {
     token.className = match[0].startsWith("//")
       ? "syntax-muted"
       : match[0].startsWith('"')
-        ? "syntax-green"
+        ? "syntax-string"
         : /Client|Transport/.test(match[0])
-          ? "syntax-blue"
-          : "syntax-purple";
+          ? "syntax-type"
+          : "syntax-keyword";
     token.textContent = match[0];
     nodes.push(token);
     offset = match.index + match[0].length;
@@ -99,14 +99,14 @@ function AnimatedCode({ text }: { text: string }) {
     const viewport = viewportRef.current;
     const measure = measureRef.current;
     if (!code || !viewport || !measure) return;
-    const oldHeight = viewport.getBoundingClientRect().height;
-    const newHeight = measure.getBoundingClientRect().height;
     if (previous.current === text || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       highlight(code, text);
       previous.current = text;
       viewport.style.height = "auto";
       return;
     }
+    const oldHeight = viewport.getBoundingClientRect().height;
+    const newHeight = measure.getBoundingClientRect().height;
 
     // Keep the code usable while interaction-only animation modules load. A retired effect
     // must not animate a later selection or touch a component that has unmounted.
@@ -281,15 +281,63 @@ function Option({ pressed, onPress, children }: { pressed: boolean; onPress: () 
   );
 }
 
+function PlaygroundOutput({ coin, feed }: { coin: Coin; feed: Feed | null }) {
+  const [retry, setRetry] = useState(0);
+  const stream = useMarketStream(coin, feed, retry);
+
+  return (
+    <div className="playground-output">
+      <div className="playground-output-toolbar">
+        <span className="playground-status" data-status={stream.status} role="status">
+          <i />
+          {statusLabels[stream.status]}
+        </span>
+        {stream.receivedAt !== null && (
+          <span className="playground-event-count">
+            {stream.count.toLocaleString()} events · {new Date(stream.receivedAt).toLocaleTimeString()}
+          </span>
+        )}
+        {stream.status === "off" && <span className="playground-network">Mainnet</span>}
+      </div>
+      {stream.payload ? (
+        /* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the live JSON. */
+        <pre className="playground-json" dir="ltr" tabIndex={0}>
+          <code>{stream.payload}</code>
+        </pre>
+      ) : stream.status === "error" ? (
+        <div className="playground-empty playground-error">
+          <Alert
+            severity="error"
+            title="Couldn't connect"
+            action={
+              <Button intent="secondary" onClick={() => setRetry((value) => value + 1)}>
+                <RotateCcw size={14} aria-hidden /> Retry
+              </Button>
+            }
+          >
+            <p>Retry or choose another feed. {coin} · Hyperliquid mainnet</p>
+          </Alert>
+        </div>
+      ) : (
+        <div className="playground-empty">
+          <Radio size={20} aria-hidden />
+          <p>{stream.status === "off" ? "Pick a feed. Watch the market move." : "Listening for the first update…"}</p>
+          <span>
+            {stream.status === "off" ? "Real data. Your code. No API key needed." : `${coin} · Hyperliquid mainnet`}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MarketPlayground() {
   const [coin, setCoin] = useState<Coin>("BTC");
   const [feed, setFeed] = useState<Feed | null>(null);
-  const [retry, setRetry] = useState(0);
-  const stream = useMarketStream(coin, feed, retry);
   const code = snippet(coin, feed);
 
   return (
-    <div className="code-window playground">
+    <section className="code-window playground" aria-label="Playground code and live output" dir="ltr">
       <div className="code-toolbar">
         <div className="window-dots" aria-hidden="true">
           <i />
@@ -333,51 +381,8 @@ export function MarketPlayground() {
           </div>
           <AnimatedCode text={code} />
         </div>
-        <div className="playground-output">
-          <div className="playground-output-toolbar">
-            <span className="playground-status" data-status={stream.status} role="status">
-              <i />
-              {statusLabels[stream.status]}
-            </span>
-            {stream.receivedAt !== null && (
-              <span className="playground-event-count">
-                {stream.count.toLocaleString()} events · {new Date(stream.receivedAt).toLocaleTimeString()}
-              </span>
-            )}
-            {stream.status === "off" && <span className="playground-network">Mainnet</span>}
-          </div>
-          {stream.payload ? (
-            /* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the live JSON. */
-            <pre className="playground-json" tabIndex={0}>
-              <code>{stream.payload}</code>
-            </pre>
-          ) : stream.status === "error" ? (
-            <div className="playground-empty playground-error">
-              <Alert
-                severity="error"
-                title="Couldn't connect"
-                action={
-                  <Button intent="secondary" onClick={() => setRetry((value) => value + 1)}>
-                    <RotateCcw size={14} aria-hidden /> Retry
-                  </Button>
-                }
-              >
-                <p>Retry or choose another feed. {coin} · Hyperliquid mainnet</p>
-              </Alert>
-            </div>
-          ) : (
-            <div className="playground-empty">
-              <Radio size={20} aria-hidden />
-              <p>
-                {stream.status === "off" ? "Pick a feed. Watch the market move." : "Listening for the first update…"}
-              </p>
-              <span>
-                {stream.status === "off" ? "Real data. Your code. No API key needed." : `${coin} · Hyperliquid mainnet`}
-              </span>
-            </div>
-          )}
-        </div>
+        <PlaygroundOutput coin={coin} feed={feed} />
       </div>
-    </div>
+    </section>
   );
 }

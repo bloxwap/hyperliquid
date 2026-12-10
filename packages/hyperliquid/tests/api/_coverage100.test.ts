@@ -23,7 +23,8 @@ import { FormatError, floatToWire } from "../../src/utils/_format.ts";
 import { SymbolConverter } from "../../src/utils/_symbolConverter.ts";
 import { FakeRuntime } from "../_fakeRuntime.ts";
 
-const TEST_KEY = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" as const;
+// Default Foundry/Anvil account #0 (0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266).
+const ANVIL_ACCOUNT_0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as const;
 const SAMPLE_SIG = {
   r: "0x1111111111111111111111111111111111111111111111111111111111111111",
   s: "0x2222222222222222222222222222222222222222222222222222222222222222",
@@ -199,7 +200,7 @@ describe("api/exchange/_methods/_base/_dispatch coverage", () => {
 
 describe("api/exchange/_methods/_base/_shell and execute coverage", () => {
   test("zero-hop sync fast path, prepareOnly fast path, mixed ordered/bounded guard, and skipValidation string expiresAfter", async () => {
-    const wallet = await createFastLocalWallet(TEST_KEY, { wasm: false });
+    const wallet = await createFastLocalWallet(ANVIL_ACCOUNT_0, { wasm: false });
     const transport = makeMockTransport();
     const now = Date.now();
 
@@ -331,7 +332,7 @@ describe("actions/orderBatcher coverage", () => {
   };
 
   test("validates constructor limits, handles filled/invalid statuses, NUL vaultAddress key, and partial queued abort", async () => {
-    const wallet = await createFastLocalWallet(TEST_KEY, { wasm: false });
+    const wallet = await createFastLocalWallet(ANVIL_ACCOUNT_0, { wasm: false });
     const transport = makeMockTransport();
 
     // Invalid limits throw RangeError (line 119).

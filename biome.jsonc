@@ -35,6 +35,7 @@
       "!apps/docs/next-env.d.ts",
       // Copied brand assets retain their original formatting and provenance metadata.
       "!apps/docs/public/logos",
+      "!apps/docs/public/icon.svg",
       "!.hig-source",
       "!.hig-artifacts",
       "!apps/docs/test-results",

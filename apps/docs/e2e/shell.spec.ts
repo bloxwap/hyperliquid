@@ -22,6 +22,9 @@ test("static shell, keyboard install and copy success/failure", async ({ page })
   });
   await page.goto("/hyperliquid/");
   await expect(page.locator("[data-hig-motion]")).toHaveAttribute("data-hig-density", "comfortable");
+  await expect(page.getByRole("region", { name: "Market data code example" })).toHaveAttribute("dir", "ltr");
+  await expect(page.getByRole("region", { name: "Playground code and live output" })).toHaveAttribute("dir", "ltr");
+  await expect(page.locator(".package-install")).toHaveAttribute("dir", "ltr");
   // HIG package CSS is applied: fine pointers get 44px targets and copy actions retain their 48px target.
   const primary = page.locator(".hero-action[data-intent=primary]");
   await expect(primary).toHaveClass(/hig-button/);
@@ -87,6 +90,12 @@ test("coarse pointers get 48px navigation and install targets", async ({ browser
     await expectTarget(page.getByRole("button", { name: "Copy install command" }), 48);
     await expectTarget(page.getByRole("button", { name: "Open Search" }), 48);
     await expectTarget(page.getByRole("button", { name: "Toggle Menu" }), 48);
+    await page.getByRole("button", { name: "Open Search" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator("input").fill("transport");
+    await expectTarget(dialog.getByRole("button", { name: "Close Search" }), 48);
+    await expectTarget(dialog.getByRole("option").first(), 48);
+    await page.keyboard.press("Escape");
     await expectTarget(page.locator(".footer-col a").first(), 48);
     await page.goto("/hyperliquid/docs/clients/");
     await expectTarget(page.locator("#nd-subnav").getByRole("button", { name: "Open Sidebar" }), 48);
@@ -96,14 +105,28 @@ test("coarse pointers get 48px navigation and install targets", async ({ browser
   }
 });
 
+test("forced colors preserve selected control outlines", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/hyperliquid/");
+  await expect(page.getByRole("tab", { name: "bun", exact: true })).toHaveCSS("outline-style", "solid");
+  await expect(page.getByRole("button", { name: "Off", exact: true })).toHaveCSS("outline-style", "solid");
+});
+
 test("home keeps 320px and 390px layouts contained at 200% text", async ({ page }) => {
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/hyperliquid/");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const initialHeroSize = await page
+      .locator(".hero h1")
+      .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
     await page.evaluate(() => {
       document.documentElement.style.fontSize = "32px";
     });
+    const enlargedHeroSize = await page
+      .locator(".hero h1")
+      .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+    expect(enlargedHeroSize).toBeGreaterThan(initialHeroSize);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const brand = await page.locator(".brand-lockup").boundingBox();
     const search = await page.getByRole("button", { name: "Open Search" }).boundingBox();
@@ -118,18 +141,28 @@ test("home keeps 320px and 390px layouts contained at 200% text", async ({ page 
   }
 });
 
-test("search keyboard, results, empty state and deep link", async ({ page }) => {
+test("search Enter activates only the focused close or suggestion control", async ({ page }) => {
   await page.goto("/hyperliquid/docs/clients/");
   await page.keyboard.press("Control+k");
-  const input = page.getByRole("dialog").locator("input");
+  const dialog = page.getByRole("dialog");
+  const input = dialog.locator("input");
   await input.fill("transport");
-  await expect(page.getByRole("dialog").getByRole("option").first()).toBeVisible();
+  await expect(dialog.getByRole("option").first()).toBeVisible();
+  const close = dialog.getByRole("button", { name: "Close Search" });
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/docs\/clients\/$/);
+
+  await page.keyboard.press("Control+k");
   await input.fill("zzzzdoesnotexistzzzz");
   await expect(page.getByRole("heading", { name: "No matches" })).toBeVisible();
   await expect(page.getByText("Try a method name", { exact: false })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toBeHidden();
-  await expect(page.locator("h1")).toContainText("Clients");
+  const suggestion = dialog.getByRole("link", { name: "Connect", exact: true });
+  await suggestion.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/docs\/transports\/$/);
 });
 
 test("market SDK subscription, payload, asset change and off", async ({ page }) => {
@@ -154,6 +187,7 @@ test("market SDK subscription, payload, asset change and off", async ({ page }) 
   await page.getByRole("button", { name: "Mid price", exact: true }).click();
   await expect(page.locator(".playground-status")).toHaveAttribute("data-status", "live");
   await expect(page.locator(".playground-json")).toContainText("65000");
+  await expect(page.locator(".playground-json")).toHaveAttribute("dir", "ltr");
   await page.getByRole("button", { name: "Solana", exact: true }).click();
   await expect(page.locator(".playground-json")).toContainText("150");
   await page.getByRole("button", { name: "Off", exact: true }).click();
@@ -204,12 +238,32 @@ test("market loading, server rejection and retry", async ({ page }) => {
   await expect(page.locator(".playground-status")).toHaveAttribute("data-status", "live");
 });
 
-test("search offline error is visible", async ({ page }) => {
-  await page.route("**/search-index.json", (route) => route.abort());
-  await page.goto("/hyperliquid/docs/clients/");
-  await page.keyboard.press("Control+k");
-  await page.getByRole("dialog").locator("input").fill("transport");
-  await expect(page.getByRole("alert")).toContainText("Search unavailable");
+test("search loading and offline errors preserve combobox references and status", async ({ page }) => {
+  let releaseSearch = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseSearch = resolve;
+  });
+  await page.route("**/search-index.json", async (route) => {
+    await gate;
+    await route.abort();
+  });
+  try {
+    await page.goto("/hyperliquid/docs/clients/");
+    await page.keyboard.press("Control+k");
+    const dialog = page.getByRole("dialog");
+    const input = dialog.locator("input");
+    await input.fill("transport");
+    await expect(input).toHaveAttribute("aria-busy", "true");
+    releaseSearch();
+    await expect(page.locator(".search-error")).toContainText("Search unavailable");
+    await expect(dialog.locator('.search-list > p[role="status"]')).toHaveText(/Search failed/);
+    await expect(input).toHaveAttribute("aria-controls", "fd-search-list");
+    await expect(dialog.locator("#fd-search-list")).toHaveCount(1);
+    await expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+  } finally {
+    releaseSearch();
+  }
 });
 
 test("GitHub alerts render as HIG callouts", async ({ page }) => {
@@ -251,6 +305,12 @@ test("playground controls are keyboard operable and its code copies", async ({ p
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { copied?: string }).copied ?? ""))
     .toContain("Explore live Hyperliquid market data");
+  const code = page.locator(".playground-code-viewport pre");
+  await code.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(code).toBeFocused();
+  await expect(code).toHaveCSS("outline-offset", "-3px");
 });
 
 test("search and market implementations load only after interaction", async ({ page }) => {

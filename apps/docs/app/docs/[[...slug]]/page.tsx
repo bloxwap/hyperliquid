@@ -1,11 +1,12 @@
-import { DocsBody, DocsPage } from "fumadocs-ui/layouts/docs/page";
+import { DocsBody, DocsDescription, DocsPage, DocsTitle, EditOnGitHub } from "fumadocs-ui/layouts/docs/page";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import { ArrowUpRight } from "lucide-react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getMDXComponents } from "@/components/mdx";
+import { SiteFooter } from "@/components/site-footer";
+import { homeDescription, siteName, socialMetadata } from "@/lib/social";
 import { source } from "@/lib/source";
-import { homeDescription, socialMetadata } from "@/lib/social";
+import { getMDXComponents } from "@/mdx-components";
 
 type PageProps = { params: Promise<{ slug?: string[] }> };
 
@@ -24,7 +25,11 @@ export default async function Page({ params }: PageProps) {
   const originalPath = page.path.replace(/(^|\/)index\.md$/, "$1README.md");
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full} footer={{ className: "page-nav" }}>
+    <DocsPage toc={page.data.toc} full={page.data.full} footer={{ className: "page-nav", children: <SiteFooter /> }}>
+      <DocsTitle id="main-content" tabIndex={-1}>
+        {page.data.title}
+      </DocsTitle>
+      <DocsDescription>{page.data.description}</DocsDescription>
       <DocsBody>
         <MDX
           components={getMDXComponents({
@@ -32,12 +37,14 @@ export default async function Page({ params }: PageProps) {
           })}
         />
       </DocsBody>
-      <a
-        className="edit-link"
+      <EditOnGitHub
+        className="edit-on-github edit-link"
         href={`https://github.com/bloxwap/hyperliquid/edit/main/apps/docs/content/docs/${originalPath}`}
+        target="_blank"
+        rel="noopener noreferrer"
       >
-        Edit this page on GitHub <ArrowUpRight size={14} aria-hidden />
-      </a>
+        Edit this page on GitHub <ArrowUpRight className="rtl-flip" size={14} aria-hidden="true" />
+      </EditOnGitHub>
     </DocsPage>
   );
 }
@@ -50,7 +57,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const page = source.getPage((await params).slug);
   if (!page) notFound();
   return {
-    ...socialMetadata(page.url, `${page.data.title} · Hyperliquid SDK`, page.data.description ?? homeDescription),
+    ...socialMetadata(page.url, `${page.data.title} · ${siteName}`, page.data.description ?? homeDescription),
     title: page.data.title,
   };
 }

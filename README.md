@@ -1,12 +1,14 @@
-<h1 align="center">Hyperliquid SDK</h1>
+<h1 align="center">Bloxwap Hyperliquid SDK</h1>
 
-<p align="center"><strong>Blazing fast TypeScript SDK for Hyperliquid. <a href="https://bloxwap.github.io/hyperliquid/docs/">Try the docs</a>.</strong></p>
+<p align="center"><strong>Blazing fast TypeScript SDK for Hyperliquid. <a href="https://bloxwap.github.io/hyperliquid/">Try the docs</a>.</strong></p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm version" src="https://img.shields.io/npm/v/@bloxwap/hyperliquid?color=blue&style=flat-square"></a>
-  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@bloxwap/hyperliquid.svg?style=flat-square"></a>
-  <a href="https://codecov.io/gh/bloxwap/hyperliquid"><img alt="Codecov coverage" src="https://img.shields.io/codecov/c/github/bloxwap/hyperliquid?branch=main&style=flat-square"></a>
+  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm version" src="https://img.shields.io/npm/v/@bloxwap/hyperliquid?style=flat-square&amp;color=blue"></a>
+  <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@bloxwap/hyperliquid?style=flat-square&amp;color=blue"></a>
+  <a href="https://github.com/bloxwap/hyperliquid/actions/workflows/tests_offline.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/bloxwap/hyperliquid/tests_offline.yml?branch=main&amp;label=CI&amp;style=flat-square"></a>
+  <a href="https://codecov.io/gh/bloxwap/hyperliquid"><img alt="Codecov coverage" src="https://img.shields.io/codecov/c/github/bloxwap/hyperliquid?branch=main&amp;style=flat-square"></a>
   <a href="https://bundlejs.com/?q=@bloxwap/hyperliquid&amp;config=%7B%22esbuild%22%3A%7B%22external%22%3A%5B%22viem%22%2C%22tiny-secp256k1%22%2C%22hash-wasm%22%5D%7D%7D"><img alt="Bundle size" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdeno.bundlejs.com%2F%3Fq%3D%40bloxwap%2Fhyperliquid%26config%3D%257B%2522esbuild%2522%253A%257B%2522external%2522%253A%255B%2522viem%2522%252C%2522tiny-secp256k1%2522%252C%2522hash-wasm%2522%255D%257D%257D&amp;query=%24.size.compressedSize&amp;label=minzipped+size&amp;style=flat-square&amp;color=blue"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/npm/l/@bloxwap/hyperliquid?style=flat-square&amp;color=blue"></a>
 </p>
 
 ## Features
@@ -14,7 +16,7 @@
 - **Typed.** Source code is 100% TypeScript with comprehensive type safety.
 - **Minimal dependencies.** A few small, trusted dependencies keep the bundle lean.
 - **Cross-environment support.** Compatible with Bun, Node.js, React Native, and all major JavaScript runtimes.
-- **Easy integration.** Works seamlessly with [viem](https://github.com/wevm/viem) accounts, local private keys or JSON-RPC browser wallets.
+- **Easy integration.** Works seamlessly with [viem](https://github.com/wevm/viem) accounts, local private keys, or JSON-RPC browser wallets.
 - **Tested.** Offline and online test suites run in CI.
 
 ## Installation
@@ -28,7 +30,7 @@ bun add @bloxwap/hyperliquid
 ### Node.js 22.12+ / React Native 0.86+
 
 ```sh
-npm i @bloxwap/hyperliquid
+npm install @bloxwap/hyperliquid
 ```
 
 ### pnpm
@@ -43,12 +45,11 @@ pnpm add @bloxwap/hyperliquid
 yarn add @bloxwap/hyperliquid
 ```
 
-> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the
-> [documentation](https://bloxwap.github.io/hyperliquid/docs/).
+> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
 
 ## Release status
 
-`0.11.0` is an early developer preview; expect breaking changes before `1.0`.
+`0.12.0` is an early developer preview; expect breaking changes before `1.0`. See the [changelog](packages/hyperliquid/CHANGELOG.md) for release notes.
 
 ## Usage
 
@@ -75,6 +76,8 @@ const book = await info.l2Book({ coin: "BTC" });
 ```
 
 ### Trade
+
+Install the optional `viem` package if you use `viem/accounts` (or pass a raw private key string directly as `wallet`).
 
 ```ts
 // Import modules
@@ -109,11 +112,7 @@ await exchange.updateLeverage({ asset: 0, isCross: true, leverage: 5 });
 await exchange.withdraw3({ destination: "0x...", amount: "1" });
 ```
 
-For low-latency bots, pass the raw private key string as `wallet`: the client then signs with WASM secp256k1 by
-default, with a pure-JS fallback where WASM cannot load (~274 to ~104 µs per order on Node 24, ~155 to ~102 µs on
-Bun 1.4, measured on a Linux box). Also batch many orders into one `exchange.order({ orders: [...] })` call: ~161 µs
-down to ~3.2 µs per order when 100 orders share one call. Details in the
-[low-latency recipe](https://bloxwap.github.io/hyperliquid/docs/signing/#low-latency-recipe-bots--hft).
+For low-latency bots, pass the raw private key string as `wallet`: the client then signs with WASM secp256k1 by default, with a pure-JS fallback where WASM cannot load (~274 to ~104 µs per order on Node 24, ~155 to ~102 µs on Bun 1.4, measured on a Linux box). Install the optional `hash-wasm` package for ambient keccak acceleration; trusted callers can also pass `{ skipValidation: true }`. Batch many orders into one `exchange.order({ orders: [...] })` call: ~161 µs down to ~3.2 µs per order when 100 orders share one call. Details in the [low-latency recipe](https://bloxwap.github.io/hyperliquid/docs/signing/#low-latency-recipe-bots--hft).
 
 ### Subscribe
 
@@ -145,11 +144,9 @@ await subs.l2Book({ coin: "ETH" }, (data) => {
 
 ## Documentation
 
-Browse the [SDK documentation](https://bloxwap.github.io/hyperliquid/docs/) for installation, clients, transports, signing,
-utilities, and guides.
+Browse the [SDK documentation](https://bloxwap.github.io/hyperliquid/docs/) for installation, clients, transports, signing, utilities, and guides.
 
-The documentation uses [Fumadocs](https://www.fumadocs.dev/) and is hosted on GitHub Pages. Its Markdown source lives in
-[`apps/docs/content/docs/`](apps/docs/content/docs/README.md).
+The documentation uses [Fumadocs](https://www.fumadocs.dev/) and is hosted on GitHub Pages. Its Markdown source lives in [`apps/docs/content/docs/`](apps/docs/content/docs/README.md), and the published npm package README lives in [`packages/hyperliquid/README.md`](packages/hyperliquid/README.md).
 
 ## Development
 
@@ -160,8 +157,7 @@ This repository is a Bun workspace with one install and one root `bun.lock`:
 | [`packages/hyperliquid`](packages/hyperliquid/README.md) | Published `@bloxwap/hyperliquid` SDK, source, tests, and package tooling |
 | [`apps/docs`](apps/docs/README.md) | Fumadocs application, Markdown content, and GitHub Pages export |
 
-The root package is private and coordinates development. The SDK builds to `packages/hyperliquid/dist`; the docs app
-exports static files to `apps/docs/out`. Only the SDK's generated package is published to npm.
+The root package is private and coordinates development. The SDK builds to `packages/hyperliquid/dist`; the docs app exports static files to `apps/docs/out`. Only the SDK's generated package is published to npm.
 
 Run these commands from the repository root:
 
@@ -172,13 +168,9 @@ bun run test:offline
 bun run build
 ```
 
-Type-checking and declaration emit use [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the TypeScript 7
-compiler, which ships native binaries for macOS arm64 and Linux x64/arm64. On other platforms, or to compare against
-TypeScript 5, run `bun run typecheck:tsc` and build with `HL_TSC=tsc bun run build`. TypeScript 5.9 stays installed
-for the build's JS-API tooling and for the published-consumer check.
+Type-checking and declaration emit use [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the TypeScript 7 compiler, which ships native binaries for macOS arm64 and Linux x64/arm64. On other platforms, or to compare against TypeScript 5, run `bun run typecheck:tsc` and build with `HL_TSC=tsc bun run build`. TypeScript 5.9 stays installed for the build's JS-API tooling and for the published-consumer check.
 
-To develop the documentation, run `bun run docs:dev` and open `http://localhost:3901`. See the
-[documentation app guide](apps/docs/README.md) for content checks, production builds, and GitHub Pages deployment.
+To develop the documentation, run `bun run docs:dev` and open `http://localhost:3901`. See the [documentation app guide](apps/docs/README.md) for content checks, production builds, and GitHub Pages deployment.
 
 Coverage target is 100% line, branch, and function coverage.
 

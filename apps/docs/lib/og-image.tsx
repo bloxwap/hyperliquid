@@ -24,8 +24,8 @@ const BAR: [color: string, share: number][] = [
   [BRAND.green, 62],
   [tokens.colors.info.srgb, 14],
   ["#B300FF", 10],
-  ["#FF479C", 8],
-  ["#FFFB38", 6],
+  [tokens.colors.negative.srgb, 8],
+  [tokens.colors.warning.srgb, 6],
 ];
 
 // The dedicated OG subset verifies each packaged face against its SHA-256 manifest.

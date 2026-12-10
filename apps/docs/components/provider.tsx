@@ -7,12 +7,12 @@ import { lazy, type ReactNode } from "react";
 const SearchDialog = lazy(() => import("./search"));
 
 /**
- * Fumadocs keeps routing, search and theme; HIGProvider supplies comfortable density and follows the OS
- * reduced-motion setting. No feedback sink is passed, so HIG controls stay silent on this documentation site.
+ * Fumadocs handles routing and search in dark-only mode (no theme switcher or 'd' hotkey); HIGProvider supplies
+ * comfortable density and follows the OS reduced-motion setting without a feedback sink.
  */
 export function Provider({ children }: { children: ReactNode }) {
   return (
-    <RootProvider theme={{ forcedTheme: "dark" }} search={{ SearchDialog, preload: false }}>
+    <RootProvider theme={{ enabled: false }} search={{ SearchDialog, preload: false }}>
       <HIGProvider density="comfortable" locale="en">
         {children}
       </HIGProvider>

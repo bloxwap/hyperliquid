@@ -1,12 +1,11 @@
-import { HomeLayout } from "fumadocs-ui/layouts/home";
 import { ArrowDown, ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { CopyButton } from "@/components/copy-button";
+import { HomeLayout } from "@/components/home-layout";
 import { InstallCommand } from "@/components/install-command";
 import { MarketPlayground } from "@/components/market-playground";
 import { SiteFooter } from "@/components/site-footer";
 import { homeStructuredData, jsonLdScript } from "@/lib/agent";
-import { baseOptions } from "@/lib/layout.shared";
 
 const jsonLd = homeStructuredData();
 
@@ -45,9 +44,8 @@ const mids = await client.allMids();
 
 export default function Home() {
   return (
-    // min-h-dvh lets .landing grow into the slack, keeping the footer at the bottom of a tall window.
-    <HomeLayout {...baseOptions()} className="min-h-dvh">
-      <main className="landing">
+    <HomeLayout>
+      <main id="main-content" className="landing" tabIndex={-1}>
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: Static JSON-LD is escaped by jsonLdScript before embedding in HTML. */}
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(jsonLd) }} />
         <div className="hero">
@@ -69,12 +67,12 @@ export default function Home() {
                 Try the playground <ArrowDown size={16} aria-hidden />
               </a>
               <Link className="hig-button hero-action" data-intent="secondary" href="/docs/">
-                Get started <ArrowRight size={16} aria-hidden />
+                Get started <ArrowRight className="rtl-flip" size={16} aria-hidden />
               </Link>
             </div>
             <InstallCommand />
           </div>
-          <div className="code-window">
+          <section className="code-window" aria-label="Market data code example" dir="ltr">
             <div className="code-toolbar">
               <div className="window-dots">
                 <i />
@@ -89,32 +87,34 @@ export default function Home() {
             </div>
             <pre>
               <code>
-                <span className="syntax-purple">import</span> {"{ HttpTransport, InfoClient }"}
+                <span className="syntax-keyword">import</span> {"{ HttpTransport, InfoClient }"}
                 <br />
-                <span className="syntax-purple">from</span> <span className="syntax-green">"@bloxwap/hyperliquid"</span>
+                <span className="syntax-keyword">from</span>{" "}
+                <span className="syntax-string">"@bloxwap/hyperliquid"</span>
                 ;<br />
                 <br />
                 <span className="syntax-muted">{"// Connect to Hyperliquid"}</span>
                 <br />
-                <span className="syntax-purple">const</span> client = <span className="syntax-purple">new</span>{" "}
-                <span className="syntax-blue">InfoClient</span>({"{"}
+                <span className="syntax-keyword">const</span> client = <span className="syntax-keyword">new</span>{" "}
+                <span className="syntax-type">InfoClient</span>({"{"}
                 <br />
-                {"  "}transport: <span className="syntax-purple">new</span>{" "}
-                <span className="syntax-blue">HttpTransport</span>(),
+                {"  "}transport: <span className="syntax-keyword">new</span>{" "}
+                <span className="syntax-type">HttpTransport</span>(),
                 <br />
                 {"}"});
                 <br />
                 <br />
                 <span className="syntax-muted">{"// Read every market's mid price"}</span>
                 <br />
-                <span className="syntax-purple">const</span> mids = <span className="syntax-purple">await</span> client.
-                <span className="syntax-blue">allMids</span>();
+                <span className="syntax-keyword">const</span> mids = <span className="syntax-keyword">await</span>{" "}
+                client.
+                <span className="syntax-type">allMids</span>();
               </code>
             </pre>
             <div className="code-status">
               <span /> Typed from request to response
             </div>
-          </div>
+          </section>
         </div>
         <section id="playground" className="playground-section" aria-labelledby="playground-title">
           <div className="section-intro">
@@ -132,7 +132,7 @@ export default function Home() {
               <span className="feature-number">{feature.number}</span>
               <h2>
                 {feature.title}
-                <ArrowRight size={18} aria-hidden />
+                <ArrowRight className="rtl-flip" size={18} aria-hidden />
               </h2>
               <p>{feature.description}</p>
             </Link>

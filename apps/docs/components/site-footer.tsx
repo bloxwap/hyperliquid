@@ -1,5 +1,6 @@
 import Image from "next/image";
-import { BRAND_WORDMARK, BRAND_X } from "@/lib/brand";
+
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 // Mirrors the footer on bloxwap.com, with its on-site links made absolute.
 const columns = [
@@ -37,48 +38,48 @@ export function SiteFooter() {
     <footer className="site-footer">
       <div className="footer-grid">
         <div className="footer-brand">
-          <a className="footer-lockup" href="https://bloxwap.com" aria-label="Bloxwap home">
+          <a className="footer-lockup" href="https://bloxwap.com" aria-label="Bloxwap">
+            {/* Supplied Bloxwap artwork (brand/marks); the marks are never redrawn. */}
             <Image
-              src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/logos/bloxwap-icon-green.svg`}
+              src={`${basePath}/logos/bloxwap-icon-green.svg`}
               alt=""
               width={36}
               height={36}
+              loading="lazy"
+              decoding="async"
+              className="footer-icon"
             />
-            {/* Cropped at the baseline like bloxwap.com; the "p" descender overflows the box. */}
-            <svg
+            <Image
+              src={`${basePath}/logos/bloxwap-wordmark-white-greenx.svg`}
+              alt=""
+              width={117}
+              height={32}
+              loading="lazy"
+              decoding="async"
               className="footer-wordmark"
-              viewBox={`0 -${BRAND_WORDMARK.baseline} ${BRAND_WORDMARK.width} 157`}
-              aria-hidden="true"
-            >
-              <path className="wordmark-letters" d={BRAND_WORDMARK.letters} />
-              <g transform={BRAND_WORDMARK.xTransform}>
-                <g className="wordmark-x" fill="none" strokeWidth={BRAND_X.strokeWidth} strokeLinecap="round">
-                  {BRAND_X.paths.map((d) => (
-                    <path key={d} d={d} />
-                  ))}
-                </g>
-              </g>
-            </svg>
+            />
           </a>
           <p>The easiest way to trade.</p>
         </div>
         {columns.map((column) => (
-          <div key={column.title} className="footer-col">
+          <nav key={column.title} className="footer-col" aria-label={column.title}>
             <h2>{column.title}</h2>
             {column.links.map((link) => (
               <a key={link.label} href={link.href}>
                 {link.label}
               </a>
             ))}
-          </div>
+          </nav>
         ))}
       </div>
       <div className="footer-base">
         <span>&copy; {new Date().getFullYear()} Bloxwap, Inc.</span>
         <nav className="footer-legal" aria-label="Legal">
           <a href="https://bloxwap.com/docs/terms">Terms</a>
-          <span aria-hidden>&bull;</span>
-          <a href="https://bloxwap.com/docs/privacy">Privacy</a>
+          <span aria-hidden="true">&bull;</span>
+          <a href="https://bloxwap.github.io/privacy/">Privacy</a>
+          <span aria-hidden="true">&bull;</span>
+          <a href={`${basePath}/llms.txt`}>llms.txt</a>
         </nav>
       </div>
     </footer>

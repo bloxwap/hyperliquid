@@ -2,6 +2,31 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.12.0 - 2026-12-09
+
+### Added
+
+- Typed `l2` WebSocket order book snapshot-and-diff subscription (`SubscriptionClient.l2`,
+  `@bloxwap/hyperliquid/api/subscription/l2`, and `L2Event`, `L2Snapshot`, `L2Diff`, `L2LevelUpdate`, and
+  `L2Parameters` types):
+  - Transparently decompresses base64 + raw-DEFLATE `{ c: string }` diff frames into `{ u: L2Diff }` events alongside
+    `{ s: L2Snapshot }` snapshots and uncompressed `{ u: L2Diff }` diffs, including optional `spread` / `s` spread
+    fields when `s` (significant figures) is set.
+  - Shares single-pass compressed decoding per transport across sibling coins and listeners, maintains strict FIFO
+    arrival ordering across interleaved snapshots and compressed/uncompressed diffs, and preserves per-subscriber
+    mutable isolation (zero-copy for a sole recipient).
+
+### Changed
+
+- Extracted shared base64 + raw-DEFLATE decompression into `api/subscription/_methods/_base/_decompress.ts`, shared by
+  `fastAssetCtxs` and `l2`.
+- Replaced the literal `TEST_KEY` fixtures in `tests/api/_coverage100.test.ts` and `tests/signing/_coverage100.test.ts`
+  with the well-known Foundry/Anvil default account `#0` test signer (`ANVIL_ACCOUNT_0`) so live secret-scanning checks
+  pass cleanly without relying on new `.gitleaksignore` entries.
+- Refreshed documentation branding, layout, and README copy.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.11.0...v0.12.0
+
 ## 0.11.0 - 2026-12-08
 
 ### Added
