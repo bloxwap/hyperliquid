@@ -48,7 +48,22 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
               collateralToken: UnsignedInteger,
               /** User to update oracles. If not provided, then deployer is assumed to be oracle updater. */
               oracleUpdater: v.nullable(Address),
-              /** Whether this is a HIP-3* venue (testnet only). Defaults to false. */
+              /**
+               * Designates a HIP-3* venue at creation time. Defaults to `null`, which creates a regular HIP-3 venue.
+               * Set either `starSchema` or the deprecated `isStar`, not both.
+               */
+              starSchema: v.optional(
+                v.nullable(
+                  v.object({
+                    /** Whether portfolio margin is blocked on this venue. */
+                    blockPortfolioMargin: v.boolean(),
+                  }),
+                ),
+              ),
+              /**
+               * Whether this is a HIP-3* venue (testnet only). Defaults to false.
+               * @deprecated Use `starSchema`.
+               */
               isStar: v.optional(v.boolean()),
             }),
           ),
@@ -85,7 +100,22 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
               collateralToken: UnsignedInteger,
               /** User to update oracles. If not provided, then deployer is assumed to be oracle updater. */
               oracleUpdater: v.nullable(Address),
-              /** Whether this is a HIP-3* venue (testnet only). Defaults to false. */
+              /**
+               * Designates a HIP-3* venue at creation time. Defaults to `null`, which creates a regular HIP-3 venue.
+               * Set either `starSchema` or the deprecated `isStar`, not both.
+               */
+              starSchema: v.optional(
+                v.nullable(
+                  v.object({
+                    /** Whether portfolio margin is blocked on this venue. */
+                    blockPortfolioMargin: v.boolean(),
+                  }),
+                ),
+              ),
+              /**
+               * Whether this is a HIP-3* venue (testnet only). Defaults to false.
+               * @deprecated Use `starSchema`.
+               */
               isStar: v.optional(v.boolean()),
             }),
           ),
@@ -241,6 +271,7 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
                     "order",
                     "sendAsset",
                     "setOracle",
+                    "blockPortfolioMargin",
                   ]),
                 }),
               ]),
@@ -299,7 +330,7 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
         star: v.object({
           /** DEX name. */
           dex: v.string(),
-          /** Oracle update or action proxied on behalf of an approved user. */
+          /** Venue schema update, oracle update, or action proxied on behalf of an approved user. */
           operation: v.union([
             v.object({
               /** Spot oracle prices, sorted by asset symbol. */
@@ -307,6 +338,10 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
                 /** Sorted asset/price tuples. */
                 oraclePxs: v.array(v.tuple([v.string(), UnsignedDecimal])),
               }),
+            }),
+            v.object({
+              /** Changes the venue's `blockPortfolioMargin` schema setting. */
+              blockPortfolioMargin: v.boolean(),
             }),
             v.object({
               /** User address and the operation applied to their account. */

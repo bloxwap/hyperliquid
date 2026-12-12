@@ -887,6 +887,49 @@ describe("fastAssetCtxs", () => {
     expect(resolveInflateRawSync({ process: { getBuiltinModule: () => undefined } })).toBeUndefined();
   });
 
+  test("resolveBase64Sync() covers both native setFromBase64 and Buffer fallback decoders", async () => {
+    const { resolveBase64Sync } = await import("../../../src/api/subscription/_methods/_base/_decompress.ts");
+    const nativeDecode = resolveBase64Sync(Uint8Array.prototype);
+    const bufferDecode = resolveBase64Sync({});
+
+    for (const decode of [nativeDecode, bufferDecode]) {
+      expect(new Uint8Array(decode("YQ==", Buffer))).toEqual(new Uint8Array([0x61]));
+      expect(new Uint8Array(decode("YWI=", Buffer))).toEqual(new Uint8Array([0x61, 0x62]));
+      expect(new Uint8Array(decode("YWJj", Buffer))).toEqual(new Uint8Array([0x61, 0x62, 0x63]));
+      expect(() => decode("", Buffer)).toThrow("Invalid base64");
+      expect(() => decode("abc", Buffer)).toThrow("Invalid base64");
+      expect(() => decode("!!!!", Buffer)).toThrow("Invalid base64");
+      expect(() => decode("AB!D", Buffer)).toThrow("Invalid base64");
+      expect(() => decode("AB D", Buffer)).toThrow("Invalid base64");
+      // base64url is rejected on every runtime (Buffer alone would decode it).
+      expect(() => decode("AA-_", Buffer)).toThrow("Invalid base64");
+      expect(() => decode("AA_A", Buffer)).toThrow("Invalid base64");
+    }
+  });
+
+  test("stream decode keeps concurrent table-path frames isolated from the shared scratch buffer", async () => {
+    const { decompressJson, _setForceStreamDecompressForTests } = await import(
+      "../../../src/api/subscription/_methods/_base/_decompress.ts"
+    );
+    const zlib = await import("node:zlib");
+    const encode = (value: unknown) => zlib.deflateRawSync(JSON.stringify(value)).toString("base64");
+    const a = { A: { markPx: "1".repeat(64) } };
+    const b = { B: { midPx: "2".repeat(48) } };
+    const frameA = encode(a);
+    const frameB = encode(b);
+    const originalBuffer = globalThis.Buffer;
+    _setForceStreamDecompressForTests(true);
+    delete (globalThis as { Buffer?: unknown }).Buffer;
+    try {
+      // Both decodes start in the same tick: B's table decode runs before A's queued write is read.
+      const results = await Promise.all([decompressJson(frameA), decompressJson(frameB)]);
+      expect(results).toEqual([a, b]);
+    } finally {
+      globalThis.Buffer = originalBuffer;
+      _setForceStreamDecompressForTests(false);
+    }
+  });
+
   // The native path prefers `Bun.inflateSync` over `node:zlib`'s `inflateRawSync` on Bun. That swap is
   // only sound if both are raw DEFLATE (RFC 1951) with identical output and both reject what the
   // other rejects, so the existing error handling still applies — pinned here directly.
@@ -958,6 +1001,97 @@ describe("l2", () => {
 
       expect(received).toEqual([{ u: validDiff }]);
       expect(errorSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+// =============================================================
+// pac & sac (compressed asset context streams)
+// =============================================================
+
+describe("pac", () => {
+  test("subscribes once with the validated payload and forwards options", async () => {
+    const transport = new MockSubscriptionTransport();
+    const client = new SubscriptionClient({ transport });
+    const options: SubscriptionOptions = { signal: AbortSignal.timeout(5_000), onError: () => {} };
+
+    const sub = await client.pac(() => {}, options);
+
+    expect(transport.calls).toHaveLength(1);
+    expect(transport.calls[0].channel).toBe("pac");
+    expect(transport.calls[0].payload).toEqual({ type: "pac" });
+    expect(transport.calls[0].options?.signal).toBe(options.signal);
+    expect(typeof sub.unsubscribe).toBe("function");
+    await sub.unsubscribe();
+  });
+
+  test("decompresses snapshot and delta frames in order and skips corrupt frames", async () => {
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const transport = new MockSubscriptionTransport();
+      const client = new SubscriptionClient({ transport });
+      const received: unknown[] = [];
+      await client.pac((data) => received.push(data));
+
+      const snapshot = [
+        ["", [{ markPx: "50105.0", midPx: "50104.5", impactPxs: ["50100.0", "50110.0"] }]],
+        ["xyz", [{ markPx: "145.2", midPx: null }]],
+      ];
+      const delta = [
+        ["", [{ markPx: "50110.0" }]],
+        ["xyz", [{}]],
+      ];
+      transport.emit(await compressToBase64(snapshot));
+      transport.emit("%%%not-base64%%%");
+      transport.emit(await compressToBase64(delta));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(received).toEqual([snapshot, delta]);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe("sac", () => {
+  test("subscribes once with the validated payload and forwards options", async () => {
+    const transport = new MockSubscriptionTransport();
+    const client = new SubscriptionClient({ transport });
+    const options: SubscriptionOptions = { signal: AbortSignal.timeout(5_000), onError: () => {} };
+
+    const sub = await client.sac(() => {}, options);
+
+    expect(transport.calls).toHaveLength(1);
+    expect(transport.calls[0].channel).toBe("sac");
+    expect(transport.calls[0].payload).toEqual({ type: "sac" });
+    expect(transport.calls[0].options?.signal).toBe(options.signal);
+    expect(typeof sub.unsubscribe).toBe("function");
+    await sub.unsubscribe();
+  });
+
+  test("decompresses snapshot and delta frames in order and skips corrupt frames", async () => {
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const transport = new MockSubscriptionTransport();
+      const client = new SubscriptionClient({ transport });
+      const received: unknown[] = [];
+      await client.sac((data) => received.push(data));
+
+      const snapshot = {
+        "@1": { prevDayPx: "0.25", dayNtlVlm: "1000.0", markPx: "0.26", midPx: null, circulatingSupply: "1000000.0" },
+      };
+      const delta = { "@1": { markPx: "0.27" } };
+      transport.emit(await compressToBase64(snapshot));
+      transport.emit("%%%not-base64%%%");
+      transport.emit(await compressToBase64(delta));
+      transport.emit(await compressToBase64({}));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(received).toEqual([snapshot, delta, {}]);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
     } finally {
       errorSpy.mockRestore();
     }

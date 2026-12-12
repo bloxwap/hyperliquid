@@ -21,7 +21,7 @@ export const UserStarStateRequest = /* @__PURE__ */ (() => {
 export type UserStarStateRequest = v.InferOutput<typeof UserStarStateRequest>;
 
 /**
- * User HIP-3* approval state.
+ * User HIP-3* approval state, or `null` for users that are restricted to non-HIP-3* assets.
  * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions#user-star-state
  */
 export type UserStarStateResponse = {
@@ -35,7 +35,7 @@ export type UserStarStateResponse = {
       isBackstopLiquidatorDepositAllowed: boolean;
     } | null,
   ][];
-};
+} | null;
 
 // ============================================================
 // Execution Logic
@@ -53,7 +53,7 @@ export type UserStarStateParameters = Omit<v.InferInput<typeof UserStarStateRequ
  * @param params Parameters specific to the API request.
  * @param signalOrOptions {@link https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal | AbortSignal} to cancel
  * the request, or an {@linkcode InfoRequestOptions} object.
- * @return User HIP-3* approval state.
+ * @return User HIP-3* approval state, or `null` for users that are restricted to non-HIP-3* assets.
  *
  * @throws {ValidationError} When the request parameters fail validation (before sending).
  * @throws {TransportError} When the transport layer throws an error.

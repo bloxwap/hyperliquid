@@ -45,11 +45,11 @@ pnpm add @bloxwap/hyperliquid
 yarn add @bloxwap/hyperliquid
 ```
 
-> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
+> React Native needs polyfills for compressed subscriptions (`fastAssetCtxs`, `l2`, `pac`, `sac`) and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
 
 ## Release status
 
-`0.12.0` is an early developer preview; expect breaking changes before `1.0`. See the [changelog](packages/hyperliquid/CHANGELOG.md) for release notes.
+`0.13.0` is an early developer preview; expect breaking changes before `1.0`. See the [changelog](packages/hyperliquid/CHANGELOG.md) for release notes.
 
 ## Usage
 

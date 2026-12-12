@@ -47,8 +47,8 @@ yarn add @bloxwap/hyperliquid
 npm i @bloxwap/hyperliquid
 ```
 
-The `fastAssetCtxs` subscription additionally needs `DecompressionStream`, Web Streams, and `TextDecoder`, none of which
-Hermes provides:
+The compressed subscriptions (`fastAssetCtxs`, `l2`, `pac`, `sac`) additionally need `DecompressionStream`, Web Streams,
+and `TextDecoder`, none of which Hermes provides:
 
 ```sh
 npm i text-encoding-polyfill web-streams-polyfill compression-streams-polyfill

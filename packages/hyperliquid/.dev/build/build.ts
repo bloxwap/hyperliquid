@@ -169,6 +169,8 @@ async function bundleSources(root: RootManifest): Promise<number> {
     "actions/execution.ts",
     "api/subscription/_methods/fastAssetCtxs.ts",
     "api/subscription/_methods/l2.ts",
+    "api/subscription/_methods/pac.ts",
+    "api/subscription/_methods/sac.ts",
     "api/subscription/_methods/_base/_identity.ts",
     "api/subscription/_methods/_base/_tracking.ts",
   ];
@@ -190,7 +192,12 @@ async function bundleSources(root: RootManifest): Promise<number> {
           ? "signing"
           : ["actions/_canonical.ts", "signing/_canonicalize.ts"].includes(name)
             ? "canonical"
-            : ["api/subscription/_methods/fastAssetCtxs.ts", "api/subscription/_methods/l2.ts"].includes(name)
+            : [
+                  "api/subscription/_methods/fastAssetCtxs.ts",
+                  "api/subscription/_methods/l2.ts",
+                  "api/subscription/_methods/pac.ts",
+                  "api/subscription/_methods/sac.ts",
+                ].includes(name)
               ? "subscriptions"
               : [
                     "api/subscription/_methods/_base/_identity.ts",

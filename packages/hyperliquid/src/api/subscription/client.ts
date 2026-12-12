@@ -43,6 +43,8 @@ import { notification, type NotificationEvent, type NotificationParameters } fro
 import { openOrders, type OpenOrdersEvent, type OpenOrdersParameters } from "./_methods/openOrders.ts";
 import { orderUpdates, type OrderUpdatesEvent, type OrderUpdatesParameters } from "./_methods/orderUpdates.ts";
 import { outcomeMetaUpdates, type OutcomeMetaUpdatesEvent } from "./_methods/outcomeMetaUpdates.ts";
+import { pac, type PacEvent } from "./_methods/pac.ts";
+import { sac, type SacEvent } from "./_methods/sac.ts";
 import { spotAssetCtxs, type SpotAssetCtxsEvent } from "./_methods/spotAssetCtxs.ts";
 import { spotState, type SpotStateEvent, type SpotStateParameters } from "./_methods/spotState.ts";
 import { trades, type TradesEvent, type TradesParameters } from "./_methods/trades.ts";
@@ -212,6 +214,8 @@ export class SubscriptionClient<C extends SubscriptionConfig = SubscriptionConfi
   /**
    * Subscribe to asset contexts for all DEXs.
    *
+   * @deprecated Use `pac` instead.
+   *
    * @param listener A callback function to be called when the event is received.
    * @param options Options to control the subscription lifecycle.
    * @return A request-promise that resolves with a {@link ISubscription} object to manage the subscription lifecycle.
@@ -275,6 +279,8 @@ export class SubscriptionClient<C extends SubscriptionConfig = SubscriptionConfi
 
   /**
    * Subscribe to mid prices for all actively traded assets.
+   *
+   * @deprecated Use `fastAssetCtxs` instead.
    *
    * @param params Parameters specific to the API subscription.
    * @param listener A callback function to be called when the event is received.
@@ -683,6 +689,62 @@ export class SubscriptionClient<C extends SubscriptionConfig = SubscriptionConfi
     options?: SubscriptionOptions,
   ): Promise<ClientSubscription> {
     return outcomeMetaUpdates(this._trackedConfig, listener, options) as Promise<ClientSubscription>;
+  }
+
+  /**
+   * Subscribe to compressed perpetual asset context updates across all DEXs.
+   *
+   * @param listener A callback function to be called when the event is received.
+   * @param options Options to control the subscription lifecycle.
+   * @return A request-promise that resolves with a {@link ISubscription} object to manage the subscription lifecycle.
+   *
+   * @throws {ValidationError} When the request parameters fail validation (before sending).
+   * @throws {TransportError} When the transport layer throws an error.
+   *
+   * @example
+   * ```ts
+   * import * as hl from "@bloxwap/hyperliquid";
+   *
+   * const transport = new hl.WebSocketTransport();
+   * const client = new hl.SubscriptionClient({ transport });
+   *
+   * const sub = await client.pac((data) => {
+   *   console.log(data);
+   * });
+   * ```
+   *
+   * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions
+   */
+  pac(listener: (data: PacEvent) => void, options?: SubscriptionOptions): Promise<ClientSubscription> {
+    return pac(this._trackedConfig, listener, options) as Promise<ClientSubscription>;
+  }
+
+  /**
+   * Subscribe to compressed spot asset context updates for all spot assets.
+   *
+   * @param listener A callback function to be called when the event is received.
+   * @param options Options to control the subscription lifecycle.
+   * @return A request-promise that resolves with a {@link ISubscription} object to manage the subscription lifecycle.
+   *
+   * @throws {ValidationError} When the request parameters fail validation (before sending).
+   * @throws {TransportError} When the transport layer throws an error.
+   *
+   * @example
+   * ```ts
+   * import * as hl from "@bloxwap/hyperliquid";
+   *
+   * const transport = new hl.WebSocketTransport();
+   * const client = new hl.SubscriptionClient({ transport });
+   *
+   * const sub = await client.sac((data) => {
+   *   console.log(data);
+   * });
+   * ```
+   *
+   * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions
+   */
+  sac(listener: (data: SacEvent) => void, options?: SubscriptionOptions): Promise<ClientSubscription> {
+    return sac(this._trackedConfig, listener, options) as Promise<ClientSubscription>;
   }
 
   /**
@@ -1163,6 +1225,8 @@ export type {
   OrderUpdatesParameters as OrderUpdatesWsParameters,
 } from "./_methods/orderUpdates.ts";
 export type { OutcomeMetaUpdatesEvent as OutcomeMetaUpdatesWsEvent } from "./_methods/outcomeMetaUpdates.ts";
+export type { PacEvent as PacWsEvent } from "./_methods/pac.ts";
+export type { SacEvent as SacWsEvent } from "./_methods/sac.ts";
 export type { SpotAssetCtxsEvent as SpotAssetCtxsWsEvent } from "./_methods/spotAssetCtxs.ts";
 export type {
   SpotStateEvent as SpotStateWsEvent,

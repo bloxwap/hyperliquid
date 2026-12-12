@@ -109,10 +109,13 @@ reports **`invocationsPerTick`**: how many listeners a single frame runs.
 
 `subscription/*_frame_dispatch_e2e` times a raw frame's full path — socket JSON text through parse and routing to the
 subscribed listener — for `l2Book` and for the three user-account channels a balance feed lives on:
-`clearinghouseState`, `spotState`, and `webData3` (`scenarios/user_account_channels.ts`). `subscription/user_dispatch_15_users`
-crowds the maximum allowed 15 users onto one channel and asserts a frame for one user still runs exactly one listener
-(the `BY_USER` route); `subscription/subscribe_user_trio` measures establishing the three account subscriptions a feed
-makes at session start and on every reconnect.
+`clearinghouseState`, `spotState`, and `webData3` (`scenarios/user_account_channels.ts`). Compressed channel
+decompression is measured end-to-end across snapshot and delta shapes in `scenarios/fast_asset_ctxs.ts`
+(`fast_asset_ctxs_snapshot_decompress`, `fast_asset_ctxs_delta_decompress`) and `scenarios/pac_sac.ts`
+(`pac_snapshot_decompress`, `pac_delta_decompress`, `sac_snapshot_decompress`, `sac_delta_decompress`).
+`subscription/user_dispatch_15_users` crowds the maximum allowed 15 users onto one channel and asserts a frame for one
+user still runs exactly one listener (the `BY_USER` route); `subscription/subscribe_user_trio` measures establishing
+the three account subscriptions a feed makes at session start and on every reconnect.
 
 ### `data` — inbound Info-response cost
 

@@ -45,6 +45,8 @@ export type AllMidsParameters = Omit<v.InferInput<typeof AllMidsRequest>, "type"
 /**
  * Subscribe to mid prices for all actively traded assets.
  *
+ * @deprecated Use `fastAssetCtxs` instead.
+ *
  * @param config General configuration for Subscription API subscriptions.
  * @param params Parameters specific to the API subscription.
  * @param listener A callback function to be called when the event is received.

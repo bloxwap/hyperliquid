@@ -2,6 +2,43 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.13.0 - 2026-12-12
+
+### Added
+
+- `pac` WebSocket subscription (`SubscriptionClient.pac`, `@bloxwap/hyperliquid/api/subscription/pac`, `PacRequest`,
+  `PacEvent`): compressed perpetual asset context diffs across all dexs as `[dex, Partial<PerpAssetCtx>[]]` pairs (first
+  message a full snapshot, then changed fields only).
+- `sac` WebSocket subscription (`SubscriptionClient.sac`, `@bloxwap/hyperliquid/api/subscription/sac`, `SacRequest`,
+  `SacEvent`): compressed spot asset context diffs keyed by coin.
+- HIP-3\* `starSchema: { blockPortfolioMargin }` on the `perpDeploy` `registerAsset` / `registerAsset2` dex schema, the
+  `{ blockPortfolioMargin }` star operation, and the `{ hip3Star: "blockPortfolioMargin" }` sub-deployer grant (also in
+  the `perpDexs` response type).
+
+### Changed
+
+- `userStarState` responses are typed `| null`; the server returns `null` for users that are restricted to non-HIP-3\*
+  assets.
+- `isStar` on the HIP-3 dex schema, the `allMids` subscription, and the `allDexsAssetCtxs` subscription are marked
+  `@deprecated`, following the Hyperliquid docs (use `starSchema`, `fastAssetCtxs`, and `pac`).
+- `fastAssetCtxs`, `pac`, and `sac` share one compressed-channel implementation: a single decode per frame per
+  transport, fanned out to every listener with per-listener isolation.
+
+### Performance
+
+- Synchronous base64 decoding uses `Uint8Array.prototype.setFromBase64` into a reused scratch buffer when the runtime
+  has it, falling back to `Buffer` otherwise.
+- Compressed-channel and `l2` fan-out reuse a copy-on-write recipient snapshot instead of copying the listener set
+  for every frame.
+
+### Fixed
+
+- In runtimes without `Buffer` (browsers, React Native), compressed frames decoded concurrently on the
+  `DecompressionStream` path no longer share the base64 scratch buffer while a write is queued.
+- The `Buffer` base64 fallback rejects base64url input, matching `setFromBase64`.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.12.0...v0.13.0
+
 ## 0.12.0 - 2026-12-09
 
 ### Added

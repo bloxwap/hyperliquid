@@ -12,9 +12,16 @@ import { allMids } from "@bloxwap/hyperliquid/api/info/allMids";
 import { buildOrder } from "@bloxwap/hyperliquid/actions/order";
 import { order } from "@bloxwap/hyperliquid/api/exchange/order";
 import { signAction, submitAction } from "@bloxwap/hyperliquid/actions/execution";
-import { fastAssetCtxs as barrelFastAssetCtxs, l2 as barrelL2 } from "@bloxwap/hyperliquid/api/subscription";
+import {
+  fastAssetCtxs as barrelFastAssetCtxs,
+  l2 as barrelL2,
+  pac as barrelPac,
+  sac as barrelSac,
+} from "@bloxwap/hyperliquid/api/subscription";
 import { fastAssetCtxs as individualFastAssetCtxs } from "@bloxwap/hyperliquid/api/subscription/fastAssetCtxs";
 import { l2 as individualL2 } from "@bloxwap/hyperliquid/api/subscription/l2";
+import { pac as individualPac } from "@bloxwap/hyperliquid/api/subscription/pac";
+import { sac as individualSac } from "@bloxwap/hyperliquid/api/subscription/sac";
 import { SubscriptionClient as IndividualSubscriptionClient } from "@bloxwap/hyperliquid/api/subscription/client";
 import { unsubscribeAll as individualUnsubscribeAll } from "@bloxwap/hyperliquid/api/subscription/unsubscribeAll";
 
@@ -29,6 +36,8 @@ assert.equal(root.ApiRequestError, ApiRequestError);
 assert.equal(root.systemRuntime, systemRuntime);
 assert.equal(barrelFastAssetCtxs, individualFastAssetCtxs);
 assert.equal(barrelL2, individualL2);
+assert.equal(barrelPac, individualPac);
+assert.equal(barrelSac, individualSac);
 const expectedEntries = JSON.parse(readFileSync(new URL("./entries.json", import.meta.url), "utf8"));
 for (const [specifier, expected] of Object.entries(expectedEntries)) {
   assert.deepEqual(Object.keys(await import(specifier)).sort(), expected, specifier);
@@ -160,5 +169,54 @@ assert.deepEqual(l2RawTimes, [10, 20]);
 assert.deepEqual(l2ClientTimes, [10]);
 assert.deepEqual(l2OtherTimes, [10]);
 await l2RawFeed.unsubscribe();
+assert.equal(listeners.size, 0);
+
+// Mixed published entry points must also share pac and sac decoder identity and lease tracking.
+const pacRaw = [];
+const pacClient = [];
+const pacRawFeed = await individualPac({ transport: subscriptionTransport }, (data) => {
+  pacRaw.push(data[0][1][0].markPx);
+  data[0][1][0].markPx = "changed";
+});
+await new root.SubscriptionClient({ transport: subscriptionTransport }).pac((data) => {
+  pacClient.push(data[0][1][0].markPx);
+});
+assert.equal(listeners.size, 1, "one pac decode callback across root/client/function entry points");
+const deliverPac = (px) => {
+  const encoded = deflateRawSync(JSON.stringify([["", [{ markPx: px }]]])).toString("base64");
+  for (const listener of listeners.keys()) listener(new CustomEvent("pac", { detail: encoded }));
+};
+deliverPac("100");
+assert.deepEqual(pacRaw, ["100"]);
+assert.deepEqual(pacClient, ["100"]);
+await individualUnsubscribeAll({ transport: subscriptionTransport });
+deliverPac("101");
+assert.deepEqual(pacRaw, ["100", "101"]);
+assert.deepEqual(pacClient, ["100"]);
+await pacRawFeed.unsubscribe();
+assert.equal(listeners.size, 0);
+
+const sacRaw = [];
+const sacClient = [];
+const sacRawFeed = await individualSac({ transport: subscriptionTransport }, (data) => {
+  sacRaw.push(data["@1"].markPx);
+  data["@1"].markPx = "changed";
+});
+await new root.SubscriptionClient({ transport: subscriptionTransport }).sac((data) => {
+  sacClient.push(data["@1"].markPx);
+});
+assert.equal(listeners.size, 1, "one sac decode callback across root/client/function entry points");
+const deliverSac = (px) => {
+  const encoded = deflateRawSync(JSON.stringify({ "@1": { markPx: px } })).toString("base64");
+  for (const listener of listeners.keys()) listener(new CustomEvent("sac", { detail: encoded }));
+};
+deliverSac("0.5");
+assert.deepEqual(sacRaw, ["0.5"]);
+assert.deepEqual(sacClient, ["0.5"]);
+await individualUnsubscribeAll({ transport: subscriptionTransport });
+deliverSac("0.6");
+assert.deepEqual(sacRaw, ["0.5", "0.6"]);
+assert.deepEqual(sacClient, ["0.5"]);
+await sacRawFeed.unsubscribe();
 assert.equal(listeners.size, 0);
 console.log("Published mixed-entry subscription decoding, isolation, and lease tracking passed.");
