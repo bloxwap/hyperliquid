@@ -819,13 +819,16 @@ await info.clearinghouseState({ user: "0x..." }, { skipValidation: true });
 >
 > The saving is ~1 µs per call — small next to a network round trip, so this is only worth it in hot polling loops.
 
-### Shared fast price decoding
+### Shared compressed stream decoding
 
-`fastAssetCtxs` decodes each compressed frame once per transport, then delivers it to that transport's
-local subscribers in arrival order. Each callback receives its own mutable asset map and price records,
+`fastAssetCtxs`, `l2`, `pac`, and `sac` decode each compressed frame once per transport, then deliver it to that
+transport's local subscribers in arrival order. Each callback receives its own mutable copy of the decoded event,
 so changes made by one subscriber do not affect another. Unsubscribing or aborting suppresses queued deliveries;
 listeners added later do not receive previously queued frames. A corrupt frame or throwing callback does not end
 other listeners or stop subsequent updates. Separate transports keep separate decode queues.
+
+Prefer `fastAssetCtxs` over the deprecated `allMids` subscription, and `pac` over the deprecated `allDexsAssetCtxs`
+subscription (with `sac` for compressed spot asset contexts).
 
 ## Canonical actions and explicit execution
 

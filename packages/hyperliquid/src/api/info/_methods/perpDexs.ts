@@ -64,7 +64,8 @@ export type PerpDexsResponse = /** Perpetual dex metadata. */ ({
             | "cancelAll"
             | "order"
             | "sendAsset"
-            | "setOracle";
+            | "setOracle"
+            | "blockPortfolioMargin";
         },
     /**
      * Authorized executor addresses.

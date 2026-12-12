@@ -165,6 +165,30 @@ const REQUESTS: [name: string, schema: v.GenericSchema, input: unknown][] = [
     { setOracle: { externalPerpPxs: [], markPxs: [], oraclePxs: [], dex: "test" }, type: "perpDeploy" },
   ],
   [
+    "perpDeploy registerAsset2 with starSchema and isStar out of order",
+    exchange.PerpDeployRequest.entries.action as v.GenericSchema,
+    {
+      registerAsset2: {
+        schema: {
+          isStar: true,
+          starSchema: { blockPortfolioMargin: true },
+          oracleUpdater: null,
+          collateralToken: 0,
+          fullName: "Test",
+        },
+        dex: "test",
+        assetRequest: { marginMode: "normal", marginTableId: 1, oraclePx: "100", szDecimals: 2, coin: "test:BTC" },
+        maxGas: null,
+      },
+      type: "perpDeploy",
+    },
+  ],
+  [
+    "perpDeploy star blockPortfolioMargin",
+    exchange.PerpDeployRequest.entries.action as v.GenericSchema,
+    { star: { operation: { blockPortfolioMargin: true }, dex: "test" }, type: "perpDeploy" },
+  ],
+  [
     "spotDeploy setTokenAnnotation (nullable displayName present)",
     exchange.SpotDeployRequest.entries.action as v.GenericSchema,
     {

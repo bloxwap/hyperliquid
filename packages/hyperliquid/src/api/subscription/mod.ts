@@ -42,6 +42,8 @@ export * from "./_methods/notification.ts";
 export * from "./_methods/openOrders.ts";
 export * from "./_methods/orderUpdates.ts";
 export * from "./_methods/outcomeMetaUpdates.ts";
+export * from "./_methods/pac.ts";
+export * from "./_methods/sac.ts";
 export * from "./_methods/spotAssetCtxs.ts";
 export * from "./_methods/spotState.ts";
 export * from "./_methods/trades.ts";

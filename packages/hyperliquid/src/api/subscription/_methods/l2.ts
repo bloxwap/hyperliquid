@@ -328,6 +328,7 @@ function createTransportDecoder(): TransportDecoder {
 
       const recipients = new Set<Recipient>();
       let sole: Recipient | undefined;
+      let recipientsSnapshot: Recipient[] | undefined;
       // Flat FIFO drained by a single async loop so interleaved snapshots, uncompressed diffs,
       // and async-decompressed diffs stay strictly in arrival order per subscription.
       const pending: (QueuedItem | undefined)[] = [];
@@ -363,10 +364,12 @@ function createTransportDecoder(): TransportDecoder {
         add(recipient: Recipient): void {
           recipients.add(recipient);
           sole = recipients.size === 1 ? recipient : undefined;
+          recipientsSnapshot = undefined;
         },
         delete(recipient: Recipient): void {
           recipients.delete(recipient);
           sole = recipients.size === 1 ? recipients.values().next().value : undefined;
+          recipientsSnapshot = undefined;
           if (recipients.size === 0) {
             pending.length = 0;
             head = 0;
@@ -380,7 +383,7 @@ function createTransportDecoder(): TransportDecoder {
           if (count === 0) return;
           const raw = event.detail;
           if (typeof raw !== "object" || raw === null) return;
-          const targets = count === 1 ? sole! : [...recipients];
+          const targets = count === 1 ? sole! : (recipientsSnapshot ??= [...recipients]);
 
           if ("c" in raw && typeof raw.c === "string") {
             const entry = entryFor(raw, slot);

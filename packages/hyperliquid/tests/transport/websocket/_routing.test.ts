@@ -100,6 +100,10 @@ describe("broadcast fallback", () => {
     assert(delivers("allMids", "allMids", { mids: {} }));
     assertEquals(payloadEventType("l2", { type: "l2", c: "BTC" }), "l2");
     assert(delivers("l2", "l2", { c: "AAAA" }));
+    assertEquals(payloadEventType("pac", { type: "pac" }), "pac");
+    assert(delivers("pac", "pac", "AAAA"));
+    assertEquals(payloadEventType("sac", { type: "sac" }), "sac");
+    assert(delivers("sac", "sac", "AAAA"));
   });
 
   test("an unknown channel is left alone", () => {

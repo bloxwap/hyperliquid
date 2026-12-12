@@ -31,6 +31,7 @@ import "./scenarios/connection.ts";
 import "./scenarios/data_parse.ts";
 import "./scenarios/fast_asset_ctxs.ts";
 import "./scenarios/heavy_load.ts";
+import "./scenarios/pac_sac.ts";
 import "./scenarios/signing.ts";
 import "./scenarios/subscription.ts";
 import "./scenarios/symbol_converter.ts";

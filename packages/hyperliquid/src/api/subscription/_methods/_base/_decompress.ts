@@ -1,6 +1,6 @@
 /**
  * Shared base64 + raw DEFLATE (RFC 1951) JSON decompression hot path for compressed Hyperliquid
- * subscription channels (`fastAssetCtxs`, `l2`).
+ * subscription channels (`fastAssetCtxs`, `l2`, `pac`, `sac`).
  *
  * @module
  */
@@ -45,12 +45,76 @@ function expectedBase64Bytes(data: string): number {
   return (data.length >> 2) * 3 - padding;
 }
 
+/** Structural typing for the `Buffer` global so browser/RN type-checks stay clean. */
+interface BufferConstructorLike {
+  from(data: string, enc: string): Uint8Array;
+}
+
+/**
+ * Decode strict standard base64 into {@linkcode base64Scratch} via TC39
+ * `Uint8Array.prototype.setFromBase64` (zero per-frame allocation, SIMD throughput).
+ * Enforces exact length (non-zero multiple of 4, no ASCII whitespace or stray padding) in O(1):
+ * `setFromBase64` ignores ASCII whitespace, and any whitespace drops `written` strictly below
+ * {@linkcode expectedBase64Bytes}.
+ */
+function decodeBase64ScratchNative(data: string): Uint8Array<ArrayBuffer> {
+  if (data.length === 0 || data.length % 4 !== 0) throw new Error("Invalid base64");
+  const expected = expectedBase64Bytes(data);
+  if (base64Scratch.length < expected) base64Scratch = new Uint8Array(expected);
+  let res: { read: number; written: number };
+  try {
+    res = (
+      base64Scratch as Uint8Array<ArrayBuffer> & {
+        setFromBase64(input: string): { read: number; written: number };
+      }
+    ).setFromBase64(data);
+  } catch {
+    throw new Error("Invalid base64");
+  }
+  if (res.read !== data.length || res.written !== expected) throw new Error("Invalid base64");
+  return base64Scratch.subarray(0, expected);
+}
+
+/**
+ * Decode strict standard base64 via Node/Bun `Buffer.from(..., "base64")` for runtimes without
+ * `Uint8Array.prototype.setFromBase64` (e.g. Node 22–24).
+ */
+function decodeBase64Buffer(data: string, Buf: BufferConstructorLike): Uint8Array {
+  if (data.length === 0 || data.length % 4 !== 0) throw new Error("Invalid base64");
+  // `Buffer` also decodes the base64url alphabet; reject it so every runtime accepts the same input
+  // as `setFromBase64` (other non-alphabet characters already fail the length check below).
+  if (data.indexOf("-") !== -1 || data.indexOf("_") !== -1) throw new Error("Invalid base64");
+  const pooled = Buf.from(data, "base64");
+  if (pooled.byteLength !== expectedBase64Bytes(data)) throw new Error("Invalid base64");
+  return pooled;
+}
+
+/**
+ * Resolves the fastest synchronous base64 decoder for the current runtime.
+ *
+ * Prefers TC39 `Uint8Array.prototype.setFromBase64` when available (Bun 1.4+, Node 25+, modern
+ * browsers) so steady-state decode allocates no `Buffer` and runs at SIMD speed; falls back to
+ * `Buffer.from(..., "base64")` on Node 22–24. Exported (never from `mod.ts`) so tests can resolve
+ * against an empty prototype and cover the `Buffer` fallback arm on Bun.
+ */
+export function resolveBase64Sync(uint8Proto: object): (data: string, Buf: BufferConstructorLike) => Uint8Array {
+  if (typeof (uint8Proto as { setFromBase64?: unknown }).setFromBase64 === "function") {
+    return decodeBase64ScratchNative;
+  }
+  return decodeBase64Buffer;
+}
+
+/** The runtime's sync base64 decoder, resolved once at module load. */
+const BASE64_SYNC = /* @__PURE__ */ resolveBase64Sync(Uint8Array.prototype);
+
 /**
  * Decode a standard base64 string into binary.
  *
- * Prefers the platform `Buffer` when available (Node, Bun — SIMD-backed and far faster than a
- * per-character JS loop). Falls back to a table-driven decoder for environments without `Buffer`
- * (e.g. some browser / RN builds), writing into the module-level scratch buffer.
+ * Used by the async `DecompressionStream` path only; the sync path decodes through
+ * {@linkcode BASE64_SYNC} instead. Prefers the platform `Buffer` when available (Node, Bun — far
+ * faster than a per-character JS loop). Falls back to a table-driven decoder for environments
+ * without `Buffer` (e.g. some browser / RN builds), writing into the module-level scratch buffer;
+ * callers that hold the result past a microtask must copy it.
  *
  * Invalid input throws, matching `atob`: `Buffer.from(..., "base64")` is lenient and would
  * otherwise feed garbage into the inflater, which rejects asynchronously and can surface as an
@@ -63,7 +127,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   }
 
   // `Buffer` is a global on Node and Bun; avoid a bare identifier so browser/RN type-check stays clean.
-  const Buf = (globalThis as { Buffer?: { from(data: string, enc: string): Uint8Array } }).Buffer;
+  const Buf = (globalThis as { Buffer?: BufferConstructorLike }).Buffer;
   if (Buf !== undefined) {
     // Reject non-alphabet input before the lenient Buffer decoder can accept it.
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
@@ -162,28 +226,29 @@ export function canDecompressSync(): boolean {
  * Native decode of a base64 + raw DEFLATE payload. Only valid when {@linkcode canDecompressSync}
  * is `true`; callers check that first.
  *
- * The pooled `Buffer` feeds the inflater directly — it is fully consumed before this returns, so
- * the defensive copy `decodeBase64` makes for `DecompressionStream.write`'s typing buys nothing
- * here, and the decoded length stands in for that path's full-string alphabet scan.
+ * Decoded bytes feed the inflater synchronously and are fully consumed before this returns, so
+ * reusing {@linkcode base64Scratch} (via `setFromBase64`) or a pooled `Buffer` avoids the
+ * defensive copy `decodeBase64` makes for `DecompressionStream.write`.
  */
 export function decompressJsonSync<T>(data: string): T {
   const inflateToText = INFLATE_RAW_SYNC as (data: Uint8Array) => string;
-  const Buf = (globalThis as { Buffer?: { from(data: string, enc: string): Uint8Array } }).Buffer;
+  const Buf = (globalThis as { Buffer?: BufferConstructorLike }).Buffer;
   if (Buf === undefined) {
     // No `Buffer` to decode through: fall back to the table decoder, but keep the sync inflater.
     return JSON.parse(inflateToText(decodeBase64(data))) as T;
   }
-  if (data.length === 0 || data.length % 4 !== 0) throw new Error("Invalid base64");
-  const pooled = Buf.from(data, "base64");
-  if (pooled.byteLength !== expectedBase64Bytes(data)) throw new Error("Invalid base64");
-  return JSON.parse(inflateToText(pooled)) as T;
+  return JSON.parse(inflateToText(BASE64_SYNC(data, Buf))) as T;
 }
 
 /** Decode a base64 + raw DEFLATE (RFC 1951) payload into parsed JSON. */
 export async function decompressJson<T>(data: string): Promise<T> {
   if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests) return decompressJsonSync<T>(data);
 
-  const bytes = decodeBase64(data);
+  // `decodeBase64`'s table path returns a view of the shared `base64Scratch`. `writer.write` queues
+  // the chunk by reference until the stream starts (a microtask later), so a sibling channel's
+  // decode in the same checkpoint could overwrite it: copy scratch-backed views before writing.
+  const decoded = decodeBase64(data);
+  const bytes = decoded.buffer === base64Scratch.buffer ? decoded.slice() : decoded;
   const stream = new DecompressionStream("deflate-raw");
   const writer = stream.writable.getWriter();
   // Do not await write/close before draining: backpressure on multi-chunk output would deadlock.

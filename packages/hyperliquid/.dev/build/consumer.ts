@@ -5,6 +5,8 @@ import { l2Book, type L2BookResponse } from "@bloxwap/hyperliquid/api/info/l2Boo
 import { blockDetails, type BlockDetailsResponse } from "@bloxwap/hyperliquid/api/explorer/blockDetails";
 import { allMids as allMidsChannel } from "@bloxwap/hyperliquid/api/subscription/allMids";
 import { l2 as l2Channel, type L2Event } from "@bloxwap/hyperliquid/api/subscription/l2";
+import { pac as pacChannel, type PacEvent } from "@bloxwap/hyperliquid/api/subscription/pac";
+import { sac as sacChannel, type SacEvent } from "@bloxwap/hyperliquid/api/subscription/sac";
 import { WebSocketTransport } from "@bloxwap/hyperliquid/transport/websocket";
 import { buildOrder } from "@bloxwap/hyperliquid/actions/order";
 import { executeAction, signAction, submitAction } from "@bloxwap/hyperliquid/actions/execution";
@@ -32,7 +34,15 @@ const l2Sub = await l2Channel({ transport: new WebSocketTransport() }, { c: "BTC
   const coin: string = "s" in event ? event.s.coin : event.u.c;
   void coin;
 });
-void [mids, wrongMids, book, block, subscription, l2Sub];
+const pacSub = await pacChannel({ transport: new WebSocketTransport() }, (event: PacEvent) => {
+  const dex: string | undefined = event[0]?.[0];
+  void dex;
+});
+const sacSub = await sacChannel({ transport: new WebSocketTransport() }, (event: SacEvent) => {
+  const markPx: string | undefined = event["@1"]?.markPx;
+  void markPx;
+});
+void [mids, wrongMids, book, block, subscription, l2Sub, pacSub, sacSub];
 const input = { a: 0, b: true, p: "1", s: "1", r: false, t: { limit: { tif: "Gtc" as const } } };
 const action = buildOrder({ orders: [input] });
 const client = new ExchangeClient(config);

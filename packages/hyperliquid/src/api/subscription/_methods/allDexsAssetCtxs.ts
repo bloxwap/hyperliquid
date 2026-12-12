@@ -43,6 +43,8 @@ import type { SubscriptionConfig, SubscriptionOptions } from "./_base/mod.ts";
 /**
  * Subscribe to asset contexts for all DEXs.
  *
+ * @deprecated Use `pac` instead.
+ *
  * @param config General configuration for Subscription API subscriptions.
  * @param listener A callback function to be called when the event is received.
  * @param options Options to control the subscription lifecycle.
