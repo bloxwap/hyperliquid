@@ -8,12 +8,16 @@ on:
     types: [published]
   workflow_dispatch:
 
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
 jobs:
   security:
-    # The release scan runs on a mini (binaries are darwin_arm64).
+    # The release scan runs in parallel with build on a self-hosted Mac mini.
     uses: bloxwap/.github/.github/workflows/security-scan.yml@feb5b214459108e01d572d2f93115a6fe3533f3f # v1.1.1
     permissions:
       contents: read
@@ -25,29 +29,41 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
 
   build:
-    needs: security
     runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 10
 
     permissions:
       contents: read
 
     outputs:
       tag: ${{ steps.tag.outputs.value }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
 
     steps:
+      # Job-level env cannot use the runner context on these Mac minis.
+      - name: Point TMPDIR at runner temp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
       # The build verifies the emitted package with Node before packing it.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: "24.x"
           package-manager-cache: false
-      - name: Set up Bun (isolated)
+
+      # Pinned release, checksum from bun-v1.4.4 SHASUMS256.txt (bun-darwin-aarch64.zip).
+      - name: Install pinned Bun into runner temp
+        env:
+          BUN_VERSION: "1.4.4"
+          BUN_SHA256: "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
         run: sh .github/scripts/setup-bun-isolated.sh
 
+      # SDK workspace only: skips apps/docs (Next.js, Fumadocs, Playwright, Sharp).
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --filter @bloxwap/hyperliquid --frozen-lockfile
 
       # Emits packages/hyperliquid/dist/ (.js, .d.ts, and its publishable manifest), verified by loading it in Node.
       - name: Build package
@@ -69,10 +85,20 @@ jobs:
           echo "value=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Pack package
+        id: pack
         working-directory: ./packages/hyperliquid/dist
         run: |
+          set -eu
+          rm -rf "$RUNNER_TEMP/npm-package"
           mkdir -p "$RUNNER_TEMP/npm-package"
-          npm pack --pack-destination "$RUNNER_TEMP/npm-package"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-package"
+          set -- "$RUNNER_TEMP"/npm-package/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly one tarball in $RUNNER_TEMP/npm-package, found $#" >&2
+            exit 1
+          fi
+          digest=$(shasum -a 256 "$1")
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -83,8 +109,9 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: build
-    runs-on: ubuntu-latest
+    needs: [security, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     environment: npm-release
 
     permissions:
@@ -92,12 +119,13 @@ jobs:
       id-token: write
 
     steps:
-      # npm >= 11.5.1 detects the OIDC environment and uses the configured trusted publisher.
+      # npm >= 11.5.1 (bundled with Node 24) detects the OIDC environment and uses the configured trusted publisher.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-package
@@ -109,4 +137,18 @@ jobs:
       - name: Publish package
         env:
           NPM_TAG: ${{ needs.build.outputs.tag }}
-        run: npm publish "$RUNNER_TEMP"/npm-package/*.tgz --access public --provenance --tag "$NPM_TAG"
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -eu
+          set -- "$RUNNER_TEMP"/npm-package/*.tgz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly one tarball in $RUNNER_TEMP/npm-package, found $#" >&2
+            exit 1
+          fi
+          actual=$(sha256sum "$1")
+          actual=${actual%% *}
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "Tarball checksum mismatch: got $actual want $EXPECTED_SHA256" >&2
+            exit 1
+          fi
+          npm publish "$1" --access public --provenance --tag "$NPM_TAG"

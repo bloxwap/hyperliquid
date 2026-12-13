@@ -8,15 +8,14 @@
     "packages/*"
   ],
   "scripts": {
-    "check": "bun run check:format && bun run check:lint && bun run check:docs && bun run check:sdk",
+    "check": "bun run --parallel check:biome check:docs check:types check:jsdoc check:export check:imports",
+    "check:biome": "biome check .",
     "check:format": "biome format .",
     "check:lint": "biome lint .",
     "check:docs": "cd apps/docs && bun run check:content",
     "check:sdk": "cd packages/hyperliquid && bun run check",
     "check:types": "cd packages/hyperliquid && bun run check:types",
-    "check:ts7": "cd packages/hyperliquid && bun run check:ts7",
-    "//typecheck:tsc": "TypeScript 5 fallback for check:types and the docs type-check, for platforms tsrs ships no binary for (Windows, Intel macOS).",
-    "typecheck:tsc": "cd packages/hyperliquid && bun run typecheck:tsc && cd ../../apps/docs && bun run typecheck:tsc",
+    "typecheck": "bun run check:types",
     "check:jsdoc": "cd packages/hyperliquid && bun run check:jsdoc",
     "check:export": "cd packages/hyperliquid && bun run check:export",
     "check:imports": "cd packages/hyperliquid && bun run check:imports",

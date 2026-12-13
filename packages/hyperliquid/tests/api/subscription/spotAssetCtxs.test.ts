@@ -3,13 +3,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/spotAssetCtxs.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "SpotAssetCtxsEvent");
-
 runTest({
   name: "spotAssetCtxs",
   mode: "api",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/spotAssetCtxs.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "SpotAssetCtxsEvent");
+
     const data = await collectEventsOverTime<SpotAssetCtxsEvent>(async (cb) => {
       await client.spotAssetCtxs(cb);
     }, 10_000);

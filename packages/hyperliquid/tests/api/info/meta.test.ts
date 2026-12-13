@@ -6,13 +6,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/meta.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "MetaResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(MetaRequest, ["type"]));
-
 runTest({
   name: "meta",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/meta.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "MetaResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(MetaRequest, ["type"]));
+
     const params: MetaParameters[] = [{}, { dex: "gato" }, { dex: "meng" }];
 
     const data = await Promise.all(params.map((p) => client.meta(p)));

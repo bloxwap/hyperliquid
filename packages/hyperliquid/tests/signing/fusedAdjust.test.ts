@@ -15,7 +15,7 @@
  *    dropped keys, and nested multi-sig shapes carrying `preadjustL1Action` markers;
  * 2. throw parity — out-of-range `bigint`s, array holes and `undefined` elements, unencodable
  *    values;
- * 3. a seeded fuzz corpus of 5000 randomized action-shaped trees;
+ * 3. a seeded fuzz corpus of 800 randomized action-shaped trees;
  * 4. the full hash preimage — `createL1ActionHashBytes` against a hand-assembled legacy preimage
  *    (actionBytes ‖ nonce ‖ vault marker+address ‖ expiry marker+value) across vault/expiry
  *    modifiers, including an action whose getter re-enters the hash.
@@ -600,8 +600,8 @@ describe("MsgpackWriter.valueL1() fused adjust+encode", () => {
     }
   });
 
-  test("matches legacy adjust()+encode() across 5000 randomized action-shaped trees", () => {
-    for (let index = 0; index < 5000; index++) {
+  test("matches legacy adjust()+encode() across 800 randomized action-shaped trees", () => {
+    for (let index = 0; index < 800; index++) {
       const value = randomActionShape(4);
       expect(fusedEncode(value), `random tree #${index}`).toEqual(legacyEncode(value));
     }

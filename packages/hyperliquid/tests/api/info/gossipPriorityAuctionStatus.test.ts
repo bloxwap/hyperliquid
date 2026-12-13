@@ -4,12 +4,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/gossipPriorityAuctionStatus.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "GossipPriorityAuctionStatusResponse");
-
 runTest({
   name: "gossipPriorityAuctionStatus",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/gossipPriorityAuctionStatus.ts", import.meta.url)
+      .pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "GossipPriorityAuctionStatusResponse");
+
     const data = await Promise.all([client.gossipPriorityAuctionStatus()]);
 
     schemaCoverage(responseSchema, data, [

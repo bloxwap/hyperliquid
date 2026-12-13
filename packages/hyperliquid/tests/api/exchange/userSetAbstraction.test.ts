@@ -8,20 +8,20 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/userSetAbstraction.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserSetAbstractionSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(UserSetAbstractionRequest.entries.action.entries), [
-    "type",
-    "signatureChainId",
-    "hyperliquidChain",
-    "nonce",
-  ]),
-);
-
 runTest({
   name: "userSetAbstraction",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/userSetAbstraction.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserSetAbstractionSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(UserSetAbstractionRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "nonce",
+      ]),
+    );
+
     const user =
       "multiSigUser" in exchClient.config
         ? exchClient.config.multiSigUser

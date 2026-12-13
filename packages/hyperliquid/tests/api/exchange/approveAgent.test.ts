@@ -10,20 +10,20 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/approveAgent.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "ApproveAgentSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(ApproveAgentRequest.entries.action.entries), [
-    "type",
-    "signatureChainId",
-    "hyperliquidChain",
-    "nonce",
-  ]),
-);
-
 runTest({
   name: "approveAgent",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/approveAgent.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "ApproveAgentSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(ApproveAgentRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "nonce",
+      ]),
+    );
+
     // agentName=string
     const withName = await (async () => {
       const params: ApproveAgentParameters = {

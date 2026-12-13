@@ -36,3 +36,4 @@ export * from "./api/exchange/client.ts";
 export * from "./api/explorer/client.ts";
 export * from "./api/info/client.ts";
 export * from "./api/subscription/client.ts";
+export * from "./core/mod.ts";

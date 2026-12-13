@@ -12,15 +12,16 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { recordingTransport, singleWalletConfig } from "./_mockTransport.ts";
 import { openOrder, runTest, symbolConverter, topUpPerp } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/topUpIsolatedOnlyMargin.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TopUpIsolatedOnlyMarginSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(TopUpIsolatedOnlyMarginRequest.entries.action.entries), ["type"]),
-);
-
 runTest({
   name: "topUpIsolatedOnlyMargin",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/topUpIsolatedOnlyMargin.ts", import.meta.url)
+      .pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "TopUpIsolatedOnlyMarginSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(TopUpIsolatedOnlyMarginRequest.entries.action.entries), ["type"]),
+    );
+
     // Use a strictIsolated asset
     const id = symbolConverter.getAssetId("ANIME")!;
     await topUpPerp(exchClient, "30");

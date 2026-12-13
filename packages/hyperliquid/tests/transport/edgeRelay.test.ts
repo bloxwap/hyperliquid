@@ -10,6 +10,44 @@ import {
 import { createEdgeRelay } from "../../.dev/edge_relay.ts";
 import { LoopbackServer } from "../../.dev/perf/_loopbackServer.ts";
 
+test("EdgeRelay subscribes to allMids while HTTP warmup is still pending", async () => {
+  const pinned = Promise.withResolvers<void>();
+  const upstream = new LoopbackServer({
+    onWsMessage(_conn, text) {
+      const frame = JSON.parse(text);
+      if (frame.method === "subscribe" && frame.subscription.type === "allMids") pinned.resolve();
+      return false;
+    },
+  });
+  await upstream.start();
+  let overlapped = false;
+  const http = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      await pinned.promise;
+      overlapped = request.method === "HEAD" && !request.signal.aborted;
+      return new Response(null);
+    },
+  });
+  try {
+    const relay = await createEdgeRelay({
+      port: 0,
+      timeoutMs: 1000,
+      upstreams: [{ name: "loopback", apiUrl: http.url.origin, wsUrl: upstream.wsUrl }],
+    });
+    try {
+      expect(overlapped).toBe(true);
+    } finally {
+      await relay.close();
+    }
+  } finally {
+    pinned.resolve();
+    await http.stop(true);
+    await upstream.close();
+  }
+});
+
 /**
  * End-to-end loopback tests for the zero-node EdgeRelay + HedgedTransport + MultiWebSocketTransport
  * over real local TCP/HTTP/WebSocket sockets (zero external network calls).
@@ -64,7 +102,11 @@ test("EdgeRelay shares 1 upstream subscription across 20 clients, serves RAM all
     const subsBefore = upstreamConn.subscribesReceived;
     const receivedByClient: number[] = new Array(20).fill(0);
     for (let i = 0; i < 20; i++) {
-      const ws = new WebSocketTransport({ url: relay.wsUrl, quota: new WebSocketQuota() });
+      const ws = new WebSocketTransport({
+        url: relay.wsUrl,
+        quota: new WebSocketQuota(),
+        reconnect: { maxRetries: 0 },
+      });
       clients.push(ws);
       await ws.ready();
       const subClient = new SubscriptionClient({ transport: ws });
@@ -75,13 +117,14 @@ test("EdgeRelay shares 1 upstream subscription across 20 clients, serves RAM all
     // Only 1 upstream subscribe was sent for all 20 downstream clients!
     expect(upstreamConn.subscribesReceived - subsBefore).toBe(1);
 
+    const bookTime = Date.now();
     // Broadcast 1 upstream l2Book frame -> all 20 downstream clients receive it AND RAM l2Book warms!
     upstreamConn.sendText(
       JSON.stringify({
         channel: "l2Book",
         data: {
           coin: "BTC",
-          time: 1_700_000_000_001,
+          time: bookTime,
           levels: [[{ px: "101000", sz: "2", n: 1 }], [{ px: "101001", sz: "3", n: 1 }]],
         },
       }),
@@ -93,8 +136,23 @@ test("EdgeRelay shares 1 upstream subscription across 20 clients, serves RAM all
     const beforeBookHttp = upstream.httpRequestCount;
     const book = await http.request<{ coin: string; time: number }>("info", { type: "l2Book", coin: "BTC" });
     expect(book.coin).toBe("BTC");
-    expect(book.time).toBe(1_700_000_000_001);
+    expect(book.time).toBe(bookTime);
     expect(upstream.httpRequestCount).toBe(beforeBookHttp);
+
+    // An upstream can deliver an old frame just now. Recent receipt cannot refresh its exchange timestamp.
+    let staleReceived = false;
+    const staleSub = await new SubscriptionClient({ transport: clients[0] }).l2Book({ coin: "ETH" }, () => {
+      staleReceived = true;
+    });
+    upstreamConn.sendText(
+      JSON.stringify({ channel: "l2Book", data: { coin: "ETH", time: Date.now() - 60000, levels: [[], []] } }),
+    );
+    await waitUntil(() => staleReceived);
+    expect(staleReceived).toBe(true);
+    const beforeStale = upstream.httpRequestCount;
+    await http.request("info", { type: "l2Book", coin: "ETH" });
+    expect(upstream.httpRequestCount - beforeStale).toBe(1);
+    await staleSub.unsubscribe();
 
     // 5. POST /exchange passes straight through without caching, and /health + /metrics respond.
     const ex = await http.request<{ status: string }>("exchange", { action: { type: "order" }, nonce: 1 });
@@ -121,11 +179,13 @@ test("MultiWebSocketTransport sustains 0 dropped/duplicate frames across upstrea
     url: upstreamA.wsUrl,
     quota: new WebSocketQuota(),
     keepAlive: { interval: 100, timeout: 100 },
+    reconnect: { maxRetries: 0 },
   });
   const wsB = new WebSocketTransport({
     url: upstreamB.wsUrl,
     quota: new WebSocketQuota(),
     keepAlive: { interval: 100, timeout: 100 },
+    reconnect: { maxRetries: 0 },
   });
 
   try {

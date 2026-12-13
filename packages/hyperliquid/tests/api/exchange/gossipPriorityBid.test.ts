@@ -12,11 +12,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(GossipPriorityBidRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "gossipPriorityBid",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(GossipPriorityBidRequest.entries.action.entries), ["type"]),
+    );
+
     const params: GossipPriorityBidParameters[] = [
       // slotId=0
       { slotId: 0, ip: "1.2.3.4", maxGas: 100_000_000 },

@@ -49,7 +49,7 @@ yarn add @bloxwap/hyperliquid
 
 ## Release status
 
-`0.12.0` is an early developer preview; expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
+`0.13.0` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
 
 ## Usage
 
@@ -74,6 +74,30 @@ const openOrders = await info.openOrders({ user: "0x..." });
 // L2 book snapshot
 const book = await info.l2Book({ coin: "BTC" });
 ```
+
+### Live HyperCore reads
+
+`CoreReader` keeps market and account state in memory. Use a dedicated socket and set a freshness bound when waiting for a book.
+
+```ts
+import { CoreReader, WebSocketTransport } from "@bloxwap/hyperliquid";
+
+const socket = new WebSocketTransport();
+try {
+  const reader = await CoreReader.create({ transport: socket, markets: ["BTC"] });
+  try {
+    const book = await reader.book("BTC", { maxAgeMs: 1500, timeoutMs: 5000 });
+    console.log(book.data.levels[0][0], book.time, book.source);
+    console.log(reader.bbo("BTC"), reader.markPrice("BTC"));
+  } finally {
+    await reader.close();
+  }
+} finally {
+  socket.close();
+}
+```
+
+See the [HyperCore read guide](https://github.com/bloxwap/hyperliquid/blob/main/docs/hypercore-reads.md) for freshness-aware routing, regional replicas, local node integration and experimental estimates.
 
 ### Trade
 

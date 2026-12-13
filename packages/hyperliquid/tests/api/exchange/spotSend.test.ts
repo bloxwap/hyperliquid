@@ -5,15 +5,20 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest, topUpSpot } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/spotSend.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "SpotSendSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(SpotSendRequest.entries.action.entries), ["type", "signatureChainId", "hyperliquidChain", "time"]),
-);
-
 runTest({
   name: "spotSend",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/spotSend.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "SpotSendSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(SpotSendRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "time",
+      ]),
+    );
+
     await topUpSpot(exchClient, "USDC", "2");
 
     const params: SpotSendParameters[] = [

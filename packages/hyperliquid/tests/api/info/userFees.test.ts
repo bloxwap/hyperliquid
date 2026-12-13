@@ -8,12 +8,12 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
 const sourceFile = new URL("../../../src/api/info/_methods/userFees.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserFeesResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(UserFeesRequest, ["type"]));
+const getResponseSchema = () => typeToJsonSchema(sourceFile, "UserFeesResponse");
 
 runTest({
   name: "userFees",
   codeTestFn: async (_t, client) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(UserFeesRequest, ["type"]));
     const params: UserFeesParameters[] = [
       { user: "0xe973105a27e17350500926ae664dfcfe6006d924" },
       { user: "0x768484f7e2ebb675c57838366c02ae99ba2a9b08" }, // userAddRate/userSpotAddRate negative
@@ -22,7 +22,7 @@ runTest({
     const data = await Promise.all(params.map((p) => client.userFees(p)));
 
     schemaCoverage(paramsSchema, params);
-    schemaCoverage(responseSchema, data, [
+    schemaCoverage(getResponseSchema(), data, [
       "#/properties/trial/defined",
       "#/properties/nextTrialAvailableTimestamp/defined",
       "#/properties/stakingLink/defined",
@@ -76,7 +76,7 @@ describe("userFees (offline)", () => {
         stakingLink: { type: "stakingUser", tradingUser: "0x0000000000000000000000000000000000000002" },
       },
     ];
-    schemaCoverage(responseSchema, samples);
+    schemaCoverage(getResponseSchema(), samples);
   });
 });
 

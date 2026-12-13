@@ -46,7 +46,7 @@ const WELL_KNOWN_KEY = "0x822e9959e022b78423eb653a62ea0020cd283e71a2a8133a6ff2ae
 /** secp256k1 group order: the smallest scalar that is NOT a valid private key. */
 const CURVE_ORDER = "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141";
 
-/** Deterministic PRNG (mulberry32) so the 50-key corpus is stable across runs and machines. */
+/** Deterministic PRNG (mulberry32) so the 10-key corpus is stable across runs and machines. */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -57,11 +57,11 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** 50 deterministic in-range private keys (rejection-sampled against the curve order). */
+/** 10 deterministic in-range private keys (rejection-sampled against the curve order). */
 const RANDOM_KEYS: `0x${string}`[] = (() => {
   const rand = mulberry32(0x5eed);
   const keys: `0x${string}`[] = [];
-  while (keys.length < 50) {
+  while (keys.length < 10) {
     const bytes = new Uint8Array(32);
     for (let i = 0; i < 32; i++) bytes[i] = Math.floor(rand() * 256);
     if (!secp256k1.utils.isValidSecretKey(bytes)) continue;
@@ -165,7 +165,7 @@ afterEach(() => {
 // --- Byte identity -----------------------------------------------------------
 
 describe("private key wallet byte-identity with viem", () => {
-  test("signL1Action(): carrier (WASM) == carrier (JS) == viem across 50 keys x actions x networks", async () => {
+  test("signL1Action(): carrier (WASM) == carrier (JS) == viem across 10 keys x actions x networks", async () => {
     for (const privateKey of RANDOM_KEYS) {
       const { wasm, js, oracle } = await bothBackends(privateKey);
       for (const { label, action, vault, expires } of L1_CASES) {

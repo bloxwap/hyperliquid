@@ -10,13 +10,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/perpsAtOpenInterestCap.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "PerpsAtOpenInterestCapResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(PerpsAtOpenInterestCapRequest, ["type"]));
-
 runTest({
   name: "perpsAtOpenInterestCap",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/perpsAtOpenInterestCap.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "PerpsAtOpenInterestCapResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(PerpsAtOpenInterestCapRequest, ["type"]));
+
     const params: PerpsAtOpenInterestCapParameters[] = [{}, { dex: "gato" }];
 
     const data = await Promise.all(params.map((p) => client.perpsAtOpenInterestCap(p)));

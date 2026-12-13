@@ -27,6 +27,7 @@
       "!**/coverage",
       "!.claude",
       "!.dev/worktrees",
+      "!packages/core-book/target",
       "!packages/hyperliquid/.dev/worktrees",
       "!packages/hyperliquid/.dev/ts7/tsconfig.json",
       "!apps/docs/.next",

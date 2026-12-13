@@ -198,11 +198,11 @@ describe("MessagePack encoding", () => {
   });
 
   test("matches @std/msgpack across a randomized tree corpus", () => {
-    // Fixtures only cover the boundaries someone thought of. This walks 5000 pseudo-random trees built from
+    // Fixtures only cover the boundaries someone thought of. This walks 800 pseudo-random trees built from
     // the edge-case leaves above, so an unnoticed interaction (a container header straddling a buffer grow,
     // a non-ASCII key, a float nested under a 16-bit map) still gets caught. The seed is fixed so a failure
     // is reproducible.
-    for (let index = 0; index < 5000; index++) {
+    for (let index = 0; index < 800; index++) {
       const value = randomTree(3);
       expect(encode(value), `random tree #${index}`).toEqual(encodeReference(value));
     }

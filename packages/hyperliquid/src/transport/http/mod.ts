@@ -811,13 +811,12 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
   }
 
   /**
-   * Pre-warms DNS, TCP, TLS, and HTTP keep-alive / HTTP/2 connection pooling for an endpoint
-   * without spending Hyperliquid API rate-limit weight.
+   * Starts DNS, TCP, and TLS setup for an endpoint with a lightweight `HEAD` request.
    *
-   * Sends a lightweight `HEAD` request to the target endpoint URL and immediately cancels its body
-   * stream. Any HTTP response status (including `404` or `405`) counts as a successful warm-up
-   * because the underlying socket is now established in the runtime's connection pool; only
-   * network errors, timeouts, or aborts reject with {@linkcode HttpRequestError}.
+   * Call during idle time, ahead of the first real request. Connection reuse depends on the
+   * runtime and server. Some clients close the socket after `HEAD`. Any HTTP response status
+   * (including `404` or `405`) counts as success. Only network errors, timeouts, or aborts
+   * reject with {@linkcode HttpRequestError}.
    *
    * @param options Optional target endpoint (`"info"` by default) and abort signal.
    *

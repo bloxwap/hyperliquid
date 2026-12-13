@@ -25,9 +25,12 @@ class DisposeWebSocketTransport extends WebSocketTransport {
   }
 }
 
-/** Creates a transport connected to the test server. */
-function createTransport(url: string): DisposeWebSocketTransport {
-  return new DisposeWebSocketTransport({ url });
+/** Creates a transport connected to the test server (fail-fast reconnect unless overridden). */
+function createTransport(
+  url: string,
+  reconnect: NonNullable<ConstructorParameters<typeof WebSocketTransport>[0]>["reconnect"] = { maxRetries: 0 },
+): DisposeWebSocketTransport {
+  return new DisposeWebSocketTransport({ url, reconnect });
 }
 
 // =============================================================================
@@ -253,7 +256,7 @@ describe("WebSocketTransport", () => {
     });
 
     test("reports reconnecting after a drop, then connected again", async () => {
-      await using transport = createTransport(url);
+      await using transport = createTransport(url, { maxRetries: 1, reconnectionDelay: 10 });
       const states: string[] = [];
       transport.events.addEventListener("connectionstatechange", (event) => states.push(event.detail));
       await transport.ready();
@@ -296,7 +299,7 @@ describe("WebSocketTransport", () => {
     });
 
     test("terminates when called from a close listener", async () => {
-      await using transport = createTransport(url);
+      await using transport = createTransport(url, { maxRetries: 1, reconnectionDelay: 10 });
       await transport.ready();
 
       const { promise: dropped, resolve } = Promise.withResolvers<void>();

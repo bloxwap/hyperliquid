@@ -5,13 +5,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { openOrder, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/modify.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "ModifySuccessResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(ModifyRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "modify",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/modify.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "ModifySuccessResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(ModifyRequest.entries.action.entries), ["type"]));
+
     const [restingGtc, restingAlo] = await Promise.all([
       // resting | oid number | Gtc | no cloid
       (async () => {

@@ -6,18 +6,18 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(LinkStakingUserRequest.entries.action.entries), [
-    "type",
-    "signatureChainId",
-    "hyperliquidChain",
-    "nonce",
-  ]),
-);
-
 runTest({
   name: "linkStakingUser",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(LinkStakingUserRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "nonce",
+      ]),
+    );
+
     const params: LinkStakingUserParameters[] = [
       // isFinalize=false
       { user: "0x0000000000000000000000000000000000000001", isFinalize: false },

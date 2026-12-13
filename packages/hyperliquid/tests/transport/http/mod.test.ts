@@ -453,26 +453,29 @@ describe("HttpTransport", () => {
     });
 
     test("timeout: null disables internal timeout", async () => {
-      mockFetch(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        return jsonResponse();
-      });
-
-      const transport = new HttpTransport({ timeout: null });
-      await transport.request("info", {});
+      const clock = new FakeRuntime();
+      const deferred = Promise.withResolvers<Response>();
+      const transport = new HttpTransport({ runtime: clock, fetch: () => deferred.promise, timeout: null });
+      const pending = transport.request("info", {});
+      clock.advance(60_000);
+      assertEquals(clock.pendingTimers, 0);
+      deferred.resolve(jsonResponse());
+      await pending;
     });
 
     test("the timeout message reports the value the timer was armed with", async () => {
-      mockFetch(
-        (_req, init) =>
+      const clock = new FakeRuntime();
+      const transport = new HttpTransport({
+        runtime: clock,
+        fetch: (_req, init) =>
           new Promise((_resolve, reject) => {
             init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
           }),
-      );
-
-      const transport = new HttpTransport({ timeout: 30 });
+        timeout: 30,
+      });
       const promise = transport.request("info", {});
       transport.timeout = null;
+      clock.advance(30);
 
       await assertRejects(() => promise, HttpRequestError, "Request timed out after 30 ms");
     });
@@ -514,42 +517,55 @@ describe("HttpTransport", () => {
       });
 
     test("times exchange requests out with the override, info/explorer with the global timeout", async () => {
-      const transport = new HttpTransport({ timeout: 30, exchangeTimeout: 5 });
+      const clock = new FakeRuntime();
+      const transport = new HttpTransport({ runtime: clock, fetch: hangUntilAbort, timeout: 30, exchangeTimeout: 5 });
 
-      mockFetch(hangUntilAbort);
-      await assertRejects(() => transport.request("exchange", {}), HttpRequestError, "Request timed out after 5 ms");
+      const exch = transport.request("exchange", {});
+      clock.advance(5);
+      await assertRejects(() => exch, HttpRequestError, "Request timed out after 5 ms");
 
-      mockFetch(hangUntilAbort);
-      await assertRejects(() => transport.request("info", {}), HttpRequestError, "Request timed out after 30 ms");
+      const info = transport.request("info", {});
+      clock.advance(30);
+      await assertRejects(() => info, HttpRequestError, "Request timed out after 30 ms");
 
-      mockFetch(hangUntilAbort);
-      await assertRejects(() => transport.request("explorer", {}), HttpRequestError, "Request timed out after 30 ms");
+      const explorer = transport.request("explorer", {});
+      clock.advance(30);
+      await assertRejects(() => explorer, HttpRequestError, "Request timed out after 30 ms");
     });
 
     test("falls back to the global timeout when unset", async () => {
-      const transport = new HttpTransport({ timeout: 5 });
+      const clock = new FakeRuntime();
+      const transport = new HttpTransport({ runtime: clock, fetch: hangUntilAbort, timeout: 5 });
 
-      mockFetch(hangUntilAbort);
-      await assertRejects(() => transport.request("exchange", {}), HttpRequestError, "Request timed out after 5 ms");
+      const exch = transport.request("exchange", {});
+      clock.advance(5);
+      await assertRejects(() => exch, HttpRequestError, "Request timed out after 5 ms");
     });
 
     test("null disables the timeout for exchange requests only", async () => {
-      mockFetch(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 30));
-        return jsonResponse();
-      });
-
+      const clock = new FakeRuntime();
+      const deferred = Promise.withResolvers<Response>();
       // 30 ms exceeds the 5 ms global timeout, but the exchange override is disabled.
-      const transport = new HttpTransport({ timeout: 5, exchangeTimeout: null });
-      await transport.request("exchange", {});
+      const transport = new HttpTransport({
+        runtime: clock,
+        fetch: () => deferred.promise,
+        timeout: 5,
+        exchangeTimeout: null,
+      });
+      const pending = transport.request("exchange", {});
+      clock.advance(30);
+      deferred.resolve(jsonResponse());
+      await pending;
     });
 
     test("is mutable like timeout", async () => {
-      const transport = new HttpTransport({ timeout: 30 });
+      const clock = new FakeRuntime();
+      const transport = new HttpTransport({ runtime: clock, fetch: hangUntilAbort, timeout: 30 });
       transport.exchangeTimeout = 5;
 
-      mockFetch(hangUntilAbort);
-      await assertRejects(() => transport.request("exchange", {}), HttpRequestError, "Request timed out after 5 ms");
+      const exch = transport.request("exchange", {});
+      clock.advance(5);
+      await assertRejects(() => exch, HttpRequestError, "Request timed out after 5 ms");
     });
   });
 
@@ -564,87 +580,82 @@ describe("HttpTransport", () => {
       });
 
     test("concurrent requests with mixed timeouts each get their own deadline", async () => {
-      const stub = stubFetch(hangUntilAbort);
-      try {
-        const transport = new HttpTransport({ timeout: 30, exchangeTimeout: 5 });
-        const order: string[] = [];
-        const watch = (name: string, promise: Promise<unknown>): Promise<unknown> =>
-          promise.catch((error: unknown) => {
-            order.push(name);
-            throw error;
-          });
+      const clock = new FakeRuntime();
+      const stub = fakeFetch(hangUntilAbort);
+      const transport = new HttpTransport({ runtime: clock, fetch: stub.fetch, timeout: 30, exchangeTimeout: 5 });
+      const order: string[] = [];
+      const watch = (name: string, promise: Promise<unknown>): Promise<unknown> =>
+        promise.catch((error: unknown) => {
+          order.push(name);
+          throw error;
+        });
 
-        const exchange = watch("exchange", transport.request("exchange", {}));
-        const info = watch("info", transport.request("info", {}));
-        await assertRejects(() => exchange, HttpRequestError, "Request timed out after 5 ms");
-        await assertRejects(() => info, HttpRequestError, "Request timed out after 30 ms");
-        assertEquals(order, ["exchange", "info"]); // the 5 ms deadline beats the shared 30 ms one
-        assertEquals(stub.calls, 2);
-      } finally {
-        stub.restore();
-      }
+      const exchange = watch("exchange", transport.request("exchange", {}));
+      const info = watch("info", transport.request("info", {}));
+      clock.advance(5);
+      await assertRejects(() => exchange, HttpRequestError, "Request timed out after 5 ms");
+      clock.advance(25);
+      await assertRejects(() => info, HttpRequestError, "Request timed out after 30 ms");
+      assertEquals(order, ["exchange", "info"]); // the 5 ms deadline beats the shared 30 ms one
+      assertEquals(stub.calls, 2);
     });
 
     test("same-timeout concurrent requests time out in schedule order", async () => {
-      const stub = stubFetch(hangUntilAbort);
-      try {
-        const transport = new HttpTransport({ timeout: 5 });
-        const order: number[] = [];
-        const pending = [0, 1, 2].map((i) =>
-          transport.request("info", {}).catch((error: unknown) => {
-            order.push(i);
-            throw error;
-          }),
-        );
+      const clock = new FakeRuntime();
+      const stub = fakeFetch(hangUntilAbort);
+      const transport = new HttpTransport({ runtime: clock, fetch: stub.fetch, timeout: 5 });
+      const order: number[] = [];
+      const pending = [0, 1, 2].map((i) =>
+        transport.request("info", {}).catch((error: unknown) => {
+          order.push(i);
+          throw error;
+        }),
+      );
 
-        for (const p of pending) await assertRejects(() => p, HttpRequestError, "Request timed out after 5 ms");
-        assertEquals(order, [0, 1, 2]);
-        assertEquals(stub.calls, 3);
-      } finally {
-        stub.restore();
-      }
+      clock.advance(5);
+      for (const p of pending) await assertRejects(() => p, HttpRequestError, "Request timed out after 5 ms");
+      assertEquals(order, [0, 1, 2]);
+      assertEquals(stub.calls, 3);
     });
 
     test("a timeout: null request outlives timing-out siblings on the same transport", async () => {
-      // Exchange requests hang forever; the info request hangs until its timeout aborts it.
-      const stub = stubFetch((req, init) => {
-        if (new Request(req).url.endsWith("/exchange")) {
-          return new Promise((resolve) => setTimeout(() => resolve(jsonResponse()), 30));
-        }
+      const clock = new FakeRuntime();
+      const deferred = Promise.withResolvers<Response>();
+      // Exchange requests hang until resolved; the info request hangs until its timeout aborts it.
+      const stub = fakeFetch((req, init) => {
+        if (new Request(req).url.endsWith("/exchange")) return deferred.promise;
         return hangUntilAbort(req, init);
       });
-      try {
-        const transport = new HttpTransport({ timeout: 5, exchangeTimeout: null });
-        const timed = transport.request("info", {});
-        const untimed = transport.request("exchange", {});
+      const transport = new HttpTransport({ runtime: clock, fetch: stub.fetch, timeout: 5, exchangeTimeout: null });
+      const timed = transport.request("info", {});
+      const untimed = transport.request("exchange", {});
 
-        await assertRejects(() => timed, HttpRequestError, "Request timed out after 5 ms");
-        await untimed; // no wheel entry: resolves when fetch does, well past the 5 ms sibling timeout
-        assertEquals(stub.calls, 2);
-      } finally {
-        stub.restore();
-      }
+      clock.advance(5);
+      await assertRejects(() => timed, HttpRequestError, "Request timed out after 5 ms");
+      clock.advance(25);
+      deferred.resolve(jsonResponse());
+      await untimed; // no wheel entry: resolves when fetch does, well past the 5 ms sibling timeout
+      assertEquals(stub.calls, 2);
     });
 
     test("shortening the timeout mid-flight does not move the armed deadline", async () => {
-      const stub = stubFetch(hangUntilAbort);
-      try {
-        const transport = new HttpTransport({ timeout: 30 });
-        const pending = transport.request("info", {});
-        transport.timeout = 5; // the wheel stamped the deadline when arming: still 30 ms
+      const clock = new FakeRuntime();
+      const stub = fakeFetch(hangUntilAbort);
+      const transport = new HttpTransport({ runtime: clock, fetch: stub.fetch, timeout: 30 });
+      const pending = transport.request("info", {});
+      transport.timeout = 5; // the wheel stamped the deadline when arming: still 30 ms
 
-        let settled = false;
-        void pending
-          .catch(() => {})
-          .then(() => {
-            settled = true;
-          });
-        await new Promise((resolve) => setTimeout(resolve, 15));
-        assert(!settled, "must not re-arm to the shortened 5 ms");
-        await assertRejects(() => pending, HttpRequestError, "Request timed out after 30 ms");
-      } finally {
-        stub.restore();
-      }
+      let settled = false;
+      void pending
+        .catch(() => {})
+        .then(() => {
+          settled = true;
+        });
+      clock.advance(15);
+      await flush();
+      assert(!settled, "must not re-arm to the shortened 5 ms");
+      clock.advance(15);
+      await assertRejects(() => pending, HttpRequestError, "Request timed out after 30 ms");
     });
   });
 
@@ -1198,14 +1209,14 @@ describe("HttpTransport", () => {
       assert("nonce" in request);
     });
 
-    test("a 50_000-deep payload fails serialization and never masks the error", async () => {
-      let payload: Record<string, unknown> = { signature: { r: "0x1", s: "0x2", v: 27 } };
-      for (let i = 0; i < 50_000; i++) payload = { inner: payload };
+    test("a circular payload fails serialization and never masks the error", async () => {
+      const payload: Record<string, unknown> = { signature: { r: "0x1", s: "0x2", v: 27 } };
+      payload.self = payload;
 
       const stub = stubFetch(() => jsonResponse());
       try {
         const transport = new HttpTransport();
-        // JSON.stringify throws on this depth; the wrapping error must still construct cleanly.
+        // JSON.stringify throws on cyclic structures; the wrapping error must still construct cleanly.
         const error = await assertRejects(() => transport.request("exchange", payload), HttpRequestError);
         assertEquals(error.request, "[unserializable request]");
         assertEquals(stub.calls, 0);

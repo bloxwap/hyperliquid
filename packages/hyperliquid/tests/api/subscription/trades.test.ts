@@ -5,14 +5,14 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/trades.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TradesEvent");
-const paramsSchema = valibotToJsonSchema(v.omit(TradesRequest, ["type"]));
-
 runTest({
   name: "trades",
   mode: "api",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/trades.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "TradesEvent");
+    const paramsSchema = valibotToJsonSchema(v.omit(TradesRequest, ["type"]));
+
     const params: TradesParameters[] = [{ coin: "BTC" }];
 
     const data = await collectEventsOverTime<TradesEvent>(async (cb) => {

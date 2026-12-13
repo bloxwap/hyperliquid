@@ -5,15 +5,15 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/usdSend.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UsdSendSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(UsdSendRequest.entries.action.entries), ["type", "signatureChainId", "hyperliquidChain", "time"]),
-);
-
 runTest({
   name: "usdSend",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/usdSend.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UsdSendSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(UsdSendRequest.entries.action.entries), ["type", "signatureChainId", "hyperliquidChain", "time"]),
+    );
+
     const params: UsdSendParameters[] = [{ destination: "0x0000000000000000000000000000000000000001", amount: "1" }];
 
     const data = await Promise.all(params.map((p) => exchClient.usdSend(p)));

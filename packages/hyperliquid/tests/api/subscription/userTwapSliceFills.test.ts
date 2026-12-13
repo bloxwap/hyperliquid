@@ -9,14 +9,15 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/userTwapSliceFills.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserTwapSliceFillsEvent");
-const paramsSchema = valibotToJsonSchema(v.omit(UserTwapSliceFillsRequest, ["type"]));
-
 runTest({
   name: "userTwapSliceFills",
   mode: "api",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/userTwapSliceFills.ts", import.meta.url)
+      .pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserTwapSliceFillsEvent");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserTwapSliceFillsRequest, ["type"]));
+
     const params: UserTwapSliceFillsParameters[] = [
       { user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9" },
       { user: "0xe019d6167E7e324aEd003d94098496b6d986aB05" },

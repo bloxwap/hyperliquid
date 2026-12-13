@@ -13,13 +13,13 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 import { FIXED_NONCE, recordingTransport, singleWalletConfig } from "./_mockTransport.ts";
 
-const paramsSchema = valibotToJsonSchema(
-  v.union(SpotDeployRequest.entries.action.options.map((option) => v.omit(option, ["type"]))),
-);
-
 runTest({
   name: "spotDeploy",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.union(SpotDeployRequest.entries.action.options.map((option) => v.omit(option, ["type"]))),
+    );
+
     const params: SpotDeployParameters[] = [
       {
         registerToken2: {

@@ -9,13 +9,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(Hip3LiquidatorTransferRequest.entries.action.entries), ["type"]),
-);
-
 runTest({
   name: "hip3LiquidatorTransfer",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(Hip3LiquidatorTransferRequest.entries.action.entries), ["type"]),
+    );
+
     const params: Hip3LiquidatorTransferParameters[] = [
       // isDeposit=true
       { dex: "test", ntl: 1_000_000_000, isDeposit: true },

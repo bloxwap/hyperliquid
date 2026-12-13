@@ -5,13 +5,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest, topUpSpot } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/borrowLend.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "BorrowLendSuccessResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(BorrowLendRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "borrowLend",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/borrowLend.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "BorrowLendSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(BorrowLendRequest.entries.action.entries), ["type"]));
+
     await topUpSpot(exchClient, "USDC", "30");
 
     // supply | amount=string

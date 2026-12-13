@@ -5,14 +5,14 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/l2Book.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "L2BookEvent");
-const paramsSchema = valibotToJsonSchema(v.omit(L2BookRequest, ["type"]));
-
 runTest({
   name: "l2Book",
   mode: "api",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/l2Book.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "L2BookEvent");
+    const paramsSchema = valibotToJsonSchema(v.omit(L2BookRequest, ["type"]));
+
     const params: L2BookParameters[] = [
       { coin: "BTC" },
       { coin: "BTC", nSigFigs: 2 },

@@ -9,13 +9,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/vaultDetails.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "VaultDetailsResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(VaultDetailsRequest, ["type"]));
-
 runTest({
   name: "vaultDetails",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/vaultDetails.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "VaultDetailsResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(VaultDetailsRequest, ["type"]));
+
     const params: VaultDetailsParameters[] = [
       { vaultAddress: "0x1719884eb866cb12b2287399b15f7db5e7d775ea" }, // relationship.type = normal, user absent
       { vaultAddress: "0x768484f7e2ebb675c57838366c02ae99ba2a9b08", user: null }, // relationship.type = child, user null

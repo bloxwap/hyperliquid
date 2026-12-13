@@ -176,6 +176,7 @@ test("WebSocket sends identical envelopes with unique ids and preserves error sn
     keepAlive: { interval: 60_000 },
     timeout: 1000,
     quota: new WebSocketQuota(),
+    reconnect: { maxRetries: 0 },
   });
   try {
     await transport.request("exchange", payload);

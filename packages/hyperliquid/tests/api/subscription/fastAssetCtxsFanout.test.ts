@@ -17,8 +17,14 @@ function data(seq: number): string {
 function createTransport(): WebSocketTransport {
   return new WebSocketTransport({ url: "wss://test.local/ws", quota: new WebSocketQuota() });
 }
-async function drain(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 50));
+async function flush(): Promise<void> {
+  for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+async function waitUntil(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
 }
 for (const stream of [false, true]) {
   test(`fan-out decodes once per frame, preserving mutable isolation (${stream ? "stream" : "native"})`, async () => {
@@ -48,7 +54,7 @@ for (const stream of [false, true]) {
       const frame = data(1);
       socket.serverSend({ channel: "fastAssetCtxs", data: frame });
       socket.serverSend({ channel: "fastAssetCtxs", data: frame });
-      await drain();
+      await waitUntil(() => records.length >= 10);
       expect(decodes).toBe(2);
       expect(records.length).toBe(10);
       expect(new Set(records).size).toBe(10);
@@ -79,7 +85,7 @@ test("stream fan-out keeps arrival order through corrupt frames and throwing lis
     const socket = lastMockWebSocket();
     for (const frame of [data(1), "invalid", data(2), data(3)])
       socket.serverSend({ channel: "fastAssetCtxs", data: frame });
-    await drain();
+    await waitUntil(() => observed.length >= 3 && error.mock.calls.length >= 4);
     expect(observed).toEqual(["1", "2", "3"]);
     expect(error.mock.calls.length).toBe(4);
   } finally {
@@ -110,13 +116,13 @@ test("queued frames respect unsubscribe, cancellation and late joining", async (
     abort.abort();
     await client.fastAssetCtxs((x) => joined.push(x.COIN.markPx!));
     await removed;
-    await drain();
+    await waitUntil(() => current.length >= 1);
     expect(stopped).toEqual([]);
     expect(cancelled).toEqual([]);
     expect(current).toEqual(["1"]);
     expect(joined).toEqual([]);
     socket.serverSend({ channel: "fastAssetCtxs", data: data(2) });
-    await drain();
+    await waitUntil(() => current.length >= 2 && joined.length >= 1);
     expect(current).toEqual(["1", "2"]);
     expect(joined).toEqual(["2"]);
   } finally {
@@ -149,7 +155,7 @@ test("reconnects retain local leases and separate transports keep separate decod
     expect(c).toEqual(["2"]);
     first.socket.reconnect();
     await first.ready();
-    await drain();
+    await flush();
     lastMockWebSocket().serverSend({ channel: "fastAssetCtxs", data: data(3) });
     expect(a).toEqual(["1", "3"]);
     expect(b).toEqual(["1", "3"]);
@@ -185,7 +191,8 @@ test("terminal failures retire queued callbacks and notify each lease once", asy
       );
     lastMockWebSocket().serverSend({ channel: "fastAssetCtxs", data: data(1) });
     transport.close();
-    await drain();
+    await waitUntil(() => errors >= 2);
+    await flush();
     expect(deliveries).toBe(0);
     expect(errors).toBe(2);
     for (const handle of handles) expect(handle.failureSignal.aborted).toBe(true);
@@ -222,7 +229,7 @@ for (const stream of [false, true]) {
       await secondClient.fastAssetCtxs((event) => other.push(event.COIN.markPx!));
       const socket = lastMockWebSocket();
       socket.serverSend({ channel: "fastAssetCtxs", data: data(1) });
-      await drain();
+      await waitUntil(() => raw.length >= 1 && tracked.length >= 1 && other.length >= 1);
       expect(decodes).toBe(1);
       expect(raw).toEqual(["1"]);
       expect(tracked).toEqual(["1"]);
@@ -231,14 +238,14 @@ for (const stream of [false, true]) {
       // Tracking teardown covers both clients, while the independent raw lease stays live.
       await client.unsubscribeAll();
       socket.serverSend({ channel: "fastAssetCtxs", data: data(2) });
-      await drain();
+      await waitUntil(() => raw.length >= 2);
       expect(decodes).toBe(2);
       expect(raw).toEqual(["1", "2"]);
       expect(tracked).toEqual(["1"]);
       expect(other).toEqual(["1"]);
       await rawHandle.unsubscribe();
       socket.serverSend({ channel: "fastAssetCtxs", data: data(3) });
-      await drain();
+      await flush();
       expect(decodes).toBe(2);
     } finally {
       spy.mockRestore();
@@ -280,7 +287,7 @@ for (const stream of [false, true]) {
       const payload = parse('{"COIN":{"markPx":"1"},"__proto__":{"markPx":"2"}}');
       const encoded = Buffer.from(deflateRawSync(Buffer.from(JSON.stringify(payload)))).toString("base64");
       lastMockWebSocket().serverSend({ channel: "fastAssetCtxs", data: encoded });
-      await drain();
+      await waitUntil(() => first !== undefined && final !== undefined);
       expect(first).not.toBe(original);
       expect(first!.COIN).not.toBe(original!.COIN);
       expect(final).toBe(original);
@@ -326,7 +333,7 @@ for (const retirement of ["unsubscribe", "abort", "failure", "unsubscribeAll"] a
       else if (retirement === "failure") transport.close();
       else stopped = client.unsubscribeAll();
       await stopped;
-      await drain();
+      await flush();
       expect(decodes).toBe(0);
       expect(deliveries).toBe(0);
       expect(error.mock.calls.length).toBe(0);
@@ -334,7 +341,7 @@ for (const retirement of ["unsubscribe", "abort", "failure", "unsubscribeAll"] a
         const current: string[] = [];
         await client.fastAssetCtxs((event) => current.push(event.COIN.markPx!));
         socket.serverSend({ channel: "fastAssetCtxs", data: data(21) });
-        await drain();
+        await waitUntil(() => current.length >= 1);
         expect(decodes).toBe(1);
         expect(current).toEqual(["21"]);
         expect(deliveries).toBe(0);
@@ -370,7 +377,7 @@ test("unsubscribeAll retires a fast feed whose confirmation arrives in a stale t
   });
   await handle;
   onFrame!(new CustomEvent("fastAssetCtxs", { detail: data(1) }));
-  await drain();
+  await flush();
   expect(unsubscriptions).toBe(1);
   expect(deliveries).toBe(0);
 });
@@ -480,7 +487,7 @@ test("queued multi-recipient frame skips decoding when all captured leases retir
     abort1.abort();
     abort2.abort();
     await lateSub;
-    await drain();
+    await flush();
 
     expect(decodes).toBe(0);
     expect(retired).toEqual([]);
@@ -488,7 +495,7 @@ test("queued multi-recipient frame skips decoding when all captured leases retir
 
     // Subsequent frame is decoded and delivered to the late lease.
     socket.serverSend({ channel: "fastAssetCtxs", data: data(2) });
-    await drain();
+    await waitUntil(() => late.length >= 1);
     expect(decodes).toBe(1);
     expect(late).toEqual(["2"]);
   } finally {

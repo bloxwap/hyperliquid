@@ -6,13 +6,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/allMids.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "AllMidsResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(AllMidsRequest, ["type"]));
-
 runTest({
   name: "allMids",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/allMids.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "AllMidsResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(AllMidsRequest, ["type"]));
+
     const params: AllMidsParameters[] = [{}, { dex: "gato" }];
 
     const data = await Promise.all(params.map((p) => client.allMids(p)));

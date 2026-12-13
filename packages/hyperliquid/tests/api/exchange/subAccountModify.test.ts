@@ -6,11 +6,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(SubAccountModifyRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "subAccountModify",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(SubAccountModifyRequest.entries.action.entries), ["type"]),
+    );
+
     const params: SubAccountModifyParameters[] = [
       {
         subAccountUser: "0xcb3f0bd249a89e45e86a44bcfc7113e4ffe84cd1",

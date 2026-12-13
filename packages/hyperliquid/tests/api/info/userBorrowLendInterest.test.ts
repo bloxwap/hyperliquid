@@ -10,13 +10,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/userBorrowLendInterest.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserBorrowLendInterestResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(UserBorrowLendInterestRequest, ["type"]));
-
 runTest({
   name: "userBorrowLendInterest",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/userBorrowLendInterest.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserBorrowLendInterestResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserBorrowLendInterestRequest, ["type"]));
+
     const now = Date.now();
     const fiveYears = 1000 * 60 * 60 * 24 * 365 * 5;
     const params: UserBorrowLendInterestParameters[] = [

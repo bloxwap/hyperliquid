@@ -9,13 +9,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest, topUpSpot } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/cDeposit2.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "CDeposit2SuccessResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(CDeposit2Request.entries.action.entries), ["type"]));
-
 runTest({
   name: "cDeposit2",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/cDeposit2.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "CDeposit2SuccessResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(CDeposit2Request.entries.action.entries), ["type"]));
+
     await topUpSpot(exchClient, "HYPE", "0.00000001");
 
     const params: CDeposit2Parameters[] = [{ wei: 1 }];

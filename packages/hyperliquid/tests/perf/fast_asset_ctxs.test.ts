@@ -57,6 +57,13 @@ async function compressToBase64(payload: unknown): Promise<string> {
   return btoa(binary);
 }
 
+async function waitUntil(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
 test("fastAssetCtxs: deliveries continue after a listener throws", async () => {
   installMockWebSocket();
 
@@ -79,7 +86,7 @@ test("fastAssetCtxs: deliveries continue after a listener throws", async () => {
     }
 
     // Let the sequential decompress-and-deliver queue drain.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitUntil(() => delivered.length >= 5);
 
     transport.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -120,7 +127,7 @@ test("fastAssetCtxs: frames stay in arrival order when sync and queued decodes i
     }
     _setForceStreamDecompressForTests(false);
 
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitUntil(() => delivered.length >= 6);
     transport.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
 

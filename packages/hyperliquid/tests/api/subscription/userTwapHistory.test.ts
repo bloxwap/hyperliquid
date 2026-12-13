@@ -9,15 +9,15 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/userTwapHistory.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserTwapHistoryEvent");
-const paramsSchema = valibotToJsonSchema(v.omit(UserTwapHistoryRequest, ["type"]));
-
 runTest({
   name: "userTwapHistory",
   mode: "api",
   isTestnet: false,
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/userTwapHistory.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserTwapHistoryEvent");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserTwapHistoryRequest, ["type"]));
+
     const params: UserTwapHistoryParameters[] = [
       { user: "0x03ce7863a2b62f4e227fd98605b79beb32618c76" }, // trigger.above: true
       { user: "0x0132157369b0d073dd99011da1777920a025fd77" }, // trigger.above: false

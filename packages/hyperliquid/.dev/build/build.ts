@@ -107,13 +107,16 @@ const TSRS_PLATFORMS: ReadonlySet<string> = new Set(["darwin-arm64", "linux-x64"
 
 /**
  * Declaration compiler: tsrs (the Rust port of the TypeScript 7 compiler) by default, or TypeScript 5 `tsc` when
- * `HL_TSC=tsc` or on a platform tsrs ships no binary for (Windows, Intel macOS). Both emit semantically identical
- * declarations. tsrs output is byte-identical to TypeScript 7.0.2's. Against TypeScript 5 it differs only by the
- * order of union members and of properties in inferred object types: the same characters, printed in a different
- * order. CI keeps that from turning into any other difference (see `declaration_parity.ts`).
+ * `HL_TSC=tsc` or on a platform tsrs ships no binary for (Windows, Intel macOS).
  */
 const DECLARATION_COMPILER: string =
   process.env.HL_TSC === "tsc" || !TSRS_PLATFORMS.has(`${process.platform}-${process.arch}`) ? "tsc" : "tsrs";
+
+/** Resolves a locally installed compiler binary (`tsrs` or `tsc`), falling back to `bunx`. */
+function compilerCommand(compiler: string, args: string[]): string[] {
+  const localBin = join(ROOT_DIR, "node_modules", ".bin", compiler);
+  return existsSync(localBin) ? [localBin, ...args] : ["bunx", compiler, ...args];
+}
 
 /**
  * Emits declaration files for `src/` into `dist/` (JavaScript is emitted by {@linkcode bundleSources}).
@@ -121,11 +124,7 @@ const DECLARATION_COMPILER: string =
  * @throws If the compiler reports any diagnostic; its output is streamed to this process' stdio.
  */
 async function emitDeclarations(): Promise<void> {
-  const localBin = join(ROOT_DIR, "node_modules", ".bin", DECLARATION_COMPILER);
-  const cmd = existsSync(localBin)
-    ? [localBin, "--project", BUILD_TSCONFIG]
-    : ["bunx", DECLARATION_COMPILER, "--project", BUILD_TSCONFIG];
-  const compiler = Bun.spawn(cmd, {
+  const compiler = Bun.spawn(compilerCommand(DECLARATION_COMPILER, ["--project", BUILD_TSCONFIG]), {
     cwd: ROOT_DIR,
     stdio: ["inherit", "inherit", "inherit"],
   });
@@ -174,31 +173,36 @@ async function bundleSources(root: RootManifest): Promise<number> {
   ];
   const coreFiles = new Map<string, { group: string; exports: string }>();
   const aggregators = new Map<string, string>();
-  for (const [index, name] of core.entries()) {
-    const file = join(ROOT_DIR, "src", name);
-    const group = [
-      "_errors.ts",
-      "api/_errors.ts",
-      "transport/_base.ts",
-      "transport/_wire.ts",
-      "transport/runtime.ts",
-    ].includes(name)
-      ? "runtime"
-      : name === "_base.ts"
-        ? "validation"
-        : name === "signing/mod.ts"
-          ? "signing"
-          : ["actions/_canonical.ts", "signing/_canonicalize.ts"].includes(name)
-            ? "canonical"
-            : ["api/subscription/_methods/fastAssetCtxs.ts", "api/subscription/_methods/l2.ts"].includes(name)
-              ? "subscriptions"
-              : [
-                    "api/subscription/_methods/_base/_identity.ts",
-                    "api/subscription/_methods/_base/_tracking.ts",
-                  ].includes(name)
-                ? "subscription-tracking"
-                : "exchange";
-    const names = Object.keys(await import(file));
+  const coreModules = await Promise.all(
+    core.map(async (name, index) => {
+      const file = join(ROOT_DIR, "src", name);
+      const group = [
+        "_errors.ts",
+        "api/_errors.ts",
+        "transport/_base.ts",
+        "transport/_wire.ts",
+        "transport/runtime.ts",
+      ].includes(name)
+        ? "runtime"
+        : name === "_base.ts"
+          ? "validation"
+          : name === "signing/mod.ts"
+            ? "signing"
+            : ["actions/_canonical.ts", "signing/_canonicalize.ts"].includes(name)
+              ? "canonical"
+              : ["api/subscription/_methods/fastAssetCtxs.ts", "api/subscription/_methods/l2.ts"].includes(name)
+                ? "subscriptions"
+                : [
+                      "api/subscription/_methods/_base/_identity.ts",
+                      "api/subscription/_methods/_base/_tracking.ts",
+                    ].includes(name)
+                  ? "subscription-tracking"
+                  : "exchange";
+      const names = Object.keys(await import(file));
+      return { index, file, group, names };
+    }),
+  );
+  for (const { index, file, group, names } of coreModules) {
     const aliases = names.map((value) => ({ value, alias: `m${index}_${value}` }));
     const exports = aliases.map(({ value, alias }) => `${alias} as ${value}`).join(", ");
     coreFiles.set(file, { group, exports });
@@ -210,16 +214,20 @@ async function bundleSources(root: RootManifest): Promise<number> {
   }
   const primary: string[] = [];
   const narrow: string[] = [];
+  const coreProxyWrites: Promise<void>[] = [];
   for (const target of new Set(Object.values(root.exports))) {
     const file = join(ROOT_DIR, target);
     const shared = coreFiles.get(file);
     if (shared) {
       const output = join(DIST_DIR, target.slice("./src/".length).replace(/\.ts$/, ".js"));
-      // Declarations already created the parent directories.
       const specifier = pathRelative(dirname(output), join(DIST_DIR, "_core", `${shared.group}.js`));
-      await writeFile(
-        output,
-        `export { ${shared.exports} } from ${JSON.stringify(specifier.startsWith(".") ? specifier : `./${specifier}`)};\n`,
+      coreProxyWrites.push(
+        mkdir(dirname(output), { recursive: true }).then(() =>
+          writeFile(
+            output,
+            `export { ${shared.exports} } from ${JSON.stringify(specifier.startsWith(".") ? specifier : `./${specifier}`)};\n`,
+          ),
+        ),
       );
     } else if (
       /\/api\/[^/]+\/_methods\/[^/]+\.ts$/.test(file) ||
@@ -281,8 +289,8 @@ async function bundleSources(root: RootManifest): Promise<number> {
       }));
     },
   };
-  const outputs = [
-    await esbuild({
+  const [primaryOutput, narrowOutput] = await Promise.all([
+    esbuild({
       ...common,
       entryPoints: [
         ...primary.map((file) => ({ in: file, out: pathRelative(join(ROOT_DIR, "src"), file).replace(/\.ts$/, "") })),
@@ -293,12 +301,14 @@ async function bundleSources(root: RootManifest): Promise<number> {
       splitting: true,
       chunkNames: "_chunks/[name]-[hash]",
     }),
-    await esbuild({ ...common, entryPoints: narrow, outdir: DIST_DIR, splitting: false, plugins: [externalCore] }),
-  ];
-  let count = core.filter((name) => Object.values(root.exports).includes(`./src/${name}`)).length;
+    esbuild({ ...common, entryPoints: narrow, outdir: DIST_DIR, splitting: false, plugins: [externalCore] }),
+    ...coreProxyWrites,
+  ]);
+  const outputs = [primaryOutput, narrowOutput];
+  const outputFiles = outputs.flatMap((output) => Object.keys(output.metafile.outputs));
   const stripped = new Set<string>();
-  for (const output of outputs)
-    for (const file of Object.keys(output.metafile.outputs)) {
+  await Promise.all(
+    outputFiles.map(async (file) => {
       const absolute = resolve(ROOT_DIR, file);
       const code = await Bun.file(absolute).text();
       const portable = code.replace(/(?:\bfrom\s*|\bimport\s*)"([^"\n]+)"/g, (match, specifier: string) => {
@@ -321,10 +331,10 @@ async function bundleSources(root: RootManifest): Promise<number> {
       });
       if (isolated.includes(DIST_DIR)) throw new Error(`Non-portable SDK path in ${file}`);
       if (isolated !== code) await writeFile(absolute, isolated);
-      count++;
-    }
-  for (const chunk of stripped) await assertDeferrable(chunk);
-  return count;
+    }),
+  );
+  await Promise.all([...stripped].map((chunk) => assertDeferrable(chunk)));
+  return coreProxyWrites.length + outputFiles.length;
 }
 
 /**
@@ -383,67 +393,51 @@ async function assertDeferrable(chunk: string): Promise<void> {
 }
 
 /**
- * Loads every emitted entry point in Node and checks that it exports exactly what its TypeScript source exports.
+ * Walks the emitted import closure of the read-only entry points (the Info client, single Info, Subscription,
+ * and Explorer operations, the HTTP transport) and fails if any file in it defines signing or client code from
+ * another family — the published counterpart of the source-level budgets in `.dev/import_graph_check.ts`.
  *
- * A bundler that emits unlinkable ESM fails silently until a consumer imports the package — the `Bun.build` output
- * this script once produced passed every in-repo check and only broke under Node's linker. Running the check as part
- * of the build makes a broken bundle a failed build instead of a broken release.
+ * Full Node & Bun ESM linking + export-key parity across every emitted entry point is checked by
+ * {@linkcode verifyConsumer} via `consumer.mjs` so the ~280 entry points are not imported twice in Node.
  *
- * First, it walks the emitted import closure of the read-only entry points (the Info client, single Info, Subscription
- * and Explorer operations, the HTTP transport) and fails if any file in it defines signing or client code from another
- * family — the published counterpart of the source-level budgets in `.dev/import_graph_check.ts`.
- *
- * @param root - The parsed root manifest.
- * @throws If a read-only closure reaches signing or client code, Node cannot load an entry, or an entry's export names
- *   differ from its source's.
+ * @throws If a read-only closure reaches signing or client code.
  */
-async function verifyBundle(root: RootManifest): Promise<void> {
-  for (const entry of [
-    "api/info/client.js",
-    "api/info/_methods/allMids.js",
-    "api/subscription/_methods/allMids.js",
-    "api/explorer/_methods/explorerBlock.js",
-    "transport/http/mod.js",
-  ]) {
-    const pending = [join(DIST_DIR, entry)];
-    const seen = new Set<string>();
-    while (pending.length) {
-      const file = pending.pop()!;
-      if (seen.has(file)) continue;
-      seen.add(file);
-      const code = await Bun.file(file).text();
-      if (
-        /\b(?:function (?:signL1Action|createL1ActionHash)|class (?:ExchangeClient|SubscriptionClient))\b/.test(code)
-      ) {
-        throw new Error(`Read-only ${entry} evaluates exchange/subscription/signing code through ${file}`);
-      }
-      for (const match of code.matchAll(/\b(?:from\s*|import\s*)"(\.{1,2}\/[^"\n]+)"/g)) {
-        pending.push(resolve(dirname(file), match[1]));
-      }
+async function verifyReadOnlyClosures(): Promise<void> {
+  const fileTextCache = new Map<string, Promise<string>>();
+  const readText = (file: string): Promise<string> => {
+    let pending = fileTextCache.get(file);
+    if (pending === undefined) {
+      pending = Bun.file(file).text();
+      fileTextCache.set(file, pending);
     }
-  }
-  const expected: Record<string, string[]> = {};
-  for (const target of Object.values(root.exports)) {
-    const source = (await import(join(ROOT_DIR, target))) as Record<string, unknown>;
-    expected[toEmittedConditions(target).default] = Object.keys(source).sort();
-  }
-
-  const script = `
-    const entries = ${JSON.stringify(Object.keys(expected))};
-    const out = {};
-    for (const entry of entries) out[entry] = Object.keys(await import(new URL(entry, ${JSON.stringify(`file://${DIST_DIR}/`)}))).sort();
-    console.log(JSON.stringify(out));
-  `;
-  const node = Bun.spawn(["node", "--input-type=module", "-e", script], { cwd: ROOT_DIR, stderr: "inherit" });
-  const [stdout, code] = await Promise.all([new Response(node.stdout).text(), node.exited]);
-  if (code !== 0) throw new Error(`Node failed to load the bundled entry points (exit code ${code}).`);
-
-  const actual = JSON.parse(stdout) as Record<string, string[]>;
-  for (const [entry, names] of Object.entries(expected)) {
-    if (JSON.stringify(actual[entry]) !== JSON.stringify(names)) {
-      throw new Error(`Bundled ${entry} exports [${actual[entry]}], but its source exports [${names}].`);
-    }
-  }
+    return pending;
+  };
+  await Promise.all(
+    [
+      "api/info/client.js",
+      "api/info/_methods/allMids.js",
+      "api/subscription/_methods/allMids.js",
+      "api/explorer/_methods/explorerBlock.js",
+      "transport/http/mod.js",
+    ].map(async (entry) => {
+      const pending = [join(DIST_DIR, entry)];
+      const seen = new Set<string>();
+      while (pending.length) {
+        const file = pending.pop()!;
+        if (seen.has(file)) continue;
+        seen.add(file);
+        const code = await readText(file);
+        if (
+          /\b(?:function (?:signL1Action|createL1ActionHash)|class (?:ExchangeClient|SubscriptionClient))\b/.test(code)
+        ) {
+          throw new Error(`Read-only ${entry} evaluates exchange/subscription/signing code through ${file}`);
+        }
+        for (const match of code.matchAll(/\b(?:from\s*|import\s*)"(\.{1,2}\/[^"\n]+)"/g)) {
+          pending.push(resolve(dirname(file), match[1]));
+        }
+      }
+    }),
+  );
 }
 
 /**
@@ -457,23 +451,23 @@ async function verifyBundle(root: RootManifest): Promise<void> {
  * @returns The number of declaration files rewritten.
  */
 async function rewriteDeclarationExtensions(dir: string): Promise<number> {
-  let rewritten = 0;
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      rewritten += await rewriteDeclarationExtensions(path);
-      continue;
-    }
-    if (!entry.name.endsWith(".d.ts")) continue;
+  const entries = await readdir(dir, { withFileTypes: true });
+  const counts = await Promise.all(
+    entries.map(async (entry): Promise<number> => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return rewriteDeclarationExtensions(path);
+      if (!entry.name.endsWith(".d.ts")) return 0;
 
-    const source = await Bun.file(path).text();
-    const patched = source.replace(/(from\s*"|import\s*\(\s*")(\.{1,2}\/[^"]*)\.ts(")/g, "$1$2.js$3");
-    if (patched !== source) {
-      await writeFile(path, patched);
-      rewritten++;
-    }
-  }
-  return rewritten;
+      const source = await Bun.file(path).text();
+      const patched = source.replace(/(from\s*"|import\s*\(\s*")(\.{1,2}\/[^"]*)\.ts(")/g, "$1$2.js$3");
+      if (patched !== source) {
+        await writeFile(path, patched);
+        return 1;
+      }
+      return 0;
+    }),
+  );
+  return counts.reduce((sum, n) => sum + n, 0);
 }
 
 /**
@@ -525,39 +519,47 @@ async function copyDocs(): Promise<void> {
   await Promise.all(COPIED_FILES.map((name) => copyFile(join(ROOT_DIR, name), join(DIST_DIR, name))));
 }
 
+/** Collects sorted runtime export keys for every source entry point once (reused by {@linkcode verifyConsumer}). */
+async function collectSourceExports(root: RootManifest): Promise<Record<string, string[]>> {
+  const pairs = await Promise.all(
+    Object.entries(root.exports).map(async ([subpath, target]): Promise<[string, string[]]> => {
+      const specifier = subpath === "." ? root.name : `${root.name}${subpath.slice(1)}`;
+      const mod = (await import(join(ROOT_DIR, target))) as Record<string, unknown>;
+      return [specifier, Object.keys(mod).sort()];
+    }),
+  );
+  return Object.fromEntries(pairs);
+}
+
 /** Check public runtime resolution, shared state, and type inference after relocating the package. */
-async function verifyConsumer(root: RootManifest): Promise<void> {
+async function verifyConsumer(root: RootManifest, entries: Record<string, string[]>): Promise<void> {
   const consumer = await mkdtemp(join(tmpdir(), "hl-published-consumer-"));
   try {
     const modules = join(consumer, "node_modules");
     await mkdir(join(modules, "@bloxwap"), { recursive: true });
-    await cp(DIST_DIR, join(modules, root.name), { recursive: true });
-    for (const name of Object.keys(root.dependencies as Record<string, string>)) {
-      const target = join(modules, name);
-      await mkdir(dirname(target), { recursive: true });
-      await symlink(join(ROOT_DIR, "node_modules", name), target, "dir");
-    }
-    await writeFile(join(consumer, "package.json"), '{"type":"module"}\n');
-    const entries: Record<string, string[]> = {};
-    for (const [subpath, target] of Object.entries(root.exports)) {
-      const specifier = subpath === "." ? root.name : `${root.name}${subpath.slice(1)}`;
-      entries[specifier] = Object.keys(await import(join(ROOT_DIR, target))).sort();
-    }
-    await writeFile(join(consumer, "entries.json"), JSON.stringify(entries));
-    for (const name of ["consumer.ts", "consumer.mjs", "transport-only.mjs"]) {
-      await copyFile(join(ROOT_DIR, ".dev/build", name), join(consumer, name));
-    }
-    const tsc = (...resolution: string[]): string[] => [
-      process.execPath,
-      join(ROOT_DIR, "node_modules/typescript/bin/tsc"),
-      "consumer.ts",
-      "--noEmit",
-      "--strict",
-      "--skipLibCheck",
-      "--target",
-      "es2024",
-      ...resolution,
-    ];
+    await Promise.all([
+      cp(DIST_DIR, join(modules, root.name), { recursive: true }),
+      ...Object.keys(root.dependencies as Record<string, string>).map(async (name) => {
+        const target = join(modules, name);
+        await mkdir(dirname(target), { recursive: true });
+        await symlink(join(ROOT_DIR, "node_modules", name), target, "dir");
+      }),
+      writeFile(join(consumer, "package.json"), '{"type":"module"}\n'),
+      writeFile(join(consumer, "entries.json"), JSON.stringify(entries)),
+      ...["consumer.ts", "consumer.mjs", "transport-only.mjs"].map((name) =>
+        copyFile(join(ROOT_DIR, ".dev/build", name), join(consumer, name)),
+      ),
+    ]);
+    const typecheck = (...resolution: string[]): string[] =>
+      compilerCommand(DECLARATION_COMPILER, [
+        "consumer.ts",
+        "--noEmit",
+        "--strict",
+        "--skipLibCheck",
+        "--target",
+        "es2024",
+        ...resolution,
+      ]);
     // Every resolution mode that honours `exports`: Node's two ESM modes, and the bundler mode that
     // Vite, esbuild, webpack and Bun projects use.
     const validationFreeEntries = ["transport/http", "transport/websocket", "signing"];
@@ -566,15 +568,17 @@ async function verifyConsumer(root: RootManifest): Promise<void> {
       ...validationFreeEntries.map((entry) => [process.execPath, "transport-only.mjs", `${root.name}/${entry}`]),
       ["node", "consumer.mjs"],
       [process.execPath, "consumer.mjs"],
-      tsc("--module", "nodenext"),
-      tsc("--module", "node16"),
-      tsc("--module", "esnext", "--moduleResolution", "bundler"),
+      typecheck("--module", "nodenext"),
+      typecheck("--module", "node16"),
+      typecheck("--module", "esnext", "--moduleResolution", "bundler"),
     ];
-    for (const command of commands) {
-      const child = Bun.spawn(command, { cwd: consumer, stdio: ["inherit", "inherit", "inherit"] });
-      const code = await child.exited;
-      if (code !== 0) throw new Error(`Published consumer failed: ${command.join(" ")} (exit ${code})`);
-    }
+    await Promise.all(
+      commands.map(async (command) => {
+        const child = Bun.spawn(command, { cwd: consumer, stdio: ["inherit", "inherit", "inherit"] });
+        const code = await child.exited;
+        if (code !== 0) throw new Error(`Published consumer failed: ${command.join(" ")} (exit ${code})`);
+      }),
+    );
   } finally {
     await rm(consumer, { recursive: true, force: true });
   }
@@ -583,8 +587,8 @@ async function verifyConsumer(root: RootManifest): Promise<void> {
 // --- Entry point -------------------------------------------------------------
 
 /**
- * Runs the full build: clean, emit declarations, bundle, verify the bundle in Node, fix declaration specifiers, emit
- * the manifest, copy docs.
+ * Runs the full build: clean, emit declarations and bundle in parallel, verify read-only closures, fix declaration
+ * specifiers, emit the manifest, copy docs, and verify the relocated consumer across Node, Bun, and TypeScript modes.
  *
  * @throws If any step fails; the process exit code is left to the caller.
  */
@@ -592,13 +596,16 @@ export async function build(): Promise<void> {
   const root = await readRootManifest();
 
   await rm(DIST_DIR, { recursive: true, force: true });
-  await emitDeclarations();
-  const bundled = await bundleSources(root);
-  await verifyBundle(root);
-  const rewritten = await rewriteDeclarationExtensions(DIST_DIR);
-  await writeDistManifest(root);
-  await copyDocs();
-  await verifyConsumer(root);
+  await mkdir(DIST_DIR, { recursive: true });
+  const [, bundled, entries] = await Promise.all([
+    emitDeclarations(),
+    bundleSources(root),
+    collectSourceExports(root),
+    writeDistManifest(root),
+    copyDocs(),
+  ]);
+  const [rewritten] = await Promise.all([rewriteDeclarationExtensions(DIST_DIR), verifyReadOnlyClosures()]);
+  await verifyConsumer(root, entries);
 
   console.log(
     `Built ${root.name}@${root.version} into dist/ (${bundled} JavaScript files, ${rewritten} declaration files rewritten).`,

@@ -62,7 +62,9 @@ function literalOptionalImports(dir: string): string[] {
         continue;
       }
       if (!entry.name.endsWith(".ts")) continue;
-      const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ESNext, true);
+      const content = readFileSync(path, "utf8");
+      if (!/\bimport\s*\(/.test(content)) continue;
+      const source = ts.createSourceFile(path, content, ts.ScriptTarget.ESNext, true);
       const visit = (node: ts.Node): void => {
         if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           const arg = node.arguments[0];
@@ -141,27 +143,48 @@ function bundledLiteralImports(code: string): string[] {
 }
 
 describe("browser bundles of ExchangeClient", () => {
+  type EntryBundles = {
+    withOptional: string;
+    withoutOptional: string;
+    published: string;
+    publishedBrowser: string;
+  };
+  let bundlesPromise: Promise<Map<string, EntryBundles>> | undefined;
+  const getBundles = (): Promise<Map<string, EntryBundles>> => {
+    bundlesPromise ??= Promise.all(
+      ENTRIES.map(async (entry): Promise<[string, EntryBundles]> => {
+        const [withOptional, withoutOptional, published] = await Promise.all([
+          bundleEntry(entry.contents, []),
+          bundleEntry(entry.contents, [OPTIONAL_DEPS_ABSENT]),
+          publishEntry(entry.contents),
+        ]);
+        const publishedBrowser = await bundlePublished(published, [OPTIONAL_DEPS_ABSENT]);
+        return [entry.name, { withOptional, withoutOptional, published, publishedBrowser }];
+      }),
+    ).then((pairs) => new Map(pairs));
+    return bundlesPromise;
+  };
+
   test("src/ has no literal import() of an optional dependency", () => {
     expect(literalOptionalImports(join(ROOT, "src"))).toEqual([]);
   });
 
   for (const entry of ENTRIES) {
     test(`esbuild --platform=browser bundles ${entry.name} with optional deps installed`, async () => {
-      const code = await bundleEntry(entry.contents, []);
+      const code = (await getBundles()).get(entry.name)!.withOptional;
       expect(code).not.toContain("secp256k1.wasm");
       expect(bundledLiteralImports(code)).toEqual([]);
     });
 
     test(`esbuild --platform=browser bundles ${entry.name} when optional deps are absent`, async () => {
-      const code = await bundleEntry(entry.contents, [OPTIONAL_DEPS_ABSENT]);
+      const code = (await getBundles()).get(entry.name)!.withoutOptional;
       expect(code).not.toContain("secp256k1.wasm");
       expect(bundledLiteralImports(code)).toEqual([]);
     });
 
     test(`a publish-style bundle of ${entry.name} still browser-bundles without optional deps`, async () => {
-      const published = await publishEntry(entry.contents);
+      const { published, publishedBrowser: code } = (await getBundles()).get(entry.name)!;
       expect(bundledLiteralImports(published)).toEqual([]);
-      const code = await bundlePublished(published, [OPTIONAL_DEPS_ABSENT]);
       expect(code).not.toContain("secp256k1.wasm");
     });
   }

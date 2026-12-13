@@ -36,8 +36,15 @@ function createTransport(): WebSocketTransport {
   return new WebSocketTransport({ url: "wss://test.local/ws", quota: new WebSocketQuota() });
 }
 
-async function drain(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 50));
+async function flush(): Promise<void> {
+  for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function waitUntil(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
 }
 
 for (const stream of [false, true]) {
@@ -90,8 +97,7 @@ for (const stream of [false, true]) {
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 3)) });
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("ETH", 4, "0.2")) });
       socket.serverSend({ channel: "l2", data: { u: makeDiff("SOL", 5) } });
-      await drain();
-
+      await waitUntil(() => btcEvents.length >= 12 && ethEvents.length >= 1 && solEvents.length >= 1);
       expect(decodes).toBe(2);
       expect(btcEvents).toHaveLength(12);
       expect(new Set(btcEvents).size).toBe(12);
@@ -102,8 +108,7 @@ for (const stream of [false, true]) {
       await ethSub.unsubscribe();
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("ETH", 6)) });
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("SOL", 7)) });
-      await drain();
-
+      await waitUntil(() => solEvents.length >= 2 && decodes >= 4);
       expect(decodes).toBe(4);
       expect(ethEvents).toHaveLength(1);
       expect(solEvents).toEqual([{ u: makeDiff("SOL", 5) }, { u: makeDiff("SOL", 7) }]);
@@ -145,8 +150,7 @@ for (const stream of [false, true]) {
       const socket = lastMockWebSocket();
       socket.serverSend({ channel: "l2", data: makeSnapshot("BTC", 1, "1.0") });
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 10, "1.0")) });
-      await drain();
-
+      await waitUntil(() => firstObserved.length >= 2 && secondObserved.length >= 2);
       expect(decodes).toBe(1);
       expect(firstObserved).toHaveLength(2);
       expect(secondObserved).toHaveLength(2);
@@ -154,7 +158,7 @@ for (const stream of [false, true]) {
       // Releasing one slot drops coinSlots from 2 -> 1 without disturbing the remaining slot.
       await sub1.unsubscribe();
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 10)) });
-      await drain();
+      await waitUntil(() => secondObserved.length >= 3);
       expect(secondObserved).toHaveLength(3);
       await sub2.unsubscribe();
     } finally {
@@ -185,7 +189,7 @@ test("stream mode preserves strict arrival order across interleaved compressed d
     socket.serverSend({ channel: "l2", data: { u: makeDiff("ETH", 3) } });
     socket.serverSend({ channel: "l2", data: makeSnapshot("ETH", 4) });
     socket.serverSend({ channel: "l2", data: compressed(makeDiff("ETH", 5)) });
-    await drain();
+    await waitUntil(() => sequence.length >= 5);
 
     expect(sequence).toEqual(["s:1", "u:2", "u:3", "s:4", "u:5"]);
   } finally {
@@ -218,7 +222,7 @@ test("stream fan-out keeps arrival order through corrupt frames and throwing lis
     socket.serverSend({ channel: "l2", data: { c: "invalid" } });
     socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 2)) });
     socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 3)) });
-    await drain();
+    await waitUntil(() => observed.length >= 3 && error.mock.calls.length >= 4);
 
     expect(observed).toEqual([1, 2, 3]);
     // 3 throws from the first BTC listener + 1 logged decode failure for `{ c: "invalid" }`.
@@ -310,7 +314,7 @@ test("fan-out gives the original event to the final remaining recipient and skip
       await client.l2({ c: "BTC" }, () => retiredCalls++, { signal: retireLast.signal });
 
       lastMockWebSocket().serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 7)) });
-      await drain();
+      await waitUntil(() => first !== undefined && middle !== undefined);
 
       expect(first).toBeDefined();
       expect(middle).toBeDefined();
@@ -369,10 +373,10 @@ test("sole recipient retiring mid-async-inflate suppresses delivery", async () =
     const sub = await l2({ transport }, { c: "BTC" }, (event) => received.push(event));
     onFrame!(new CustomEvent("l2", { detail: { c: "AAAA" } }));
     // Let microtask start drain() and enter await read().
-    await new Promise((r) => setTimeout(r, 10));
+    await waitUntil(() => releaseRead !== undefined);
     await sub.unsubscribe();
     releaseRead();
-    await drain();
+    await flush();
     expect(received).toEqual([]);
   } finally {
     _setForceStreamDecompressForTests(false);
@@ -413,7 +417,7 @@ test("queued frames respect unsubscribe, cancellation and late joining", async (
       if ("u" in event) joined.push(event.u.t);
     });
     await removed;
-    await drain();
+    await waitUntil(() => current.length >= 1);
 
     expect(stopped).toEqual([]);
     expect(cancelled).toEqual([]);
@@ -421,7 +425,7 @@ test("queued frames respect unsubscribe, cancellation and late joining", async (
     expect(joined).toEqual([]);
 
     socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 2)) });
-    await drain();
+    await waitUntil(() => current.length >= 2 && joined.length >= 1);
     expect(current).toEqual([1, 2]);
     expect(joined).toEqual([2]);
   } finally {
@@ -463,7 +467,7 @@ test("reconnects retain local leases and separate transports keep separate decod
 
     first.socket.reconnect();
     await first.ready();
-    await drain();
+    await flush();
     lastMockWebSocket().serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 3)) });
     expect(a).toEqual([1, 3]);
     expect(b).toEqual([1, 3]);
@@ -502,7 +506,8 @@ test("terminal failures retire queued callbacks and notify each lease once", asy
     }
     lastMockWebSocket().serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 1)) });
     transport.close();
-    await drain();
+    await waitUntil(() => errors >= 2);
+    await flush();
     expect(deliveries).toBe(0);
     expect(errors).toBe(2);
     for (const handle of handles) expect(handle.failureSignal.aborted).toBe(true);
@@ -545,7 +550,7 @@ for (const stream of [false, true]) {
       });
       const socket = lastMockWebSocket();
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 1)) });
-      await drain();
+      await waitUntil(() => raw.length >= 1 && tracked.length >= 1 && other.length >= 1);
       expect(decodes).toBe(1);
       expect(raw).toEqual([1]);
       expect(tracked).toEqual([1]);
@@ -553,14 +558,14 @@ for (const stream of [false, true]) {
 
       await client.unsubscribeAll();
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 2)) });
-      await drain();
+      await waitUntil(() => raw.length >= 2);
       expect(decodes).toBe(2);
       expect(raw).toEqual([1, 2]);
       expect(tracked).toEqual([1]);
       expect(other).toEqual([1]);
       await rawHandle.unsubscribe();
       socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 3)) });
-      await drain();
+      await flush();
       expect(decodes).toBe(2);
     } finally {
       spy.mockRestore();
@@ -600,7 +605,7 @@ for (const retirement of ["unsubscribe", "abort", "failure", "unsubscribeAll"] a
       else if (retirement === "failure") transport.close();
       else stopped = client.unsubscribeAll();
       await stopped;
-      await drain();
+      await flush();
       expect(decodes).toBe(0);
       expect(deliveries).toBe(0);
       expect(error.mock.calls.length).toBe(0);
@@ -610,7 +615,7 @@ for (const retirement of ["unsubscribe", "abort", "failure", "unsubscribeAll"] a
           if ("u" in event) current.push(event.u.t);
         });
         socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 21)) });
-        await drain();
+        await waitUntil(() => current.length >= 1);
         expect(decodes).toBe(1);
         expect(current).toEqual([21]);
         expect(deliveries).toBe(0);
@@ -693,14 +698,14 @@ test("queued multi-recipient frame skips decoding when all captured leases retir
     abort1.abort();
     abort2.abort();
     await lateSub;
-    await drain();
+    await flush();
 
     expect(decodes).toBe(0);
     expect(retired).toEqual([]);
     expect(late).toEqual([]);
 
     socket.serverSend({ channel: "l2", data: compressed(makeDiff("BTC", 2)) });
-    await drain();
+    await waitUntil(() => late.length >= 1);
     expect(decodes).toBe(1);
     expect(late).toEqual([2]);
   } finally {
@@ -733,7 +738,7 @@ test("unsubscribeAll retires pending l2 feeds, layered trackers forward retireme
   });
   await handle;
   onFrame!(new CustomEvent("l2", { detail: compressed(makeDiff("BTC", 1)) }));
-  await drain();
+  await flush();
   expect(unsubscriptions).toBe(1);
   expect(deliveries).toBe(0);
 

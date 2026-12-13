@@ -5,13 +5,15 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/agentSetAbstraction.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "AgentSetAbstractionSuccessResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(AgentSetAbstractionRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "agentSetAbstraction",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/agentSetAbstraction.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "AgentSetAbstractionSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(AgentSetAbstractionRequest.entries.action.entries), ["type"]),
+    );
+
     const params: AgentSetAbstractionParameters[] = [{ abstraction: "u" }];
 
     const data = await Promise.all(params.map((p) => exchClient.agentSetAbstraction(p)));

@@ -6,13 +6,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/tokenDetails.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TokenDetailsResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(TokenDetailsRequest, ["type"]));
-
 runTest({
   name: "tokenDetails",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/tokenDetails.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "TokenDetailsResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(TokenDetailsRequest, ["type"]));
+
     const params: TokenDetailsParameters[] = [
       { tokenId: "0x3d8a82efa63e86d54a1922c2afdac61e" }, // genesis = { ... }, deployer = hex, deployGas = string, deployTime = string
       { tokenId: "0xc4bf3f870c0e9465323c0b6ed28096c2" }, // genesis = null, deployer = null, deployTime = null

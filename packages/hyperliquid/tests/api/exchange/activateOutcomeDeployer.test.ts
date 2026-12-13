@@ -11,11 +11,11 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { FIXED_NONCE, recordingTransport, singleWalletConfig } from "./_mockTransport.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(ActivateOutcomeDeployerRequest.entries.action);
-
 runTest({
   name: "activateOutcomeDeployer",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(ActivateOutcomeDeployerRequest.entries.action);
+
     const params: ActivateOutcomeDeployerParameters[] = [
       // activate
       { activate: { venueName: "ab" } },

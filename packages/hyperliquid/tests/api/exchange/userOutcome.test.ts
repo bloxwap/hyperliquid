@@ -6,13 +6,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(
-  v.union(UserOutcomeRequest.entries.action.options.map((option) => v.omit(option, ["type"]))),
-);
-
 runTest({
   name: "userOutcome",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.union(UserOutcomeRequest.entries.action.options.map((option) => v.omit(option, ["type"]))),
+    );
+
     const params: UserOutcomeParameters[] = [
       { splitOutcome: { outcome: 0, amount: "1" } },
       { mergeOutcome: { outcome: 0, amount: "1" } },

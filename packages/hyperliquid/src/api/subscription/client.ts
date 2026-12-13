@@ -43,6 +43,8 @@ import { notification, type NotificationEvent, type NotificationParameters } fro
 import { openOrders, type OpenOrdersEvent, type OpenOrdersParameters } from "./_methods/openOrders.ts";
 import { orderUpdates, type OrderUpdatesEvent, type OrderUpdatesParameters } from "./_methods/orderUpdates.ts";
 import { outcomeMetaUpdates, type OutcomeMetaUpdatesEvent } from "./_methods/outcomeMetaUpdates.ts";
+import { pac, type PacEvent } from "./_methods/pac.ts";
+import { sac, type SacEvent } from "./_methods/sac.ts";
 import { spotAssetCtxs, type SpotAssetCtxsEvent } from "./_methods/spotAssetCtxs.ts";
 import { spotState, type SpotStateEvent, type SpotStateParameters } from "./_methods/spotState.ts";
 import { trades, type TradesEvent, type TradesParameters } from "./_methods/trades.ts";
@@ -83,6 +85,16 @@ import { webData3, type WebData3Event, type WebData3Parameters } from "./_method
  * Corresponds to {@link https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions | WebSocket subscriptions}.
  */
 export class SubscriptionClient<C extends SubscriptionConfig = SubscriptionConfig> {
+  /** Subscribe to compressed PerpAssetCtx updates. */
+  pac(listener: (data: PacEvent) => void, options?: SubscriptionOptions): Promise<ClientSubscription> {
+    return pac(this._trackedConfig, listener, options) as Promise<ClientSubscription>;
+  }
+
+  /** Subscribe to compressed SpotAssetCtx updates. */
+  sac(listener: (data: SacEvent) => void, options?: SubscriptionOptions): Promise<ClientSubscription> {
+    return sac(this._trackedConfig, listener, options) as Promise<ClientSubscription>;
+  }
+
   readonly config: C;
   /**
    * `config` with the transport wrapped in its shared {@linkcode SubscriptionTracker}, so every
@@ -1207,3 +1219,5 @@ export type {
   WebData3Event as WebData3WsEvent,
   WebData3Parameters as WebData3WsParameters,
 } from "./_methods/webData3.ts";
+export type { PacEvent as PacWsEvent } from "./_methods/pac.ts";
+export type { SacEvent as SacWsEvent } from "./_methods/sac.ts";

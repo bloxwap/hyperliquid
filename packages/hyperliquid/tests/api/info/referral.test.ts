@@ -6,13 +6,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/referral.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "ReferralResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(ReferralRequest, ["type"]));
-
 runTest({
   name: "referral",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/referral.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "ReferralResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(ReferralRequest, ["type"]));
+
     const params: ReferralParameters[] = [
       { user: "0x0000000000000000000000000000000000000001" }, // referredBy = null
       { user: "0x091288cd1e81e065d1541ec73dd0dfdde2f529fa" }, // referredBy = hex

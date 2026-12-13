@@ -12,13 +12,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { allMids, runTest, symbolConverter, topUpPerp } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/order.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "OrderSuccessResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(OrderRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "order",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/order.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "OrderSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(OrderRequest.entries.action.entries), ["type"]));
+
     await topUpPerp(exchClient, "80");
     await exchClient.approveBuilderFee({
       maxFeeRate: "0.001%",

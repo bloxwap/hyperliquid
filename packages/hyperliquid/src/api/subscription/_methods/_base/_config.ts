@@ -13,6 +13,8 @@ export interface SubscriptionConfig<T extends ISubscriptionTransport = ISubscrip
 
 /** Options for Subscription API methods. */
 export interface SubscriptionOptions {
+  /** Called when a compressed update cannot be decoded. A stateful reader must resynchronize. */
+  onDecodeError?: (error: unknown) => void;
   /** Stops waiting for the confirmation and detaches the listener. */
   signal?: AbortSignal;
   /**

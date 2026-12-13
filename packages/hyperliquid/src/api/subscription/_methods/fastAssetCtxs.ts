@@ -88,7 +88,7 @@ export function fastAssetCtxs(
     decoder = createDecoder();
     DECODERS.set(identity, decoder);
   }
-  const recipient: Recipient = { listener, active: true };
+  const recipient: Recipient = { listener, active: true, onDecodeError: options?.onDecodeError };
   decoder.add(recipient);
   let failureSignal: AbortSignal | undefined;
   const retire = (): void => {
@@ -136,6 +136,7 @@ export function fastAssetCtxs(
 
 /** A local caller whose lease is independent of the shared decode queue. */
 interface Recipient {
+  onDecodeError?: (error: unknown) => void;
   listener: (data: FastAssetCtxsEvent) => void;
   active: boolean;
 }
@@ -181,6 +182,7 @@ function createDecoder(): Decoder {
         try {
           fanOut(await decompressJson<FastAssetCtxsEvent>(item.data), item.targets);
         } catch (error) {
+          notifyDecodeError(item.targets, error);
           console.error(DELIVERY_FAILED, error);
         }
       }
@@ -213,6 +215,7 @@ function createDecoder(): Decoder {
         try {
           fanOut(decompressJsonSync<FastAssetCtxsEvent>(data), targets);
         } catch (error) {
+          notifyDecodeError(targets, error);
           console.error(DELIVERY_FAILED, error);
         }
         return;
@@ -270,5 +273,17 @@ function invoke(recipient: Recipient, data: FastAssetCtxsEvent): void {
     recipient.listener(data);
   } catch (error) {
     console.error(DELIVERY_FAILED, error);
+  }
+}
+
+function notifyDecodeError(targets: Recipient | Recipient[], error: unknown): void {
+  for (const target of Array.isArray(targets) ? targets : [targets]) {
+    if (target.active) {
+      try {
+        target.onDecodeError?.(error);
+      } catch (cause) {
+        console.error(DELIVERY_FAILED, cause);
+      }
+    }
   }
 }

@@ -6,13 +6,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/fundingHistory.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "FundingHistoryResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(FundingHistoryRequest, ["type"]));
-
 runTest({
   name: "fundingHistory",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/fundingHistory.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "FundingHistoryResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(FundingHistoryRequest, ["type"]));
+
     const now = Date.now();
     const year = 1000 * 60 * 60 * 24 * 365;
     const params: FundingHistoryParameters[] = [

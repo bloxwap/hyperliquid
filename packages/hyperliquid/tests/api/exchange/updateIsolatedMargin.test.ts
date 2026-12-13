@@ -5,15 +5,15 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { openOrder, runTest, symbolConverter } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/updateIsolatedMargin.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UpdateIsolatedMarginSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(UpdateIsolatedMarginRequest.entries.action.entries), ["type"]),
-);
-
 runTest({
   name: "updateIsolatedMargin",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/updateIsolatedMargin.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UpdateIsolatedMarginSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(UpdateIsolatedMarginRequest.entries.action.entries), ["type"]),
+    );
+
     const id = symbolConverter.getAssetId("SOL")!;
     await exchClient.updateLeverage({ asset: id, isCross: false, leverage: 1 });
     await openOrder(exchClient, "market", "SOL");

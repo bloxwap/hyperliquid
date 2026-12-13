@@ -10,13 +10,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/userToMultiSigSigners.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserToMultiSigSignersResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(UserToMultiSigSignersRequest, ["type"]));
-
 runTest({
   name: "userToMultiSigSigners",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/userToMultiSigSigners.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserToMultiSigSignersResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserToMultiSigSignersRequest, ["type"]));
+
     const params: UserToMultiSigSignersParameters[] = [
       { user: "0x7A8b673a176a430b80cfCDfdFB6b10ED55010Ebb" }, // { ... }
       { user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9" }, // null

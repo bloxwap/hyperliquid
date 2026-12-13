@@ -11,7 +11,7 @@ on:
       - "packages/hyperliquid/package.json"
       - ".github/CODEOWNERS"
       - ".github/workflows/docs.yml"
-      - ".lycheeignore"
+      - ".github/scripts/setup-bun-isolated.sh"
       - "package.json"
       - "bun.lock"
       - "bunfig.toml"
@@ -23,7 +23,7 @@ on:
       - "packages/hyperliquid/package.json"
       - ".github/CODEOWNERS"
       - ".github/workflows/docs.yml"
-      - ".lycheeignore"
+      - ".github/scripts/setup-bun-isolated.sh"
       - "package.json"
       - "bun.lock"
       - "bunfig.toml"
@@ -54,7 +54,7 @@ jobs:
     # Security: never run fork PR code on the self-hosted runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       # Project Pages is served from /<repository>; PR builds use the same paths.
       NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
@@ -64,78 +64,63 @@ jobs:
       # Job-level env cannot use the runner context on these Mac minis.
       - name: Point TMPDIR at runner temp
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # setup-bun writes ~/.bun, shared across runner instances on one Mac mini.
-      - name: Install Bun canary into runner temp
+
+      # Pinned release, checksum from bun-v1.4.4 SHASUMS256.txt (bun-darwin-aarch64.zip).
+      - name: Install pinned Bun into runner temp
+        env:
+          BUN_VERSION: "1.4.4"
+          BUN_SHA256: "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
         run: sh .github/scripts/setup-bun-isolated.sh
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check documentation structure and formatting
-        run: bun run check:docs
-
-      - name: Check documentation website types
-        working-directory: apps/docs
-        run: bun run check
-
-      - name: Test documentation website helpers
-        working-directory: apps/docs
-        run: bun run test
-
-      - name: Build static documentation website
-        working-directory: apps/docs
-        run: bun run build
-
-      # `--with-deps` is apt/sudo on Linux. Chromium's macOS deps ship with the OS.
-      - name: Install browser for documentation checks
-        working-directory: apps/docs
-        run: bunx playwright install chromium
-
-      - name: Test production documentation interactions
-        working-directory: apps/docs
-        run: bun run test:browser
-
-      # lychee-action downloads only `*-unknown-linux-gnu` and uses GNU `install -t`.
-      # Same lychee v0.24.2 scan, installed into $RUNNER_TEMP for the Mac mini.
-      - name: Check documentation links
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # apps/docs `bun run build` already runs fumadocs-mdx, typecheck, next build,
+      # export-markdown, and verify-export; run check:docs and docs unit tests in parallel.
+      - name: Check, test, and build documentation in parallel
+        shell: bash
         run: |
-          set -eu
-          LYCHEE_VERSION=v0.24.2
-          ARCHIVE=lychee-aarch64-apple-darwin.tar.gz
-          EXPECTED_SHA256=c9d3740ea2d891854d37116c9fba840f37b6e7c89d330e7db84ac333631c4977
-          DEST="$RUNNER_TEMP/lychee"
-          mkdir -p "$DEST"
-          curl -fsSL "https://github.com/lycheeverse/lychee/releases/download/lychee-${LYCHEE_VERSION}/${ARCHIVE}" \
-            -o "$DEST/$ARCHIVE"
-          actual=$(shasum -a 256 "$DEST/$ARCHIVE")
-          actual=${actual%% *}
-          if [ "$actual" != "$EXPECTED_SHA256" ]; then
-            echo "lychee archive checksum mismatch: got $actual want $EXPECTED_SHA256" >&2
-            exit 1
-          fi
-          tar -xzf "$DEST/$ARCHIVE" -C "$DEST"
-          LYCHEE="$DEST/lychee-aarch64-apple-darwin/lychee"
-          chmod +x "$LYCHEE"
-          report="$RUNNER_TEMP/lychee-out.md"
-          "$LYCHEE" \
-            --root-dir . \
-            --no-progress \
-            --max-retries 3 \
-            --timeout 20 \
-            --format markdown \
-            README.md \
-            packages/hyperliquid/README.md \
-            "apps/docs/content/docs/**/*.md" \
-            | tee "$report"
-          if grep -E 'Total[[:space:]]+\|[[:space:]]+0' "$report" >/dev/null; then
-            echo "No links were found. This usually indicates a configuration error." >&2
-            exit 1
-          fi
+          set -uo pipefail
+          rc=0
+          log_dir="$RUNNER_TEMP/docs-logs"
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
+
+          bun run check:docs >"$log_dir/check-docs.log" 2>&1 & p_check=$!
+          (
+            set -euo pipefail
+            cd apps/docs
+            bun run test
+          ) >"$log_dir/docs-test.log" 2>&1 & p_test=$!
+          (
+            set -euo pipefail
+            cd apps/docs
+            bun run build
+          ) >"$log_dir/docs-build.log" 2>&1 & p_build=$!
+
+          collect() {
+            local name="$1"
+            local pid="$2"
+            if wait "$pid"; then
+              echo "::group::$name (passed)"
+              cat "$log_dir/$name.log"
+              echo "::endgroup::"
+            else
+              local status=$?
+              rc=1
+              echo "::error::$name failed (exit $status)"
+              cat "$log_dir/$name.log"
+            fi
+          }
+
+          collect check-docs "$p_check"
+          collect docs-test "$p_test"
+          collect docs-build "$p_build"
+          exit "$rc"
 
       - name: Upload GitHub Pages artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -144,8 +129,7 @@ jobs:
           path: apps/docs/out
 
   deploy:
-    # Security: never run fork PR code on the self-hosted runner.
-    if: (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [docs, security]
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 10

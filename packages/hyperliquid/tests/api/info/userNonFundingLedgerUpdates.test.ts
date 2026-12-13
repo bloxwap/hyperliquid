@@ -10,13 +10,14 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/userNonFundingLedgerUpdates.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserNonFundingLedgerUpdatesResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(UserNonFundingLedgerUpdatesRequest, ["type"]));
-
 runTest({
   name: "userNonFundingLedgerUpdates",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/userNonFundingLedgerUpdates.ts", import.meta.url)
+      .pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserNonFundingLedgerUpdatesResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserNonFundingLedgerUpdatesRequest, ["type"]));
+
     const now = Date.now();
     const fiveYears = 1000 * 60 * 60 * 24 * 365 * 5;
     const params: UserNonFundingLedgerUpdatesParameters[] = [

@@ -9,15 +9,15 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/userNonFundingLedgerUpdates.ts", import.meta.url)
-  .pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserNonFundingLedgerUpdatesEvent");
-const paramsSchema = valibotToJsonSchema(v.omit(UserNonFundingLedgerUpdatesRequest, ["type"]));
-
 runTest({
   name: "userNonFundingLedgerUpdates",
   mode: "api",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/userNonFundingLedgerUpdates.ts", import.meta.url)
+      .pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserNonFundingLedgerUpdatesEvent");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserNonFundingLedgerUpdatesRequest, ["type"]));
+
     const params: UserNonFundingLedgerUpdatesParameters[] = [
       { user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9" },
       { user: "0xc65008a70F511ae0407D26022ff1516422AceA94" },

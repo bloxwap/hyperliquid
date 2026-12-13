@@ -10,13 +10,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/borrowLendReserveState.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "BorrowLendReserveStateResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(BorrowLendReserveStateRequest, ["type"]));
-
 runTest({
   name: "borrowLendReserveState",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/borrowLendReserveState.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "BorrowLendReserveStateResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(BorrowLendReserveStateRequest, ["type"]));
+
     const params: BorrowLendReserveStateParameters[] = [{ token: 0 }];
 
     const data = await Promise.all(params.map((p) => client.borrowLendReserveState(p)));

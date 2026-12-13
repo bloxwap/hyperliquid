@@ -15,8 +15,8 @@
  * - **Shared WebSocket fan-out (`/ws`)**: ref-counts downstream subscriptions so N edge clients
  *   subscribing to the same channel share 1 upstream subscription (or 2 raced upstreams via
  *   {@link MultiWebSocketTransport}), broadcasting a single pre-encoded RFC 6455 frame buffer.
- * - **Pre-warmed `/exchange` fast lane**: warms upstream TLS/H2 pools on startup via
- *   {@link HttpTransport.warmup} and forwards signed exchange payloads with zero caching.
+ * - **HTTP startup** uses {@link HttpTransport.warmup} alongside the WebSocket subscription.
+ *   Socket reuse depends on the runtime. Signed exchange payloads are never cached.
  *
  * @example Run locally against native mainnet
  * ```sh
@@ -163,6 +163,7 @@ interface FanoutTopic {
   confirmed: boolean;
   pendingClients: Set<LoopbackWsConnection>;
   lastFrameBuf: Buffer | undefined;
+  replayUntil?: number;
   upstreamHandle: ISubscription | undefined;
   upstreamPromise: Promise<void> | undefined;
 }
@@ -219,7 +220,7 @@ export class EdgeRelay {
   private readonly _topics: Map<string, FanoutTopic> = new Map();
 
   private _ramMids: { json: string; updatedAt: number } | undefined;
-  private readonly _ramBooks: Map<string, { json: string; updatedAt: number }> = new Map();
+  private readonly _ramBooks: Map<string, { json: string; updatedAt: number; time: number }> = new Map();
 
   private _startedAt = 0;
   private _boundPort = 0;
@@ -339,14 +340,10 @@ export class EdgeRelay {
       });
     });
 
-    if (this._warmupOnStart) {
-      await Promise.allSettled(this._httpTransports.map((t) => t.warmup({ endpoint: "info" })));
-    }
-    if (this._prewarmMids && this._multiWs !== undefined) {
-      await this._pinAllMids().catch(() => {
-        // Non-fatal: downstream clients still trigger lazy subscribe on demand.
-      });
-    }
+    // HTTP and WebSocket setup are independent. Failures can recover on demand.
+    const warmups = this._warmupOnStart ? this._httpTransports.map((t) => t.warmup({ endpoint: "info" })) : [];
+    if (this._prewarmMids && this._multiWs !== undefined) warmups.push(this._pinAllMids());
+    await Promise.allSettled(warmups);
   }
 
   /** Stops accepting traffic, closes all downstream sockets, and shuts down upstream transports. */
@@ -481,6 +478,11 @@ export class EdgeRelay {
     return JSON.stringify(data);
   }
 
+  private _fresh(time: number): boolean {
+    const age = Date.now() - time;
+    return Number.isSafeInteger(time) && age >= -1000 && age <= this._maxBookAgeMs;
+  }
+
   private _tryRamInfo(payload: unknown): string | undefined {
     if (typeof payload !== "object" || payload === null) return undefined;
     const req = payload as { type?: unknown; coin?: unknown; dex?: unknown; nSigFigs?: unknown; mantissa?: unknown };
@@ -499,7 +501,7 @@ export class EdgeRelay {
       (req.mantissa === undefined || req.mantissa === null)
     ) {
       const cached = this._ramBooks.get(req.coin);
-      if (cached !== undefined && now - cached.updatedAt <= this._maxBookAgeMs) {
+      if (cached !== undefined && now - cached.updatedAt <= this._maxBookAgeMs && this._fresh(cached.time)) {
         return cached.json;
       }
     }
@@ -689,7 +691,8 @@ export class EdgeRelay {
           for (const client of topic.pendingClients) {
             if (!client.closed) {
               client.sendRawFrame(topic.confirmFrame);
-              if (topic.lastFrameBuf !== undefined) client.sendRawFrame(topic.lastFrameBuf);
+              if (topic.lastFrameBuf !== undefined && performance.now() <= (topic.replayUntil ?? 0))
+                client.sendRawFrame(topic.lastFrameBuf);
             }
           }
           topic.pendingClients.clear();
@@ -729,11 +732,17 @@ export class EdgeRelay {
       !topic.subscription.fast &&
       typeof topic.subscription.coin === "string"
     ) {
-      this._ramBooks.set(topic.subscription.coin, { json: JSON.stringify(detail), updatedAt: now });
+      const frame = detail as { time?: number; coin?: string };
+      if (frame?.coin === topic.subscription.coin && typeof frame.time === "number" && this._fresh(frame.time)) {
+        this._ramBooks.set(topic.subscription.coin, { json: JSON.stringify(detail), updatedAt: now, time: frame.time });
+      }
     }
 
     const encoded = encodeWsTextFrame(JSON.stringify({ channel: topic.channel, data: detail }));
     if (SNAPSHOT_CHANNELS.has(topic.channel)) {
+      const time = (detail as { time?: number } | null)?.time;
+      const lifetime = topic.channel === "allMids" ? this._maxMidsAgeMs : this._maxBookAgeMs;
+      topic.replayUntil = now + Math.min(lifetime, typeof time === "number" ? time + lifetime - Date.now() : lifetime);
       topic.lastFrameBuf = encoded;
     }
 
@@ -753,7 +762,8 @@ export class EdgeRelay {
     if (topic.confirmed) {
       // Zero upstream RTT: confirm immediately and replay the latest warm snapshot if present.
       conn.sendRawFrame(topic.confirmFrame);
-      if (topic.lastFrameBuf !== undefined) conn.sendRawFrame(topic.lastFrameBuf);
+      if (topic.lastFrameBuf !== undefined && performance.now() <= (topic.replayUntil ?? 0))
+        conn.sendRawFrame(topic.lastFrameBuf);
       return;
     }
     topic.pendingClients.add(conn);

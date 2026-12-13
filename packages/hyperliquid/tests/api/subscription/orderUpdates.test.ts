@@ -10,13 +10,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, openOrder, runTestWithExchange } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/orderUpdates.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "OrderUpdatesEvent");
-const paramsSchema = valibotToJsonSchema(v.omit(OrderUpdatesRequest, ["type"]));
-
 runTestWithExchange({
   name: "orderUpdates",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/orderUpdates.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "OrderUpdatesEvent");
+    const paramsSchema = valibotToJsonSchema(v.omit(OrderUpdatesRequest, ["type"]));
+
     const user = await getWalletAddress(
       "multiSigUser" in client.exch.config ? client.exch.config.signers[0] : client.exch.config.wallet,
     );

@@ -141,20 +141,28 @@ describe("abort.relay", () => {
   });
 });
 
-/** Waits `ms` on a real timer. */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Polls until `condition` holds or `timeoutMs` elapses (for the single real-timer smoke test). */
+async function waitUntil(condition: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
 }
 
 describe("abort.TimeoutWheel", () => {
   describe("firing", () => {
-    test("aborts at the deadline with the memoized TimeoutError", async () => {
-      const wheel = new TimeoutWheel();
+    let clock: FakeRuntime;
+    beforeEach(() => {
+      clock = new FakeRuntime();
+    });
+
+    test("aborts at the deadline with the memoized TimeoutError", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       const handle = wheel.schedule(controller, 5);
 
       assert(!controller.signal.aborted);
-      await sleep(30);
+      clock.advance(5);
 
       assert(controller.signal.aborted);
       assertIsError(controller.signal.reason, DOMException, "Signal timed out.");
@@ -165,19 +173,19 @@ describe("abort.TimeoutWheel", () => {
       assertStrictEquals(handle.reason, handle.reason);
     });
 
-    test("never aborts before the deadline", async () => {
-      const wheel = new TimeoutWheel();
+    test("never aborts before the deadline", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       wheel.schedule(controller, 40);
 
-      await sleep(15);
+      clock.advance(39);
       assert(!controller.signal.aborted);
-      await sleep(60);
+      clock.advance(1);
       assert(controller.signal.aborted);
     });
 
-    test("same-deadline entries fire in insertion order", async () => {
-      const wheel = new TimeoutWheel();
+    test("same-deadline entries fire in insertion order", () => {
+      const wheel = new TimeoutWheel(clock);
       const order: number[] = [];
       for (let i = 0; i < 3; i++) {
         const controller = new AbortController();
@@ -185,12 +193,12 @@ describe("abort.TimeoutWheel", () => {
         wheel.schedule(controller, 5);
       }
 
-      await sleep(30);
+      clock.advance(5);
       assertEquals(order, [0, 1, 2]);
     });
 
-    test("later deadlines fire later, regardless of schedule order", async () => {
-      const wheel = new TimeoutWheel();
+    test("later deadlines fire later, regardless of schedule order", () => {
+      const wheel = new TimeoutWheel(clock);
       const order: string[] = [];
       const slow = new AbortController();
       slow.signal.addEventListener("abort", () => order.push("slow"));
@@ -199,183 +207,179 @@ describe("abort.TimeoutWheel", () => {
 
       wheel.schedule(slow, 50);
       wheel.schedule(fast, 5); // earlier than the armed timer: must re-arm
-      await sleep(90);
+      clock.advance(50);
       assertEquals(order, ["fast", "slow"]);
     });
 
-    test("timeout: 0 fires on a later turn, through the overdue path", async () => {
-      const wheel = new TimeoutWheel();
+    test("timeout: 0 fires on a later turn, through the overdue path", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       wheel.schedule(controller, 0);
 
       assert(!controller.signal.aborted); // never synchronously
-      await sleep(20); // the timer wakes up at >= 1 ms with the deadline already in the past
+      clock.advance(1); // the timer wakes up at >= 1 ms with the deadline already in the past
       assert(controller.signal.aborted);
     });
 
-    test("an entry due while the loop was busy fires on the late wake-up", async () => {
-      const wheel = new TimeoutWheel();
+    test("an entry due while the loop was busy fires on the late wake-up", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       wheel.schedule(controller, 5);
 
-      // Block the event loop past the deadline: the wake-up arrives ~25 ms late and the
-      // deadline check — not the wake-up — must decide that the entry fires.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
-      await sleep(10);
+      clock.advance(30);
       assert(controller.signal.aborted);
     });
 
-    test("a delay beyond 2^31-1 ms fires almost immediately, like the native clamp", async () => {
-      const wheel = new TimeoutWheel();
+    test("a delay beyond 2^31-1 ms fires almost immediately, like the native clamp", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       wheel.schedule(controller, 3_000_000_000); // native setTimeout clamps this to ~1 ms
 
-      await sleep(30);
+      clock.advance(1);
       assert(controller.signal.aborted);
     });
   });
 
   describe("disabled and cancelled timeouts", () => {
-    test("null disables the timeout: no entry, no timer", async () => {
-      const wheel = new TimeoutWheel();
+    let clock: FakeRuntime;
+    beforeEach(() => {
+      clock = new FakeRuntime();
+    });
+
+    test("null disables the timeout: no entry, no timer", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       const handle = wheel.schedule(controller, null);
 
-      await sleep(20);
+      clock.advance(20);
       assert(!controller.signal.aborted);
+      assertEquals(clock.pendingTimers, 0);
       handle.cancel(); // must not throw
       // The lazy reason still exists for reference classification, without any abort.
       assertEquals(handle.reason.name, "TimeoutError");
     });
 
-    test("non-finite values are disabled too", async () => {
-      const wheel = new TimeoutWheel();
+    test("non-finite values are disabled too", () => {
+      const wheel = new TimeoutWheel(clock);
       const a = new AbortController();
       const b = new AbortController();
       wheel.schedule(a, Number.POSITIVE_INFINITY);
       wheel.schedule(b, Number.NaN);
 
-      await sleep(20);
+      clock.advance(20);
       assert(!a.signal.aborted);
       assert(!b.signal.aborted);
+      assertEquals(clock.pendingTimers, 0);
     });
 
-    test("cancel before the deadline prevents the abort", async () => {
-      const wheel = new TimeoutWheel();
+    test("cancel before the deadline prevents the abort", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       const handle = wheel.schedule(controller, 5);
       handle.cancel();
 
-      await sleep(30);
+      clock.advance(30);
       assert(!controller.signal.aborted);
     });
 
-    test("double cancel is a no-op", async () => {
-      const wheel = new TimeoutWheel();
+    test("double cancel is a no-op", () => {
+      const wheel = new TimeoutWheel(clock);
       const controller = new AbortController();
       const handle = wheel.schedule(controller, 5);
       handle.cancel();
       handle.cancel();
 
-      await sleep(20);
+      clock.advance(20);
       assert(!controller.signal.aborted);
     });
 
-    test("cancelling a mid-queue entry keeps the head enforced", async () => {
-      const wheel = new TimeoutWheel();
+    test("cancelling a mid-queue entry keeps the head enforced", () => {
+      const wheel = new TimeoutWheel(clock);
       const head = new AbortController();
       const tail = new AbortController();
       wheel.schedule(head, 5);
       wheel.schedule(tail, 5_000).cancel(); // mid-queue: the head must still fire on time
 
-      await sleep(30);
+      clock.advance(5);
       assert(head.signal.aborted);
       assert(!tail.signal.aborted);
     });
 
-    test("cancelling the head keeps later entries enforced at their own deadlines", async () => {
-      const wheel = new TimeoutWheel();
+    test("cancelling the head keeps later entries enforced at their own deadlines", () => {
+      const wheel = new TimeoutWheel(clock);
       const head = new AbortController();
       const tail = new AbortController();
       wheel.schedule(head, 5).cancel();
       wheel.schedule(tail, 40);
 
-      await sleep(20);
+      clock.advance(20);
       assert(!head.signal.aborted);
       assert(!tail.signal.aborted); // re-armed for the new head, not stuck on the old deadline
-      await sleep(50);
+      clock.advance(20);
       assert(!head.signal.aborted);
       assert(tail.signal.aborted);
     });
 
-    test("scheduling from an abort listener keeps the wheel consistent", async () => {
-      const wheel = new TimeoutWheel();
+    test("scheduling from an abort listener keeps the wheel consistent", () => {
+      const wheel = new TimeoutWheel(clock);
       const a = new AbortController();
       const b = new AbortController();
       a.signal.addEventListener("abort", () => wheel.schedule(b, 40)); // re-enters mid-callback
       wheel.schedule(a, 5);
 
-      await sleep(25);
+      clock.advance(25);
       assert(a.signal.aborted);
-      assert(!b.signal.aborted); // b's 40 ms started when a fired, ~5 ms in
-      await sleep(60);
+      assert(!b.signal.aborted); // b's 40 ms started when a fired, 5 ms in
+      clock.advance(20);
       assert(b.signal.aborted);
     });
   });
 
   describe("the shared native timer", () => {
-    /** Installs a counting `setTimeout` spy; returns the call delays and a restore function. */
-    function spyOnSetTimeout(): { delays: (number | undefined)[]; restore: () => void } {
-      const original = globalThis.setTimeout;
-      const delays: (number | undefined)[] = [];
-      globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>): ReturnType<typeof setTimeout> => {
-        delays.push(args[1]);
-        return original(...args);
-      }) as typeof setTimeout;
-      return { delays, restore: () => (globalThis.setTimeout = original) };
+    /** Wraps a `FakeRuntime` to record every `setTimeout` delay the wheel schedules. */
+    function spyRuntime(clock: FakeRuntime): { delays: number[]; runtime: FakeRuntime } {
+      const delays: number[] = [];
+      const original = clock.setTimeout.bind(clock);
+      clock.setTimeout = (fn, ms) => {
+        delays.push(ms);
+        return original(fn, ms);
+      };
+      return { delays, runtime: clock };
     }
 
-    test("sequential timeouts ride one armed timer", async () => {
-      const spy = spyOnSetTimeout();
-      try {
-        const wheel = new TimeoutWheel();
-        const a = new AbortController();
-        wheel.schedule(a, 25).cancel(); // queue drains: the armed timer is left stale
-        assertEquals(spy.delays.length, 1);
+    test("sequential timeouts ride one armed timer", () => {
+      const { delays, runtime } = spyRuntime(new FakeRuntime());
+      const wheel = new TimeoutWheel(runtime);
+      const a = new AbortController();
+      wheel.schedule(a, 25).cancel(); // queue drains: the armed timer is left stale
+      assertEquals(delays.length, 1);
 
-        const b = new AbortController();
-        wheel.schedule(b, 25); // covered by the stale timer: no second native timer
-        assertEquals(spy.delays.length, 1);
+      const b = new AbortController();
+      wheel.schedule(b, 25); // covered by the stale timer: no second native timer
+      assertEquals(delays.length, 1);
 
-        await sleep(70); // the stale timer fires early, re-arms, and serves b at its deadline
-        assert(!a.signal.aborted);
-        assert(b.signal.aborted);
-      } finally {
-        spy.restore();
-      }
+      runtime.advance(50); // the stale timer fires early, re-arms, and serves b at its deadline
+      assert(!a.signal.aborted);
+      assert(b.signal.aborted);
     });
 
-    test("an earlier-deadline entry re-arms the timer", async () => {
-      const spy = spyOnSetTimeout();
-      try {
-        const wheel = new TimeoutWheel();
-        const slow = new AbortController();
-        wheel.schedule(slow, 5_000);
-        assertEquals(spy.delays.length, 1);
+    test("an earlier-deadline entry re-arms the timer", () => {
+      const { delays, runtime } = spyRuntime(new FakeRuntime());
+      const wheel = new TimeoutWheel(runtime);
+      const slow = new AbortController();
+      wheel.schedule(slow, 5_000);
+      assertEquals(delays.length, 1);
 
-        const fast = new AbortController();
-        wheel.schedule(fast, 5);
-        assertEquals(spy.delays.length, 2); // clear + re-arm for the new head
+      const fast = new AbortController();
+      wheel.schedule(fast, 5);
+      assertEquals(delays.length, 2); // clear + re-arm for the new head
 
-        await sleep(30);
-        assert(fast.signal.aborted);
-        assert(!slow.signal.aborted);
-      } finally {
-        spy.restore();
-      }
+      runtime.advance(5);
+      assert(fast.signal.aborted);
+      assert(!slow.signal.aborted);
     });
 
-    test("the armed timer is unref'd where the platform supports it", async () => {
+    test("the armed timer fires on the real clock and is unref'd where the platform supports it", async () => {
       const original = globalThis.setTimeout;
       let armed: ReturnType<typeof setTimeout> | undefined;
       globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>): ReturnType<typeof setTimeout> => {
@@ -392,7 +396,7 @@ describe("abort.TimeoutWheel", () => {
         const hasRef = (armed as { hasRef?: () => boolean } | undefined)?.hasRef;
         if (typeof hasRef === "function") assertEquals(hasRef.call(armed), false);
 
-        await sleep(20); // let the timer fire so nothing lingers past the test
+        await waitUntil(() => controller.signal.aborted);
         assert(controller.signal.aborted);
       } finally {
         globalThis.setTimeout = original;

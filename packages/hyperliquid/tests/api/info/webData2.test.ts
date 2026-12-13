@@ -7,10 +7,6 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/webData2.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "WebData2Response");
-const paramsSchema = valibotToJsonSchema(v.omit(WebData2Request, ["type"]));
-
 /**
  * `perpsAtOpenInterestCap` is a network-wide toggle: webData2 carries it for every user while any
  * perp on that network sits at its open interest cap, and omits it for every user otherwise. One
@@ -23,6 +19,10 @@ const MAINNET_USER = "0x563C175E6f11582f65D6d9E360A618699DEe14a9";
 runTest({
   name: "webData2",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/webData2.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "WebData2Response");
+    const paramsSchema = valibotToJsonSchema(v.omit(WebData2Request, ["type"]));
+
     const params: WebData2Parameters[] = [
       { user: "0x0000000000000000000000000000000000000000" },
       { user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9" },

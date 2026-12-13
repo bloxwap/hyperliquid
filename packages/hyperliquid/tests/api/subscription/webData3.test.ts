@@ -5,14 +5,14 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { collectEventsOverTime, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/subscription/_methods/webData3.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "WebData3Event");
-const paramsSchema = valibotToJsonSchema(v.omit(WebData3Request, ["type"]));
-
 runTest({
   name: "webData3",
   mode: "api",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/subscription/_methods/webData3.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "WebData3Event");
+    const paramsSchema = valibotToJsonSchema(v.omit(WebData3Request, ["type"]));
+
     const params: WebData3Parameters[] = [
       { user: "0x0000000000000000000000000000000000000000" },
       { user: "0xe019d6167E7e324aEd003d94098496b6d986aB05" },

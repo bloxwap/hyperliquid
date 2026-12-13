@@ -1,4 +1,5 @@
 name: Tests (offline)
+
 on:
   pull_request:
   push:
@@ -13,20 +14,20 @@ permissions:
   contents: read
 
 jobs:
-  changes:
+  test:
     # Security: never run fork PR code on the self-hosted runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
-    outputs:
-      code: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.code }}
+
     steps:
-      # Skip doc-only PRs; SDK tests and performance scenarios do not read Markdown.
-      # Non-PR events always run every heavy job, including reusable-workflow calls.
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+      # Skip doc-only PRs without a checkout or install; docs.yml checks Markdown.
+      # Non-PR events (push to main, workflow_dispatch) always run every check.
+      - name: Detect code changes
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request'
         id: filter
         with:
@@ -42,42 +43,106 @@ jobs:
               - '!CODEOWNERS'
               - '!.github/CODEOWNERS'
 
-  test:
-    needs: changes
-    # Security: never run fork PR code on the self-hosted runner.
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, macOS, ARM64]
-
-    steps:
       # Job-level env cannot use the runner context on these Mac minis.
       - name: Point TMPDIR at runner temp
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         with:
           persist-credentials: false
-      # setup-bun writes ~/.bun, shared across runner instances on one Mac mini.
-      - name: Install Bun canary into runner temp
+
+      # The SDK build verifies the emitted bundle and published-consumer resolution in Node.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+        with:
+          node-version: "24.x"
+          package-manager-cache: false
+
+      # Pinned release, checksum from bun-v1.4.4 SHASUMS256.txt (bun-darwin-aarch64.zip).
+      - name: Install pinned Bun into runner temp
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+        env:
+          BUN_VERSION: "1.4.4"
+          BUN_SHA256: "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
         run: sh .github/scripts/setup-bun-isolated.sh
 
       - name: Install dependencies
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         run: bun install --frozen-lockfile
 
-      # Fold coverage.yml into the offline suite so tests run once; keep both workflows' triggers.
-      - name: Generate coverage report with Bun
-        working-directory: packages/hyperliquid
-        env:
-          HL_OFFLINE: "1"
+      # Single checkout, single install: run quality checks, offline SDK tests, and SDK build in parallel.
+      # Coverage LCOV is generated only on pushes to main so PR runs stay fast.
+      - name: Run quality checks, offline tests, and SDK build in parallel
+        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+        shell: bash
         run: |
-          bun test tests/ --coverage --coverage-reporter=lcov --coverage-dir=coverage
-          test -s coverage/lcov.info
-          # Bun writes SDK-relative source paths; coverage services need repository-relative paths.
-          # Rewrite via $RUNNER_TEMP: BSD sed has no GNU `sed -i` in-place form.
-          sed 's|^SF:|SF:packages/hyperliquid/|' coverage/lcov.info > "$RUNNER_TEMP/lcov.info"
-          mv "$RUNNER_TEMP/lcov.info" coverage/lcov.info
+          set -uo pipefail
+          rc=0
+          log_dir="$RUNNER_TEMP/ci-logs"
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
 
-      # codecov-action requires host `gpg` for CLI integrity. These Mac minis do
-      # not have it; same pinned CLI + SHA256 check as lychee, same upload flags.
+          run_track() {
+            local name="$1"
+            shift
+            "$@" >"$log_dir/$name.log" 2>&1
+          }
+
+          run_track check-format bun run check:format & p_format=$!
+          run_track check-lint bun run check:lint & p_lint=$!
+          run_track check-docs bun run check:docs & p_docs=$!
+          run_track check-types bun run check:types & p_types=$!
+          run_track check-jsdoc bun run check:jsdoc & p_jsdoc=$!
+          run_track check-export bun run check:export & p_export=$!
+          run_track check-imports bun run check:imports & p_imports=$!
+          run_track sdk-build bun run build & p_build=$!
+          (
+            set -euo pipefail
+            cd packages/hyperliquid
+            if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+              HL_OFFLINE=1 bun test --parallel tests/ --coverage --coverage-reporter=lcov --coverage-dir=coverage
+              test -s coverage/lcov.info
+              # Bun writes SDK-relative source paths; coverage services need repository-relative paths.
+              # Rewrite via $RUNNER_TEMP: BSD sed has no GNU `sed -i` in-place form.
+              sed 's|^SF:|SF:packages/hyperliquid/|' coverage/lcov.info > "$RUNNER_TEMP/lcov.info"
+              mv "$RUNNER_TEMP/lcov.info" coverage/lcov.info
+            else
+              HL_OFFLINE=1 bun test --parallel tests/
+            fi
+          ) >"$log_dir/test-offline.log" 2>&1 & p_test=$!
+
+          collect() {
+            local name="$1"
+            local pid="$2"
+            if wait "$pid"; then
+              echo "::group::$name (passed)"
+              cat "$log_dir/$name.log"
+              echo "::endgroup::"
+            else
+              local status=$?
+              rc=1
+              echo "::error::$name failed (exit $status)"
+              cat "$log_dir/$name.log"
+            fi
+          }
+
+          collect check-format "$p_format"
+          collect check-lint "$p_lint"
+          collect check-docs "$p_docs"
+          collect check-types "$p_types"
+          collect check-jsdoc "$p_jsdoc"
+          collect check-export "$p_export"
+          collect check-imports "$p_imports"
+          collect sdk-build "$p_build"
+          collect test-offline "$p_test"
+          exit "$rc"
+
+      # codecov-action requires host `gpg` for CLI integrity. These Mac minis do not use it;
+      # upload via the pinned SHA256-verified CLI on pushes to main only (non-blocking).
       - name: Upload coverage reports to Codecov
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-        run: sh .github/scripts/codecov-upload.sh ./packages/hyperliquid/coverage/lcov.info
+        run: sh .github/scripts/codecov-upload.sh ./packages/hyperliquid/coverage/lcov.info || true

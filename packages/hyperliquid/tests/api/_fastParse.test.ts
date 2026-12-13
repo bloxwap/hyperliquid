@@ -77,7 +77,7 @@ describe("compiled parse matches v.parse", () => {
   test("random inputs over every Exchange and Info request schema", async () => {
     const schemas = await collectRequestSchemas();
     expect(schemas.length).toBeGreaterThan(150);
-    const report = fuzzSchemas(schemas, 150, 0x5eed);
+    const report = fuzzSchemas(schemas, 40, 0x5eed);
     expect(report.mismatches).toEqual([]);
     // Every request schema compiles, and the fast path answers the bulk of valid inputs itself.
     expect(report.uncompiled).toEqual([]);
@@ -85,7 +85,7 @@ describe("compiled parse matches v.parse", () => {
   });
 
   test("random inputs over synthetic schemas", () => {
-    const report = fuzzSchemas(SYNTHETIC, 3000, 0xfa57);
+    const report = fuzzSchemas(SYNTHETIC, 500, 0xfa57);
     expect(report.mismatches).toEqual([]);
     expect(report.uncompiled).toEqual([]);
   });

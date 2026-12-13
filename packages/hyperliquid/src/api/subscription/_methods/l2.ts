@@ -187,7 +187,7 @@ export function l2(
   }
   const slotKey = JSON.stringify([payload.c, payload.s, payload.m]);
   const slot = decoder.acquireSlot(slotKey, payload.c);
-  const recipient: Recipient = { listener, active: true };
+  const recipient: Recipient = { listener, active: true, onDecodeError: options?.onDecodeError };
   slot.add(recipient);
 
   let failureSignal: AbortSignal | undefined;
@@ -242,11 +242,12 @@ type RawL2Frame = { s: L2Snapshot } | { u: L2Diff } | { c: string };
 
 /** A local caller whose lease is independent of the shared decode queue. */
 interface Recipient {
+  onDecodeError?: (error: unknown) => void;
   listener: (data: L2Event) => void;
   active: boolean;
 }
 
-type DecodedCompressed = { ok: true; diff: L2Diff; coin: string } | { ok: false };
+type DecodedCompressed = { ok: true; diff: L2Diff; coin: string } | { ok: false; error: unknown };
 
 /** Lazy per-frame decode state shared across all `l2` slots on one transport seeing the same frame. */
 interface CompressedEntry {
@@ -317,7 +318,11 @@ function createTransportDecoder(): TransportDecoder {
   const isSharedCoin = (coin: string): boolean => (coinSlots.get(coin) ?? 0) > 1;
 
   const deliverCompressed = (decoded: DecodedCompressed, coin: string, targets: Recipient | Recipient[]): void => {
-    if (!decoded.ok || decoded.coin !== coin) return;
+    if (!decoded.ok) {
+      notifyDecodeError(targets, decoded.error);
+      return;
+    }
+    if (decoded.coin !== coin) return;
     fanOut({ u: decoded.diff }, targets, isSharedCoin(coin));
   };
 
@@ -437,7 +442,7 @@ function decodeSyncEntry(entry: CompressedEntry): DecodedCompressed {
     return (entry.result = { ok: true, diff, coin: diff.c });
   } catch (error) {
     console.error(DELIVERY_FAILED, error);
-    return (entry.result = { ok: false });
+    return (entry.result = { ok: false, error });
   }
 }
 
@@ -449,7 +454,7 @@ function decodeAsyncEntry(entry: CompressedEntry): Promise<DecodedCompressed> {
     })
     .catch((error): DecodedCompressed => {
       console.error(DELIVERY_FAILED, error);
-      return { ok: false };
+      return { ok: false, error };
     }));
 }
 
@@ -531,5 +536,17 @@ function invoke(recipient: Recipient, data: L2Event): void {
     recipient.listener(data);
   } catch (error) {
     console.error(DELIVERY_FAILED, error);
+  }
+}
+
+function notifyDecodeError(targets: Recipient | Recipient[], error: unknown): void {
+  for (const target of Array.isArray(targets) ? targets : [targets]) {
+    if (target.active) {
+      try {
+        target.onDecodeError?.(error);
+      } catch (cause) {
+        console.error(DELIVERY_FAILED, cause);
+      }
+    }
   }
 }

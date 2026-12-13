@@ -7,20 +7,20 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/usdClassTransfer.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UsdClassTransferSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(UsdClassTransferRequest.entries.action.entries), [
-    "type",
-    "signatureChainId",
-    "hyperliquidChain",
-    "nonce",
-  ]),
-);
-
 runTest({
   name: "usdClassTransfer",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/usdClassTransfer.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UsdClassTransferSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(UsdClassTransferRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "nonce",
+      ]),
+    );
+
     const perpToSpot = await (async () => {
       const params: UsdClassTransferParameters = { amount: "1", toPerp: false };
       return { params, result: await exchClient.usdClassTransfer(params) };

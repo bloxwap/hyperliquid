@@ -8,18 +8,18 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
 const sourceFile = new URL("../../../src/api/info/_methods/settledOutcome.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "SettledOutcomeResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(SettledOutcomeRequest, ["type"]));
+const getResponseSchema = () => typeToJsonSchema(sourceFile, "SettledOutcomeResponse");
 
 runTest({
   name: "settledOutcome",
   codeTestFn: async (_t, client) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(SettledOutcomeRequest, ["type"]));
     const params: SettledOutcomeParameters[] = [{ outcome: 100 }, { outcome: 999999999 }];
 
     const data = await Promise.all(params.map((p) => client.settledOutcome(p)));
 
     schemaCoverage(paramsSchema, params);
-    schemaCoverage(responseSchema, data, [
+    schemaCoverage(getResponseSchema(), data, [
       "#/anyOf/0/properties/spec/properties/sideSpecs/items/properties/token/present",
       // deployer/question are only present for template-deployed named outcomes (unobserved
       // live); the offline block below covers them.
@@ -71,7 +71,7 @@ describe("settledOutcome (offline)", () => {
       },
       null,
     ];
-    schemaCoverage(responseSchema, samples);
+    schemaCoverage(getResponseSchema(), samples);
   });
 });
 

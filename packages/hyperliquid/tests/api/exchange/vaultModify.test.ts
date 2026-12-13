@@ -6,11 +6,11 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(VaultModifyRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "vaultModify",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(VaultModifyRequest.entries.action.entries), ["type"]));
+
     const params: VaultModifyParameters[] = [
       // allowDeposits=null | alwaysCloseOnWithdraw=null
       {

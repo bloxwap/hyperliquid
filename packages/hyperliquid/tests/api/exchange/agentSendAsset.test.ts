@@ -5,16 +5,16 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { createAgentExchangeClient, runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/agentSendAsset.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "AgentSendAssetSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(AgentSendAssetRequest.entries.action.entries), ["type", "nonce"]),
-);
-
 runTest({
   name: "agentSendAsset",
   skipMultiSig: true,
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/agentSendAsset.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "AgentSendAssetSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(AgentSendAssetRequest.entries.action.entries), ["type", "nonce"]),
+    );
+
     const { agentExch, principal } = await createAgentExchangeClient(exchClient);
 
     // Server requires destination = principal (or its sub-account).

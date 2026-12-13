@@ -5,13 +5,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/candleSnapshot.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "CandleSnapshotResponse");
-const paramsSchema = valibotToJsonSchema(CandleSnapshotRequest.entries.req);
-
 runTest({
   name: "candleSnapshot",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/candleSnapshot.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "CandleSnapshotResponse");
+    const paramsSchema = valibotToJsonSchema(CandleSnapshotRequest.entries.req);
+
     const now = Date.now();
     const day = 1000 * 60 * 60 * 24;
     const params: CandleSnapshotParameters[] = [

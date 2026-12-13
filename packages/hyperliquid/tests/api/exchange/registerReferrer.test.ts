@@ -6,11 +6,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(RegisterReferrerRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "registerReferrer",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(RegisterReferrerRequest.entries.action.entries), ["type"]),
+    );
+
     const params: RegisterReferrerParameters[] = [{ code: "TEST" }];
 
     await Promise.all(

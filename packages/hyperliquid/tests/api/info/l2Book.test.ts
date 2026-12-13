@@ -6,14 +6,14 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/l2Book.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "L2BookResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(L2BookRequest, ["type"]));
-
 runTest({
   name: "l2Book",
   isTestnet: false,
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/l2Book.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "L2BookResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(L2BookRequest, ["type"]));
+
     const params: L2BookParameters[] = [
       { coin: "ETH" },
       { coin: "NONE/EXISTENT" }, // null response

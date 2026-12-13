@@ -92,6 +92,7 @@ async function main(): Promise<void> {
         [
           process.execPath,
           "test",
+          "--parallel",
           "tests/",
           "--timeout",
           "30000",

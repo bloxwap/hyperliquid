@@ -42,6 +42,8 @@ const compilerOptions: ts.CompilerOptions = {
   target: ts.ScriptTarget.ESNext,
   module: ts.ModuleKind.ESNext,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
+  lib: ["lib.es2024.d.ts"],
+  types: [],
   strict: true,
   noEmit: true,
   allowImportingTsExtensions: true,
@@ -60,6 +62,79 @@ const generatorConfig: Config = {
 };
 
 // ============================================================
+// Shared TypeScript Compiler Host & Program Cache
+// ============================================================
+
+let cachedHost: ts.CompilerHost | undefined;
+let lastProgram: ts.Program | undefined;
+const schemaCache = new Map<string, JsonSchema>();
+
+/**
+ * Returns a shared `ts.CompilerHost` that memoizes parsed `SourceFile`s and filesystem probes
+ * across `typeToJsonSchema` calls in the same process.
+ */
+function getCompilerHost(): ts.CompilerHost {
+  if (cachedHost !== undefined) return cachedHost;
+  const baseHost = ts.createCompilerHost(compilerOptions);
+  const sourceFiles = new Map<string, ts.SourceFile | undefined>();
+  const fileExistsCache = new Map<string, boolean>();
+  const directoryExistsCache = new Map<string, boolean>();
+  const realpathCache = new Map<string, string>();
+  const baseDirectoryExists = baseHost.directoryExists?.bind(baseHost);
+  const baseRealpath = baseHost.realpath?.bind(baseHost);
+
+  cachedHost = {
+    ...baseHost,
+    fileExists(fileName: string): boolean {
+      let exists = fileExistsCache.get(fileName);
+      if (exists === undefined) {
+        exists = baseHost.fileExists(fileName);
+        fileExistsCache.set(fileName, exists);
+      }
+      return exists;
+    },
+    ...(baseDirectoryExists
+      ? {
+          directoryExists(directoryName: string): boolean {
+            let exists = directoryExistsCache.get(directoryName);
+            if (exists === undefined) {
+              exists = baseDirectoryExists(directoryName);
+              directoryExistsCache.set(directoryName, exists);
+            }
+            return exists;
+          },
+        }
+      : {}),
+    ...(baseRealpath
+      ? {
+          realpath(path: string): string {
+            let resolved = realpathCache.get(path);
+            if (resolved === undefined) {
+              resolved = baseRealpath(path);
+              realpathCache.set(path, resolved);
+            }
+            return resolved;
+          },
+        }
+      : {}),
+    getSourceFile(
+      fileName: string,
+      languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
+      onError?: (message: string) => void,
+      shouldCreateNewSourceFile?: boolean,
+    ): ts.SourceFile | undefined {
+      if (!shouldCreateNewSourceFile && sourceFiles.has(fileName)) {
+        return sourceFiles.get(fileName);
+      }
+      const sourceFile = baseHost.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+      if (!shouldCreateNewSourceFile) sourceFiles.set(fileName, sourceFile);
+      return sourceFile;
+    },
+  };
+  return cachedHost;
+}
+
+// ============================================================
 // Public API
 // ============================================================
 
@@ -75,10 +150,17 @@ const generatorConfig: Config = {
 export function typeToJsonSchema(filePath: string, typeName: string): JsonSchema {
   // On Windows, URL.pathname gives "/C:/..." - strip the leading slash for TypeScript
   const normalizedPath = filePath.replace(/^\/([A-Za-z]:)/, "$1");
-  const tsProgram = ts.createProgram([normalizedPath], compilerOptions);
+  const cacheKey = `${normalizedPath}\0${typeName}`;
+  const cached = schemaCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const tsProgram = ts.createProgram([normalizedPath], compilerOptions, getCompilerHost(), lastProgram);
+  lastProgram = tsProgram;
   const schemaGen = createGenerator({ ...generatorConfig, tsProgram });
   const rawTypeSchema = schemaGen.createSchema(typeName);
-  return normalizeSchema(rawTypeSchema as Record<string, unknown>);
+  const normalized = normalizeSchema(rawTypeSchema as Record<string, unknown>);
+  schemaCache.set(cacheKey, normalized);
+  return normalized;
 }
 
 // ============================================================

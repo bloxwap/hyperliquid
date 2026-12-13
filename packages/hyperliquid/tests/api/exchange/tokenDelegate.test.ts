@@ -5,20 +5,20 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest, topUpSpot } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/tokenDelegate.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TokenDelegateSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(TokenDelegateRequest.entries.action.entries), [
-    "type",
-    "signatureChainId",
-    "hyperliquidChain",
-    "nonce",
-  ]),
-);
-
 runTest({
   name: "tokenDelegate",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/tokenDelegate.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "TokenDelegateSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(TokenDelegateRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "nonce",
+      ]),
+    );
+
     // --- Prepare ---------------------------------------------------
 
     await topUpSpot(exchClient, "HYPE", "0.00000001");

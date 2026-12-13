@@ -6,13 +6,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/orderStatus.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "OrderStatusResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(OrderStatusRequest, ["type"]));
-
 runTest({
   name: "orderStatus",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/orderStatus.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "OrderStatusResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(OrderStatusRequest, ["type"]));
+
     const params: OrderStatusParameters[] = [
       { user: "0x563C175E6f11582f65D6d9E360A618699DEe14a9", oid: 0 }, // status = unknownOid
 

@@ -8,13 +8,13 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
 const sourceFile = new URL("../../../src/api/info/_methods/twapHistory.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TwapHistoryResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(TwapHistoryRequest, ["type"]));
+const getResponseSchema = () => typeToJsonSchema(sourceFile, "TwapHistoryResponse");
 
 runTest({
   name: "twapHistory",
   isTestnet: false,
   codeTestFn: async (_t, client) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(TwapHistoryRequest, ["type"]));
     const params: TwapHistoryParameters[] = [
       { user: "0x03ce7863a2b62f4e227fd98605b79beb32618c76" }, // trigger.above: true
       { user: "0x0132157369b0d073dd99011da1777920a025fd77" }, // trigger.above: false
@@ -27,7 +27,7 @@ runTest({
     schemaCoverage(paramsSchema, params);
     // Current responses include trigger/stopPx even when unset. The offline block below
     // covers older responses that omit them; the live accounts cover non-null values and every status.
-    schemaCoverage(responseSchema, data, [
+    schemaCoverage(getResponseSchema(), data, [
       "#/items/properties/state/properties/trigger/missing",
       "#/items/properties/state/properties/stopPx/missing",
     ]);
@@ -160,7 +160,7 @@ describe("twapHistory (offline)", () => {
         twapId: 1873183,
       },
     ];
-    schemaCoverage(responseSchema, [samples]);
+    schemaCoverage(getResponseSchema(), [samples]);
   });
 });
 

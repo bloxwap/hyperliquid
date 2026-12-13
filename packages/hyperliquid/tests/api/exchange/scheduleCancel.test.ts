@@ -13,11 +13,11 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(ScheduleCancelRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "scheduleCancel",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(ScheduleCancelRequest.entries.action.entries), ["type"]));
+
     const params: ScheduleCancelParameters[] = [
       // time=defined
       { time: Date.now() + 30000 },

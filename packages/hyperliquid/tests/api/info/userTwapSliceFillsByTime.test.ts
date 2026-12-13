@@ -10,13 +10,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/info/_methods/userTwapSliceFillsByTime.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "UserTwapSliceFillsByTimeResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(UserTwapSliceFillsByTimeRequest, ["type"]));
-
 runTest({
   name: "userTwapSliceFillsByTime",
   codeTestFn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/info/_methods/userTwapSliceFillsByTime.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "UserTwapSliceFillsByTimeResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(UserTwapSliceFillsByTimeRequest, ["type"]));
+
     const now = Date.now();
     const fiveYears = 1000 * 60 * 60 * 24 * 365 * 5;
     const params: UserTwapSliceFillsByTimeParameters[] = [

@@ -5,13 +5,13 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runRequestTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/explorer/_methods/txDetails.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TxDetailsResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(TxDetailsRequest, ["type"]));
-
 runRequestTest({
   name: "txDetails",
   fn: async (_t, client) => {
+    const sourceFile = new URL("../../../src/api/explorer/_methods/txDetails.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "TxDetailsResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(TxDetailsRequest, ["type"]));
+
     const params: TxDetailsParameters[] = [
       { hash: "0x4de9f1f5d912c23d8fbb0411f01bfe0000eb9f3ccb3fec747cb96e75e8944b06" }, // error = null
       { hash: "0x8f1b2b67eda04ecbc7b00411ee669b010c0041e8f52c9ff5c3609d9ef7e66c71" }, // error = string

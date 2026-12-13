@@ -5,15 +5,20 @@ import { typeToJsonSchema } from "../_utils/typeToJsonSchema.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/sendAsset.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "SendAssetSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(SendAssetRequest.entries.action.entries), ["type", "signatureChainId", "hyperliquidChain", "nonce"]),
-);
-
 runTest({
   name: "sendAsset",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/sendAsset.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "SendAssetSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(SendAssetRequest.entries.action.entries), [
+        "type",
+        "signatureChainId",
+        "hyperliquidChain",
+        "nonce",
+      ]),
+    );
+
     const params: SendAssetParameters[] = [
       // fromSubAccount=""
       {

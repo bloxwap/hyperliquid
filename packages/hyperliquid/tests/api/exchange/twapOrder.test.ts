@@ -9,13 +9,13 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { FIXED_NONCE, recordingTransport, singleWalletConfig } from "./_mockTransport.ts";
 import { allMids, runTest, symbolConverter, topUpPerp } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/twapOrder.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "TwapOrderSuccessResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(TwapOrderRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "twapOrder",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/twapOrder.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "TwapOrderSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(TwapOrderRequest.entries.action.entries), ["type"]));
+
     await topUpPerp(exchClient, "130");
 
     const id = symbolConverter.getAssetId("SOL")!;

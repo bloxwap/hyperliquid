@@ -6,13 +6,13 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(CreateVaultRequest.entries.action.entries), ["type", "nonce"]),
-);
-
 runTest({
   name: "createVault",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(CreateVaultRequest.entries.action.entries), ["type", "nonce"]),
+    );
+
     const params: CreateVaultParameters[] = [
       {
         name: "test",

@@ -6,11 +6,11 @@ import { schemaCoverage } from "../_utils/schemaCoverage.ts";
 import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
-const paramsSchema = valibotToJsonSchema(v.omit(v.object(VaultDistributeRequest.entries.action.entries), ["type"]));
-
 runTest({
   name: "vaultDistribute",
   codeTestFn: async (_t, exchClient) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(v.object(VaultDistributeRequest.entries.action.entries), ["type"]));
+
     const params: VaultDistributeParameters[] = [
       {
         vaultAddress: "0x457ab3acf4a4e01156ce269545a9d3d05fff2f0b",

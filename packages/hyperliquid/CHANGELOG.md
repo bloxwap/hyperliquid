@@ -2,6 +2,28 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.13.0 - 2026-12-12
+
+### Added
+
+- `CoreReader` and the `@bloxwap/hyperliquid/core` entry point for in-memory books, quotes, prices and account state.
+  Book reads can wait for a newer exchange timestamp, enforce a maximum age and fall back to Info requests.
+- Independent backup feeds, per-provider timing, freshness-aware Info routing and optional reconciliation.
+  Set `startup: "first"` to read as soon as one feed confirms all subscriptions. The default waits for all feeds to settle.
+- Typed `pac` and `sac` subscriptions for compressed perpetual and spot asset contexts, plus decode error callbacks.
+- Regional book streaming, a local node adapter and speculative book estimates kept separate from confirmed state.
+  The optional Rust book reconstruction tool and relay examples are available in the repository.
+
+### Performance
+
+- `CoreReader` requests fresh snapshots as soon as a reconnecting WebSocket opens.
+- Cold regional requests can wait for the first fresh snapshot on the same connection.
+- The edge relay starts HTTP warmup and its shared `allMids` subscription concurrently and checks exchange timestamps
+  before serving cached books.
+
+See the [HyperCore reads guide](https://github.com/bloxwap/hyperliquid/blob/v0.13.0/docs/hypercore-reads.md)
+and the [full comparison](https://github.com/bloxwap/hyperliquid/compare/v0.12.0...v0.13.0).
+
 ## 0.12.0 - 2026-12-09
 
 ### Added

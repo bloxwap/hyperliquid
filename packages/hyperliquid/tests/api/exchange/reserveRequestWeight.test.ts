@@ -9,15 +9,15 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { FIXED_NONCE, recordingTransport, singleWalletConfig } from "./_mockTransport.ts";
 import { runTest } from "./_t.ts";
 
-const sourceFile = new URL("../../../src/api/exchange/_methods/reserveRequestWeight.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "ReserveRequestWeightSuccessResponse");
-const paramsSchema = valibotToJsonSchema(
-  v.omit(v.object(ReserveRequestWeightRequest.entries.action.entries), ["type"]),
-);
-
 runTest({
   name: "reserveRequestWeight",
   codeTestFn: async (_t, exchClient) => {
+    const sourceFile = new URL("../../../src/api/exchange/_methods/reserveRequestWeight.ts", import.meta.url).pathname;
+    const responseSchema = typeToJsonSchema(sourceFile, "ReserveRequestWeightSuccessResponse");
+    const paramsSchema = valibotToJsonSchema(
+      v.omit(v.object(ReserveRequestWeightRequest.entries.action.entries), ["type"]),
+    );
+
     const params: ReserveRequestWeightParameters[] = [
       // no destination
       { weight: 1 },

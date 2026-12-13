@@ -12,12 +12,12 @@ import { valibotToJsonSchema } from "../_utils/valibotToJsonSchema.ts";
 import { runTest } from "./_t.ts";
 
 const sourceFile = new URL("../../../src/api/info/_methods/borrowLendUserState.ts", import.meta.url).pathname;
-const responseSchema = typeToJsonSchema(sourceFile, "BorrowLendUserStateResponse");
-const paramsSchema = valibotToJsonSchema(v.omit(BorrowLendUserStateRequest, ["type"]));
+const getResponseSchema = () => typeToJsonSchema(sourceFile, "BorrowLendUserStateResponse");
 
 runTest({
   name: "borrowLendUserState",
   codeTestFn: async (_t, client) => {
+    const paramsSchema = valibotToJsonSchema(v.omit(BorrowLendUserStateRequest, ["type"]));
     const params: BorrowLendUserStateParameters[] = [{ user: "0xcb3f0bd249a89e45e86a44bcfc7113e4ffe84cd1" }];
 
     const data = await Promise.all(params.map((p) => client.borrowLendUserState(p)));
@@ -25,7 +25,7 @@ runTest({
     schemaCoverage(paramsSchema, params);
     // The live account is healthy with no observed non-null healthFactor; the offline block
     // below covers the other health states and a numeric healthFactor (issue #101).
-    schemaCoverage(responseSchema, data, [
+    schemaCoverage(getResponseSchema(), data, [
       "#/properties/health/enum/1",
       "#/properties/health/enum/2",
       "#/properties/health/enum/3",
@@ -50,7 +50,7 @@ describe("borrowLendUserState (offline)", () => {
       { tokenToState: [[1, state]], health: "marketLiquidatable", healthFactor: "0.98" },
       { tokenToState: [], health: "backstopLiquidatable", healthFactor: "0.5" },
     ];
-    schemaCoverage(responseSchema, samples);
+    schemaCoverage(getResponseSchema(), samples);
   });
 });
 
