@@ -1,6 +1,6 @@
 {
   "name": "@bloxwap/hyperliquid",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Blazing fast TypeScript Hyperliquid SDK.",
   "license": "MIT",
   "type": "module",
@@ -344,6 +344,8 @@
     "perf:gate": "bun run .dev/perf/gate.ts",
     "//perf:load": "Tier 2 local-loopback connection, reconnect, heavy-traffic, and soak benchmark (also runnable via `node .dev/perf/loopback_load.ts`).",
     "perf:load": "bun run .dev/perf/loopback_load.ts",
+    "//perf:upstream": "Offline head-to-head of ExchangeClient.order() against upstream @nktkas/hyperliquid 0.33.2: SDK CPU per order and concurrent bursts on one wallet. Pass --latency <ms> and --sizes <n,n,...>.",
+    "perf:upstream": "bun run .dev/perf/upstream_concurrency.ts",
     "//edge:relay": "Zero-node shared edge backhaul, RAM state cache, /info coalescer, and /ws fan-out relay (also runnable via `node .dev/edge_relay.ts`).",
     "edge:relay": "bun run .dev/edge_relay.ts",
     "core:relay": "bun run .dev/regional_relay.ts",
@@ -361,11 +363,12 @@
     "hash-wasm": "4.12.0",
     "tiny-secp256k1": "2.2.5"
   },
-  "//devDependencies": "`typescript` is pinned to 5.x on purpose: `ts-json-schema-generator` needs its JS compiler API. `decimal.js` is a devDependency: it is the conformance oracle for the in-house decimal formatter in tests/utils/format.test.ts, and is no longer imported by src/.",
+  "//devDependencies": "`typescript` is pinned to 5.x on purpose: `ts-json-schema-generator` needs its JS compiler API. `decimal.js` is a devDependency: it is the conformance oracle for the in-house decimal formatter in tests/utils/format.test.ts, and is no longer imported by src/. `@nktkas/hyperliquid` is pinned to 0.33.2, the release this SDK forked from, as the comparison point for .dev/perf/upstream_concurrency.ts.",
   "devDependencies": {
     "@jsr/std__assert": "1.0.19",
     "@jsr/std__msgpack": "1.0.3",
     "@jsr/std__testing": "1.0.19",
+    "@nktkas/hyperliquid": "0.33.2",
     "@types/bun": "1.4.3",
     "@valibot/to-json-schema": "1.8.0",
     "ajv": "8.20.0",

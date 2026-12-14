@@ -14,6 +14,7 @@
 ## Features
 
 - **Typed.** Source code is 100% TypeScript with comprehensive type safety.
+- **Concurrent orders.** Orders sent at the same time from one wallet overlap instead of queuing: 10 at once finish in about one round trip, ~10x faster than `@nktkas/hyperliquid` 0.33.2.
 - **Minimal dependencies.** A few small, trusted dependencies keep the bundle lean.
 - **Cross-environment support.** Compatible with Bun, Node.js, React Native, and all major JavaScript runtimes.
 - **Easy integration.** Works seamlessly with [viem](https://github.com/wevm/viem) accounts, local private keys, or JSON-RPC browser wallets.
@@ -49,7 +50,7 @@ yarn add @bloxwap/hyperliquid
 
 ## Release status
 
-`0.13.0` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
+`0.13.1` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
 
 ## Usage
 

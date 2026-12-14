@@ -31,6 +31,10 @@ bun run perf:load -- --quick --gate
 node .dev/perf/loopback_load.ts --quick --gate
 bun run perf:load -- --suite soak --soak-sec 60 --out /tmp/soak.json
 
+# Head-to-head ExchangeClient.order() against upstream @nktkas/hyperliquid 0.33.2
+bun run perf:upstream
+bun run perf:upstream -- --latency 50 --sizes 1,10,100
+
 # The robustness & perf tooling tests
 bun test tests/perf/
 ```
@@ -48,6 +52,7 @@ bun test tests/perf/
 | `.dev/perf/gate.ts`            | One-command gate: run the suite, compare, exit non-zero on a regression.             |
 | `.dev/perf/_loopbackServer.ts` | Zero-dependency RFC 6455 WS + HTTP/1.1 keep-alive server with TCP fault injection.   |
 | `.dev/perf/loopback_load.ts`   | Tier 2 local-loopback connect, reconnect, firehose, HTTP storm, and soak benchmark.  |
+| `.dev/perf/upstream_concurrency.ts` | Head-to-head `ExchangeClient.order()` against upstream `@nktkas/hyperliquid` 0.33.2. |
 
 ## Methodology
 
@@ -76,10 +81,14 @@ The whole path a caller experiences: validate → lock → nonce → sign → di
 `transaction/order_100_concurrent` reports **`maxInFlight`**, the peak number of simultaneous transport requests, which
 is where per-wallet lock scope shows up:
 
-|                     | maxInFlight                                                | per order   |
-| ------------------- | ---------------------------------------------------------- | ----------- |
-| Pre-fix             | 1 (per-wallet semaphore wraps signing **and** the request) | ~20 ms      |
-| Post-fix (this tree)| ~100                                                       | ~hundreds of µs |
+|                                                  | maxInFlight                                                | per order       |
+| ------------------------------------------------ | ---------------------------------------------------------- | --------------- |
+| Pre-fix (upstream `@nktkas/hyperliquid` 0.33.2)  | 1 (per-wallet semaphore wraps signing **and** the request) | ~20 ms          |
+| Post-fix (this tree)                             | ~100                                                       | ~hundreds of µs |
+
+The fix predates the committed baselines: the first one, labeled "pre-optimization", was recorded with it already in
+place. [Upstream comparison](#upstream-comparison-devperfupstream_concurrencyts) measures it against the upstream
+release itself.
 
 > [!IMPORTANT]
 >
@@ -191,6 +200,32 @@ on both **Bun** and **Node**:
 
 Pass `--quick` for a ~6–8 s smoke run, `--gate` to exit non-zero on any SLO violation, `--suite <list>` to focus
 specific suites, `--soak-sec <N>` for longer soak windows, and `--out <path>` to save the JSON report.
+
+### Upstream comparison (`.dev/perf/upstream_concurrency.ts`)
+
+`bun run perf:upstream` places the same order through upstream `@nktkas/hyperliquid` 0.33.2 (a pinned
+devDependency, the release this SDK forked from) and through this tree, with the same viem account over the same
+`MockExchangeTransport`. It is not part of the gated suite.
+
+Upstream holds its per-wallet lock from nonce issuance through signing to the end of the HTTP round trip, so
+concurrent exchange actions from one wallet run one at a time. This tree holds the lock only while it issues the nonce
+and claims the request's dispatch slot (`src/api/exchange/_methods/_base/_shell.ts`); signing and the round trip run
+outside it, and requests still reach the transport in nonce order. Measured on Apple M3 Max, Bun 1.4.4, 100 ms mock
+round trip:
+
+| Concurrent orders, one wallet | Upstream 0.33.2 | This tree | Peak in flight (upstream → this tree) | Speedup |
+| ----------------------------: | --------------: | --------: | -------------------------------------: | ------: |
+|                             1 |          101 ms |    101 ms |                                  1 → 1 |    1.0x |
+|                             5 |          507 ms |    102 ms |                                  1 → 5 |    5.0x |
+|                            10 |        1,014 ms |    102 ms |                                1 → 10 |    9.9x |
+|                            25 |        2,532 ms |    104 ms |                                1 → 25 |   24.4x |
+|                            50 |        5,073 ms |    105 ms |                                1 → 50 |   48.2x |
+
+The speedup is roughly the number of orders in flight. Orders awaited one at a time see none of it. SDK CPU per order
+over a 0 ms transport is 170.8 µs upstream, 105.4 µs here with a viem account, and 67.7 µs with a raw private key.
+One batched `order` action is still cheaper than N concurrent calls; see
+[Placing many orders at once](https://bloxwap.github.io/hyperliquid/docs/clients/#placing-many-orders-at-once).
+Exchange-side processing and rate limits are not part of either measurement.
 
 ### `fast_asset_ctxs.test.ts` — delivery-queue robustness (test, not a scenario)
 

@@ -2,6 +2,28 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.13.1 - 2026-12-14
+
+No library code changes. This release documents and benchmarks how `ExchangeClient` differs from upstream
+`@nktkas/hyperliquid` 0.33.2, the release this SDK forked from, when one wallet sends exchange actions concurrently.
+
+### Performance
+
+- Concurrent exchange actions from one wallet overlap on the wire. Upstream holds its per-wallet lock through signing
+  and the whole round trip, so N concurrent orders take N round trips. This SDK holds the lock only while it issues the
+  nonce and claims the request's dispatch slot; requests still reach the transport in nonce order. With a 100 ms mock
+  round trip, 10 concurrent orders finish in ~102 ms instead of ~1,014 ms (~10x) and 50 in ~105 ms instead of
+  ~5,073 ms. Orders awaited one at a time see no change. This behavior has shipped since 0.1.0 and needs no
+  configuration.
+
+### Added
+
+- `bun run perf:upstream` (`.dev/perf/upstream_concurrency.ts`) in the repository runs the offline head-to-head
+  against upstream 0.33.2: SDK CPU per order and wall time for concurrent bursts on one wallet. See the
+  [performance suite notes](https://github.com/bloxwap/hyperliquid/blob/v0.13.1/packages/hyperliquid/tests/perf/README.md#upstream-comparison-devperfupstream_concurrencyts).
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.13.0...v0.13.1
+
 ## 0.13.0 - 2026-12-12
 
 ### Added
