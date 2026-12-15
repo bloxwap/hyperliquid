@@ -2,6 +2,26 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.14.0 - 2026-12-15
+
+No breaking changes to `@bloxwap/hyperliquid`. This release expands the repository into a polyglot TypeScript and Rust
+monorepo, introducing the companion native Rust crate `bloxwap-hyperliquid` (`packages/hyperliquid-rs`) at version
+`0.14.0` with full feature parity and a unified head-to-head benchmark suite.
+
+### Added
+
+- Companion native Rust SDK crate [`bloxwap-hyperliquid`](../hyperliquid-rs/README.md) (`cargo add bloxwap-hyperliquid`,
+  library name `hyperliquid`) covering all 91 Info methods, 73 Exchange methods (single-wallet and multi-sig), 32
+  WebSocket subscriptions, 5 Explorer methods, 67 canonical action builders, `OrderBatcher`, HyperCore live read engine
+  (`CoreReader`, `CoreBook`, `RegionalBookRelay`, `FreshInfoTransport`, `SpeculativeBooks`, `NodeBookFeed`), and the
+  `hyperliquid` CLI/RPC binary.
+- Unified TypeScript vs. Rust benchmark runner (`bun run bench:compare`, `scripts/bench_compare.ts`) comparing Tier 1
+  CPU microbenchmarks and Tier 2 live TCP HTTP/1.1 + WebSocket loopback RPC endpoints against the same hermetic server.
+- Root Cargo workspace (`Cargo.toml`) and root convenience scripts (`check:rust`, `test:rust`, `test:all`, `build:rust`,
+  `build:all`, `perf:rust`, `perf:load:rust`, `bench:compare`).
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.13.1...v0.14.0
+
 ## 0.13.1 - 2026-12-14
 
 No library code changes. This release documents and benchmarks how `ExchangeClient` differs from upstream

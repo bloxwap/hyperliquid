@@ -1,0 +1,88 @@
+name: Publish to crates.io
+
+# Publishes `bloxwap-hyperliquid` to crates.io when a GitHub Release is published
+# (or via manual workflow_dispatch). Configure `CARGO_REGISTRY_TOKEN` in the
+# `crates-release` GitHub Actions environment.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run cargo publish --dry-run without uploading to crates.io"
+        type: boolean
+        default: false
+
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    uses: bloxwap/.github/.github/workflows/security-scan.yml@feb5b214459108e01d572d2f93115a6fe3533f3f # v1.1.1
+    permissions:
+      contents: read
+    with:
+      runs-on: '["self-hosted","macOS","ARM64"]'
+      profile: release
+      secrets-days: "7"
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
+
+  publish:
+    needs: [security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: crates-release
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Ensure current stable Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Verify crate version matches release tag
+        if: github.event_name == 'release'
+        run: |
+          set -eu
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CRATE_VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; pkgs=json.load(sys.stdin)["packages"]; print(next(p["version"] for p in pkgs if p["name"]=="bloxwap-hyperliquid"))')
+          if [ "$TAG_VERSION" != "$CRATE_VERSION" ]; then
+            echo "Release tag v$TAG_VERSION does not match Cargo version $CRATE_VERSION" >&2
+            exit 1
+          fi
+          echo "Verified bloxwap-hyperliquid version $CRATE_VERSION"
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Verify crates.io package archive
+        run: cargo package --locked -p bloxwap-hyperliquid
+
+      - name: Publish crate to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -eu
+          if [ "$DRY_RUN" = "true" ]; then
+            cargo publish --dry-run --locked -p bloxwap-hyperliquid
+          else
+            if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+              echo "CARGO_REGISTRY_TOKEN is not set in the crates-release environment" >&2
+              exit 1
+            fi
+            cargo publish --locked -p bloxwap-hyperliquid
+          fi

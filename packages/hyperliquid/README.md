@@ -47,10 +47,12 @@ yarn add @bloxwap/hyperliquid
 ```
 
 > React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
+>
+> Building in Rust? Install the full-parity native Rust crate [`bloxwap-hyperliquid`](https://crates.io/crates/bloxwap-hyperliquid) (`cargo add bloxwap-hyperliquid`) from the same repository.
 
 ## Release status
 
-`0.13.1` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
+`0.14.0` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
 
 ## Usage
 

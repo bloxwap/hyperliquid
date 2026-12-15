@@ -1,0 +1,65 @@
+[package]
+name = "bloxwap-hyperliquid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/bloxwap-hyperliquid"
+readme = "README.md"
+default-run = "hyperliquid"
+description = "Blazing fast native Rust Hyperliquid SDK with full feature parity to @bloxwap/hyperliquid."
+keywords = ["hyperliquid", "dex", "trading", "crypto", "sdk"]
+categories = ["api-bindings", "cryptography", "web-programming::http-client"]
+exclude = ["target/"]
+
+[features]
+default = []
+bench-bins = []
+
+[lib]
+name = "hyperliquid"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hyperliquid"
+path = "src/bin/hyperliquid.rs"
+
+[[bin]]
+name = "perf"
+path = "src/bin/perf.rs"
+required-features = ["bench-bins"]
+
+[[bin]]
+name = "loopback_load"
+path = "src/bin/loopback_load.rs"
+required-features = ["bench-bins"]
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+dashmap = "6"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+futures-util = "0.3"
+hex = "0.4"
+http = "1"
+indexmap = { version = "2", features = ["serde"] }
+memchr = "2"
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "gzip"] }
+rustc-hash = "2"
+secp256k1 = { version = "0.30", features = ["recovery", "global-context"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+thiserror = "2"
+tiny-keccak = { version = "2.0", features = ["keccak"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }

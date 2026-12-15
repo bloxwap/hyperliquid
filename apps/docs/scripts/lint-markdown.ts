@@ -34,6 +34,7 @@ const config: Configuration = {
 const files: string[] = [
   join(ROOT_DIR, "README.md"),
   join(ROOT_DIR, "packages/hyperliquid/README.md"),
+  join(ROOT_DIR, "packages/hyperliquid-rs/README.md"),
   join(APP_DIR, "README.md"),
   ...[...new Bun.Glob("content/**/*.md").scanSync({ cwd: APP_DIR, absolute: true })].sort(),
 ];

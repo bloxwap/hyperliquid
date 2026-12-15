@@ -3,6 +3,7 @@
 * [Workspace overview](../../../README.md)
 * [@bloxwap/hyperliquid](docs/README.md)
   * [Documentation](docs/SUMMARY.md)
+  * [Rust SDK](docs/rust.md)
   * [Clients](docs/clients.md)
   * [Error handling](docs/error-handling.md)
   * [Signing](docs/signing.md)

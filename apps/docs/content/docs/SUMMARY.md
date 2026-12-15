@@ -3,6 +3,7 @@
 ## Core concepts
 
 - [Introduction and installation](README.md)
+- [Rust SDK](rust.md)
 - [Connect to Hyperliquid](transports.md)
 - [Clients](clients.md)
 - [Error handling](error-handling.md)

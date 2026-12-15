@@ -13,11 +13,12 @@ describe("InstallCommand markup", () => {
     expect(html).toContain('tabindex="-1">npm</button>');
     expect(html).toContain('tabindex="-1">pnpm</button>');
     expect(html).toContain('tabindex="-1">yarn</button>');
+    expect(html).toContain('tabindex="-1">cargo</button>');
     expect(html).toContain('class="install-command" role="tabpanel"');
     expect(html).toContain('<span class="install-prompt" aria-hidden="true">$</span>');
     expect(html).toContain("<code>bun add @bloxwap/hyperliquid</code>");
     expect(html).toContain('class="hig-sr-only" role="status"');
-    expect(html).toContain('<p class="install-platforms">Bun · Node.js · Browsers · React Native</p>');
+    expect(html).toContain('<p class="install-platforms">Bun · Node.js · Browsers · React Native · Rust</p>');
     expect(html).not.toContain("install-tabs");
     expect(html).not.toContain("copy-feedback");
   });

@@ -1,0 +1,57 @@
+name: Tests (Rust)
+
+on:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "packages/hyperliquid-rs/**"
+      - "packages/core-book/**"
+      - ".github/workflows/tests_rust.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "packages/hyperliquid-rs/**"
+      - "packages/core-book/**"
+      - ".github/workflows/tests_rust.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: tests_rust-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Ensure current stable Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run Rust clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -A clippy::result_large_err -A clippy::type_complexity
+
+      - name: Verify crates.io package archive
+        run: cargo package --locked -p bloxwap-hyperliquid
+
+      - name: Verify standalone core-book build
+        run: cargo build --release --locked --manifest-path packages/core-book/Cargo.toml

@@ -1,14 +1,15 @@
 ---
 title: Introduction
-description: Install the Hyperliquid TypeScript SDK and start reading market data, trading, and subscribing to updates.
+description: Install the Hyperliquid TypeScript or Rust SDK and start reading market data, trading, and subscribing to updates.
 ---
 
 # @bloxwap/hyperliquid documentation
 
-`@bloxwap/hyperliquid` is a community-supported Hyperliquid API SDK for TypeScript and JavaScript runtimes.
+`@bloxwap/hyperliquid` is a community-supported Hyperliquid API SDK for TypeScript and JavaScript runtimes, shipped alongside the full-parity native Rust crate `bloxwap-hyperliquid`.
 
 Start with the core concepts, then explore the [guides](guides/README.md) and [reference](reference/README.md):
 
+- [Rust SDK](rust.md)
 - [Connect to Hyperliquid](transports.md)
 - [Clients](clients.md)
 - [Error handling](error-handling.md)
@@ -40,6 +41,15 @@ pnpm add @bloxwap/hyperliquid
 ```sh
 yarn add @bloxwap/hyperliquid
 ```
+
+### Rust (Cargo)
+
+```sh
+cargo add bloxwap-hyperliquid
+cargo add tokio --features full
+```
+
+See the [Rust SDK guide](rust.md) for `Cargo.toml` configuration, native Rust quick-start examples, CLI installation (`cargo install bloxwap-hyperliquid`), and TS vs. Rust benchmarks.
 
 ### React Native 0.86+
 

@@ -4,12 +4,14 @@ import { useId, useState } from "react";
 import { CopyButton } from "./copy-button";
 
 export const PACKAGE = "@bloxwap/hyperliquid";
+export const RUST_CRATE = "bloxwap-hyperliquid";
 
 const managers = [
   { name: "bun", command: `bun add ${PACKAGE}` },
   { name: "npm", command: `npm install ${PACKAGE}` },
   { name: "pnpm", command: `pnpm add ${PACKAGE}` },
   { name: "yarn", command: `yarn add ${PACKAGE}` },
+  { name: "cargo", command: `cargo add ${RUST_CRATE}` },
 ];
 
 /** Package-manager tabs and a copyable install command (matching the font/sfx landing pages). */
@@ -61,7 +63,7 @@ export function InstallCommand() {
         <code>{command}</code>
         <CopyButton text={command} label="Copy install command" />
       </div>
-      <p className="install-platforms">Bun · Node.js · Browsers · React Native</p>
+      <p className="install-platforms">Bun · Node.js · Browsers · React Native · Rust</p>
     </div>
   );
 }

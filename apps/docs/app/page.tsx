@@ -51,7 +51,7 @@ export default function Home() {
         <div className="hero">
           <div className="hero-copy">
             <p className="eyebrow">
-              <span /> THE HYPERLIQUID TYPESCRIPT SDK
+              <span /> THE HYPERLIQUID TYPESCRIPT &amp; RUST SDK
             </p>
             <h1>
               Build on
@@ -59,8 +59,8 @@ export default function Home() {
               <span>Hyperliquid.</span>
             </h1>
             <p className="hero-description">
-              From your first market query to a live trading system. A fast, fully typed SDK for TypeScript and
-              JavaScript.
+              From your first market query to a live trading system. A fast, fully typed SDK for TypeScript, JavaScript,
+              and native Rust.
             </p>
             <div className="hero-actions">
               <a className="hig-button hero-action" data-intent="primary" href="#playground">

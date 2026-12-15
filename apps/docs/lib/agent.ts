@@ -6,6 +6,7 @@ import { homeDescription, siteUrl } from "./social";
 export const origin = siteUrl.origin;
 export const repository = "https://github.com/bloxwap/hyperliquid";
 export const npmPackage = "https://www.npmjs.com/package/@bloxwap/hyperliquid";
+export const cratesPackage = "https://crates.io/crates/bloxwap-hyperliquid";
 
 /** Company facts shared with the bloxwap.github.io root site. Keep them true. */
 export const organization = {
@@ -46,27 +47,27 @@ export function llmsText(pages: AgentPage[]): string {
 
   return `# Hyperliquid SDK (@bloxwap/hyperliquid)
 
-> ${homeDescription} \`@bloxwap/hyperliquid\` is an MIT-licensed, community-supported TypeScript client for the Hyperliquid exchange API, published on npm by Bloxwap, Inc.
+> ${homeDescription} \`@bloxwap/hyperliquid\` (npm) and \`bloxwap-hyperliquid\` (crates.io) are MIT-licensed, community-supported TypeScript and native Rust clients for the Hyperliquid exchange API, published by Bloxwap, Inc.
 
-It covers the whole public Hyperliquid API: the Info endpoint (market data and account state), the Exchange endpoint (signed trading and account actions), WebSocket subscriptions, and the Explorer endpoint. Requests and responses are fully typed and validated. It runs on Bun 1.3.3+, Node.js 22.12+, modern browsers, and React Native, on mainnet or testnet.
+Both SDKs cover the whole public Hyperliquid API with full feature parity: the Info endpoint (market data and account state), the Exchange endpoint (signed trading and account actions), WebSocket subscriptions, the Explorer endpoint, and live HyperCore order book reads. TypeScript runs on Bun 1.3.3+, Node.js 22.12+, modern browsers, and React Native; Rust compiles natively with \`tokio\`, \`reqwest\`, \`tokio-tungstenite\`, and \`secp256k1\`, on mainnet or testnet.
 
 ## When to use this
 
-Use \`@bloxwap/hyperliquid\` when an agent or developer, working in TypeScript or JavaScript, needs to:
+Use \`@bloxwap/hyperliquid\` (TypeScript/JavaScript) or \`bloxwap-hyperliquid\` (Rust) when an agent or developer needs to:
 
 - Read Hyperliquid market data: mid prices, order books, candles, funding, asset metadata, and perp or spot contexts (\`InfoClient\`).
 - Read a user's positions, open orders, fills, balances, vault equity, or portfolio history (\`InfoClient\`).
 - Place, modify, or cancel orders; move funds; manage leverage, agent wallets, vaults, sub-accounts, or multi-sig accounts (\`ExchangeClient\`).
 - Stream live prices, trades, order books, and account events over WebSocket with automatic reconnection and resubscription (\`SubscriptionClient\`).
 - Look up blocks, transactions, and addresses (\`ExplorerClient\`).
-- Sign Hyperliquid L1 and user-signed actions with a viem account, a browser wallet, or a raw private key (\`@bloxwap/hyperliquid/signing\`).
-- Format prices and sizes to Hyperliquid's precision rules and map symbols to asset IDs (\`@bloxwap/hyperliquid/utils\`).
+- Sign Hyperliquid L1 and user-signed actions with a viem account, a browser wallet, or a raw private key (\`@bloxwap/hyperliquid/signing\` or \`hyperliquid::signing\`).
+- Format prices and sizes to Hyperliquid's precision rules and map symbols to asset IDs (\`@bloxwap/hyperliquid/utils\` or \`hyperliquid::utils\`).
 
-Do not use it for other exchanges, for languages other than TypeScript or JavaScript (use Hyperliquid's official Python SDK instead), or as a hosted trading service: it is a client library that runs in your code and never holds keys or funds for you.
+Do not use it for other exchanges, for languages other than TypeScript, JavaScript, or Rust (use Hyperliquid's official Python SDK for Python), or as a hosted trading service: it is a client library that runs in your code and never holds keys or funds for you.
 
 ## How to call it
 
-Install with \`npm i @bloxwap/hyperliquid\` (or \`bun add\`, \`pnpm add\`, \`yarn add\`), then:
+Install TypeScript with \`npm i @bloxwap/hyperliquid\` (or \`bun add\`, \`pnpm add\`, \`yarn add\`), or Rust with \`cargo add bloxwap-hyperliquid\`, then:
 
 \`\`\`ts
 import { HttpTransport, InfoClient } from "@bloxwap/hyperliquid";
@@ -102,6 +103,7 @@ ${docs.join("\n")}
 - [Sitemap](${absoluteUrl("sitemap.xml")}): Every page on this site.
 - [Source code](${repository}): MIT-licensed repository and issue tracker.
 - [npm package](${npmPackage}): Current version ${sdkPackage.version}.
+- [Rust crate (crates.io)](${cratesPackage}): Native Rust SDK \`bloxwap-hyperliquid\` (${sdkPackage.version}).
 - [About Bloxwap](${organization.about}): The company that maintains the SDK.
 - [Contact](${organization.contact}): ${organization.email}, GitHub issues, X, and Discord.
 - [Privacy](${organization.privacy}): No cookies or analytics on this site.
@@ -169,8 +171,8 @@ export function homeStructuredData(): Record<string, unknown> {
         url: home,
         applicationCategory: "DeveloperApplication",
         applicationSubCategory: "API client library",
-        operatingSystem: "Node.js, Bun, Web browser, React Native",
-        programmingLanguage: "TypeScript",
+        operatingSystem: "Node.js, Bun, Web browser, React Native, Linux, macOS, Windows",
+        programmingLanguage: ["TypeScript", "Rust"],
         softwareVersion: sdkPackage.version,
         license: "https://opensource.org/licenses/MIT",
         codeRepository: repository,

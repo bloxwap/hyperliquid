@@ -4,6 +4,10 @@ node_modules/
 # Output of `bun run build`.
 dist/
 
+# Rust Cargo build artifacts.
+/target/
+packages/hyperliquid-rs/target/
+
 # Output of `bun test --coverage`.
 coverage/
 
