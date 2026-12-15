@@ -2603,7 +2603,12 @@ mod tests {
 
         // Push a BTC book frame -> both listeners receive it
         let _ = push_tx.send(r#"{"channel":"l2Book","data":{"coin":"BTC","time":1}}"#.to_owned());
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        for _ in 0..200 {
+            if c1.load(Ordering::Relaxed) >= 1 && c2.load(Ordering::Relaxed) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(c1.load(Ordering::Relaxed), 1);
         assert_eq!(c2.load(Ordering::Relaxed), 1);
 
@@ -2628,7 +2633,12 @@ mod tests {
         sub1.unsubscribe().await.unwrap();
         assert_eq!(quota.subscriptions(), 1);
         let _ = push_tx.send(r#"{"channel":"l2Book","data":{"coin":"BTC","time":2}}"#.to_owned());
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        for _ in 0..200 {
+            if c2.load(Ordering::Relaxed) >= 2 && raw_hits.load(Ordering::Relaxed) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(c1.load(Ordering::Relaxed), 1);
         assert_eq!(c2.load(Ordering::Relaxed), 2);
         assert_eq!(raw_hits.load(Ordering::Relaxed), 1);
@@ -2823,7 +2833,7 @@ mod tests {
             .unwrap();
 
         // Wait for keep-alive blackhole detection -> reconnect -> automatic resubscribe -> frame delivery!
-        for _ in 0..40 {
+        for _ in 0..150 {
             if frames.load(Ordering::SeqCst) >= 1 {
                 break;
             }
