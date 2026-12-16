@@ -58,7 +58,9 @@ export default function Home() {
               <br />
               <span>Hyperliquid.</span>
             </h1>
-            <p className="hero-description">Query prices, stream order books, and place orders with a typed SDK for TypeScript, JavaScript, and Rust.</p>
+            <p className="hero-description">
+              Query prices, stream order books, and place orders with a typed SDK for TypeScript, JavaScript, and Rust.
+            </p>
             <div className="hero-actions">
               <a className="hig-button hero-action" data-intent="primary" href="#playground">
                 Try the playground <ArrowDown size={16} aria-hidden />

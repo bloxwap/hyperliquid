@@ -236,18 +236,33 @@ button[data-search-full],
   margin: 0 auto;
   padding: --spacing(24) --spacing(4) --spacing(6);
 }
-.hero { position: relative; isolation: isolate; }
+.hero {
+  position: relative;
+  isolation: isolate;
+}
 .hero::before {
-  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background:
-    radial-gradient(circle, color-mix(in srgb, var(--hig-info) 28%, transparent) 1px, transparent 1.4px) center / 1.5rem 1.5rem,
+    radial-gradient(circle, color-mix(in srgb, var(--hig-info) 28%, transparent) 1px, transparent 1.4px) center / 1.5rem
+    1.5rem,
     radial-gradient(ellipse at 76% 48%, color-mix(in srgb, var(--hig-info) 16%, transparent), transparent 60%);
   mask-image: radial-gradient(ellipse 32% 50% at 76% 48%, currentColor 20%, transparent);
 }
-.hero .eyebrow { color: var(--hig-action); letter-spacing: .12em; }
-.hero .eyebrow > span { box-shadow: 0 0 .6rem var(--hig-action); }
+.hero .eyebrow {
+  color: var(--hig-action);
+  letter-spacing: 0.12em;
+}
+.hero .eyebrow > span {
+  box-shadow: 0 0 0.6rem var(--hig-action);
+}
 @media (max-width: 960px) {
-  .hero::before { display: none; }
+  .hero::before {
+    display: none;
+  }
 }
 .hero {
   display: grid;
@@ -287,7 +302,9 @@ button[data-search-full],
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
-.hero h1 span { color: var(--hig-action); }
+.hero h1 span {
+  color: var(--hig-action);
+}
 .hero-description {
   max-width: 31rem;
   font-size: var(--text-lg);
