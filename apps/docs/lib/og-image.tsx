@@ -1,206 +1,113 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ExchangeClient } from "@bloxwap/hyperliquid/api/exchange/client";
-import { InfoClient } from "@bloxwap/hyperliquid/api/info/client";
-import { SubscriptionClient } from "@bloxwap/hyperliquid/api/subscription/client";
 import { readOgFont } from "@bloxwap/hig/og-fonts/node";
 import { tokens } from "@bloxwap/hig/tokens";
 import { ImageResponse } from "next/og";
-import { BRAND_ICON } from "@/lib/brand";
-import { socialImageSize } from "@/lib/social";
+import { socialImageSize } from "./social";
 
-// Modeled on GitHub's repository cards in dark mode, matching the chart and sfx docs cards: the site's black
-// canvas, an owner/repo title, a muted description, the logo tile top right, a stats row, and the Bloxwap
-// brand palette as the color bar along the bottom. Colors are the HIG tokens' sRGB values for the Satori/resvg renderer.
-const BRAND = {
-  black: tokens.colors.background.srgb,
-  ink: tokens.colors.text.srgb,
-  muted: tokens.colors.muted.srgb,
-  green: tokens.colors.action.srgb,
-};
-
-/** The brand palette weighted like a GitHub language bar, green leading. */
-const BAR: [color: string, share: number][] = [
-  [BRAND.green, 62],
-  [tokens.colors.info.srgb, 14],
-  ["#B300FF", 10],
-  [tokens.colors.negative.srgb, 8],
-  [tokens.colors.warning.srgb, 6],
-];
-
-// The dedicated OG subset verifies each packaged face against its SHA-256 manifest.
+// The glass artwork and wordmark are baked once. Each route supplies its own copy at build time.
 const assets = Promise.all([
   readOgFont("BloxwapSans-Bold.ttf"),
   readOgFont("BloxwapSans-Black.ttf"),
-  readFile(join(process.cwd(), "../../packages/hyperliquid/package.json"), "utf8"),
+  readFile(join(process.cwd(), "assets", "og", "glass.jpg")).then(
+    (bytes) => `data:image/jpeg;base64,${bytes.toString("base64")}`,
+  ),
 ]);
 
-/** Lucide 24px stroke icons, inlined so the renderer needs no icon font or component. */
-const ICONS = {
-  info: ["m21 21-4.34-4.34", "M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0"],
-  exchange: ["M8 3 4 7l4 4", "M4 7h16", "m16 21 4-4-4-4", "M20 17H4"],
-  subscription: [
-    "M16.247 7.761a6 6 0 0 1 0 8.478",
-    "M19.075 4.933a10 10 0 0 1 0 14.134",
-    "M4.925 19.067a10 10 0 0 1 0-14.134",
-    "M7.753 16.239a6 6 0 0 1 0-8.478",
-    "M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
-  ],
-  version: [
-    "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z",
-    "M7.5 7.5h.01",
-  ],
-  docs: ["M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"],
-} as const;
-
-function Icon({ name }: { name: keyof typeof ICONS }) {
-  return (
-    <svg
-      width={34}
-      height={34}
-      viewBox="0 0 24 24"
-      xmlns="http://www.w3.org/2000/svg"
-      role="img"
-      aria-label={name}
-      fill="none"
-      stroke={BRAND.muted}
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      {ICONS[name].map((d) => (
-        <path key={d} d={d} />
-      ))}
-    </svg>
-  );
-}
-
-/** Public methods on a client: one per Info query, Exchange action, or subscription. */
-function methodCount(client: { prototype: object }): number {
-  return Object.getOwnPropertyNames(client.prototype).filter((name) => name !== "constructor").length;
-}
-
-/** Clamp by code point so a surrogate pair is never split. */
-function clamp(text: string, max: number): string {
+function clamp(text: string, max: number) {
   const points = [...text.trim()];
-  return points.length > max ? `${points.slice(0, max - 1).join("")}…` : points.join("");
+  return points.length > max
+    ? `${points
+        .slice(0, max - 1)
+        .join("")
+        .trimEnd()}…`
+    : text.trim();
 }
 
-type Card = {
+export async function createSocialImage(options: {
   title: string;
   description: string;
-  /** Page section after "bloxwap/hyperliquid ·" on docs cards, e.g. "Guides". */
   category: string;
-  /** The landing card: the owner/repo title and the stats row. */
   home?: boolean;
-};
-
-/** Rendered at build time; GitHub Pages serves the resulting PNG without a server. */
-export async function createSocialImage({ title, description, category, home = false }: Card) {
-  const [bold, black, manifest] = await assets;
-  const { version } = JSON.parse(manifest) as { version: string };
-  const stats: [icon: keyof typeof ICONS, value: string, label: string][] = [
-    ["info", String(methodCount(InfoClient)), "Info queries"],
-    ["exchange", String(methodCount(ExchangeClient)), "Exchange actions"],
-    ["subscription", String(methodCount(SubscriptionClient)), "Subscriptions"],
-    ["version", `v${version}`, "Latest"],
-  ];
-  const headline = clamp(title, 60);
-  const fontSize = home ? 72 : headline.length <= 20 ? 84 : headline.length <= 34 ? 72 : 60;
-
+}): Promise<ImageResponse> {
+  const [bold, black, image] = await assets;
+  const title = options.home ? "Hyperliquid SDK" : clamp(options.title, 66);
+  const split = title.indexOf(" SDK");
+  const accent = "#b390ff";
+  const longest = Math.max(...title.split(/\s+/).map((word) => word.length));
+  const size = Math.min(
+    title.length <= 14 ? 108 : title.length <= 33 ? 81 : title.length <= 46 ? 68 : 57,
+    Math.max(42, Math.floor(1040 / longest)),
+  );
+  const description = clamp(options.description, 130);
   return new ImageResponse(
     <div
       style={{
         display: "flex",
-        flexDirection: "column",
         width: "100%",
         height: "100%",
-        background: BRAND.black,
-        color: BRAND.ink,
+        color: tokens.colors.text.srgb,
         fontFamily: "Bloxwap Sans",
+        background: tokens.colors.background.srgb,
       }}
     >
-      <div style={{ display: "flex", flex: 1, padding: "76px 80px 0" }}>
-        <div style={{ display: "flex", flexDirection: "column", flex: 1, paddingRight: 64 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", fontSize, lineHeight: 1.12, letterSpacing: -1 }}>
-            {home ? (
-              <>
-                <span style={{ fontWeight: 700, color: BRAND.muted }}>bloxwap/</span>
-                <span style={{ fontWeight: 900 }}>hyperliquid</span>
-              </>
-            ) : (
-              <span style={{ fontWeight: 900 }}>{headline}</span>
-            )}
+      {/* biome-ignore lint/performance/noImgElement: ImageResponse renders a PNG without the Next image optimizer. */}
+      <img alt="" src={image} width={1200} height={630} style={{ position: "absolute", top: 0, left: 0 }} />
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          position: "absolute",
+          top: 128,
+          left: 60,
+          width: 598,
+          height: 460,
+          justifyContent: "center",
+        }}
+      >
+        {!options.home && (
+          <div style={{ color: accent, fontSize: 23, fontWeight: 700, letterSpacing: 2, marginBottom: 18 }}>
+            {options.category.toUpperCase()}
           </div>
+        )}
+        {options.home && split > 0 ? (
           <div
             style={{
               display: "flex",
-              marginTop: 28,
-              fontSize: 34,
+              flexDirection: "column",
+              fontSize: 96,
+              letterSpacing: -1.5,
+              lineHeight: 1.05,
               fontWeight: 700,
-              lineHeight: 1.4,
-              color: BRAND.muted,
             }}
           >
-            {clamp(description, 150)}
+            <span>{title.slice(0, split)}</span>
+            <span style={{ color: accent }}>{title.slice(split).trim()}</span>
           </div>
-        </div>
-        <svg
-          width={200}
-          height={200}
-          viewBox={BRAND_ICON.viewBox}
-          xmlns="http://www.w3.org/2000/svg"
-          role="img"
-          aria-label="Bloxwap"
-        >
-          <rect width="100" height="100" rx={BRAND_ICON.radius} fill={BRAND.green} />
-          <g fill="none" stroke={BRAND.black} strokeWidth={BRAND_ICON.strokeWidth} strokeLinecap="round">
-            {BRAND_ICON.paths.map((d) => (
-              <path key={d} d={d} />
-            ))}
-          </g>
-        </svg>
-      </div>
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 56, padding: "0 80px 52px" }}>
-        {home ? (
-          stats.map(([icon, value, label]) => (
-            <div key={label} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 14, fontSize: 34, fontWeight: 700 }}>
-                <Icon name={icon} />
-                {value}
-              </div>
-              <div style={{ display: "flex", fontSize: 26, fontWeight: 700, color: BRAND.muted }}>{label}</div>
-            </div>
-          ))
         ) : (
           <div
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 14,
-              fontSize: 30,
-              fontWeight: 700,
-              color: BRAND.muted,
+              fontSize: size,
+              lineHeight: 1.04,
+              letterSpacing: -1.5,
+              fontWeight: 900,
+              lineClamp: 3,
+              wordBreak: "break-word",
             }}
           >
-            <Icon name="docs" />
-            <span style={{ color: BRAND.ink }}>bloxwap/hyperliquid</span>
-            <span>·</span>
-            <span>{category}</span>
+            {title}
           </div>
         )}
-      </div>
-      <div style={{ display: "flex", height: 24 }}>
-        {BAR.map(([color, share]) => (
-          <div key={color} style={{ display: "flex", flex: share, background: color }} />
-        ))}
+        <div style={{ marginTop: 24, color: "#c5c6c8", fontSize: 28, fontWeight: 700, lineHeight: 1.24, lineClamp: 4 }}>
+          {description}
+        </div>
       </div>
     </div>,
     {
       ...socialImageSize,
       fonts: [
-        { name: "Bloxwap Sans", data: bold, weight: 700, style: "normal" },
-        { name: "Bloxwap Sans", data: black, weight: 900, style: "normal" },
+        { name: "Bloxwap Sans", data: bold, weight: 700 },
+        { name: "Bloxwap Sans", data: black, weight: 900 },
       ],
     },
   );
