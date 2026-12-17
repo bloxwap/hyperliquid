@@ -42,7 +42,7 @@ jobs:
   security:
     # Release scan, parallel with docs. Skipped on PRs.
     if: github.event_name != 'pull_request'
-    uses: bloxwap/.github/.github/workflows/security-scan.yml@feb5b214459108e01d572d2f93115a6fe3533f3f # v1.1.1
+    uses: bloxwap/.github/.github/workflows/security-scan.yml@c5218cfdc6193c34372bf94d48c9a89c0e75c9c9 # v1.2.0
     permissions:
       contents: read
     with:
@@ -53,36 +53,33 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
 
   docs:
-    # Security: never run fork PR code on the self-hosted runner.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64]
+    # Free GitHub-hosted ubuntu-24.04 gives 1 Gbps Pages upload and native GNU tar.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      # Project Pages is served from /<repository>; PR builds use the same paths.
       NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
-      # Job-level env cannot use the runner context on these Mac minis.
-      - name: Point TMPDIR at runner temp
-        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      # Pinned release, checksum from bun-v1.4.4 SHASUMS256.txt (bun-darwin-aarch64.zip).
-      - name: Install pinned Bun into runner temp
-        env:
-          BUN_VERSION: "1.4.4"
-          BUN_SHA256: "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
-        run: sh .github/scripts/setup-bun-isolated.sh
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.bun/install/cache
+          key: hyperliquid-bun-docs-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            hyperliquid-bun-docs-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # apps/docs `bun run build` already runs fumadocs-mdx, typecheck, next build,
-      # export-markdown, and verify-export; run check:docs and docs unit tests in parallel.
       - name: Check, test, and build documentation in parallel
         shell: bash
         run: |
@@ -133,7 +130,7 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [docs, security]
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       pages: write
@@ -145,11 +142,6 @@ jobs:
       group: github-pages
       cancel-in-progress: false
     steps:
-      # Job-level env cannot use the runner context on these Mac minis.
-      - name: Point TMPDIR at runner temp
-        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # Enable Settings > Pages > Source: GitHub Actions before the first deployment.
-      # Keeping Pages API calls here lets PR checks run before Pages is enabled.
       - name: Configure GitHub Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
