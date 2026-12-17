@@ -33,7 +33,7 @@ export async function createSocialImage(options: {
   const [bold, black, image] = await assets;
   const title = options.home ? "Hyperliquid SDK" : clamp(options.title, 66);
   const split = title.indexOf(" SDK");
-  const accent = "#b390ff";
+  const accent = "#36fdaa";
   const longest = Math.max(...title.split(/\s+/).map((word) => word.length));
   const size = Math.min(
     title.length <= 14 ? 108 : title.length <= 33 ? 81 : title.length <= 46 ? 68 : 57,
