@@ -14,8 +14,9 @@ categories = ["api-bindings", "cryptography", "web-programming::http-client"]
 exclude = ["target/"]
 
 [features]
-default = []
-bench-bins = []
+default = ["cli"]
+cli = ["dep:clap", "tokio/signal"]
+bench-bins = ["cli"]
 
 [lib]
 name = "hyperliquid"
@@ -24,6 +25,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "hyperliquid"
 path = "src/bin/hyperliquid.rs"
+required-features = ["cli"]
 
 [[bin]]
 name = "perf"
@@ -40,7 +42,7 @@ async-trait = "0.1"
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive"], optional = true }
 dashmap = "6"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3"
@@ -56,7 +58,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 tiny-keccak = { version = "2.0", features = ["keccak"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
