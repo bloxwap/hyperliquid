@@ -18,7 +18,7 @@ permissions:
 jobs:
   security:
     # The release scan runs in parallel with build on a self-hosted Mac mini.
-    uses: bloxwap/.github/.github/workflows/security-scan.yml@feb5b214459108e01d572d2f93115a6fe3533f3f # v1.1.1
+    uses: bloxwap/.github/.github/workflows/security-scan.yml@c5218cfdc6193c34372bf94d48c9a89c0e75c9c9 # v1.2.0
     permissions:
       contents: read
     with:
@@ -47,6 +47,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          clean: false
+      - name: Selective clean (preserve node_modules)
+        run: git clean -ffdx -e node_modules -e '**/node_modules'
 
       # The build verifies the emitted package with Node before packing it.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7

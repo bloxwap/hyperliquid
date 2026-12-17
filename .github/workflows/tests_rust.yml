@@ -27,7 +27,9 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    # Security: never run fork PR code on self-hosted runners.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, rust-native]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -36,11 +38,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          clean: false
+      - name: Selective clean
+        run: git clean -ffdx -e node_modules -e '**/node_modules'
 
-      - name: Ensure current stable Rust toolchain
+      - name: Ensure Rust toolchain and warm Cargo cache
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup component add clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if [ -d /opt/homebrew/bin ]; then echo "/opt/homebrew/bin" >> "$GITHUB_PATH"; fi
+          mkdir -p "$HOME/.cache/bloxwap-cargo/hyperliquid"
+          echo "CARGO_TARGET_DIR=$HOME/.cache/bloxwap-cargo/hyperliquid" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null 2>&1; then
+            echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
+          fi
           rustc --version
           cargo --version
 
@@ -50,8 +67,12 @@ jobs:
       - name: Run Rust clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -A clippy::result_large_err -A clippy::type_complexity
 
-      - name: Verify crates.io package archive
-        run: cargo package --locked -p bloxwap-hyperliquid
-
-      - name: Verify standalone core-book build
-        run: cargo build --release --locked --manifest-path packages/core-book/Cargo.toml
+      - name: Verify crates.io package archive and standalone core-book build in parallel
+        run: |
+          set -euo pipefail
+          cargo package --locked -p bloxwap-hyperliquid & p1=$!
+          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-core-book" cargo build --release --locked --manifest-path packages/core-book/Cargo.toml & p2=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          exit "$rc"
