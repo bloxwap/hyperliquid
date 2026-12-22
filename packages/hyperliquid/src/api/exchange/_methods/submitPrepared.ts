@@ -57,10 +57,18 @@ export async function submitPrepared<T>(
   prepared: PreparedExchangeRequest<T>,
   opts?: SubmitPreparedOptions,
 ): Promise<T> {
+  // Enforce network parity when signing context is known so mainnet signed payloads cannot be
+  // transmitted to testnet endpoints (and vice versa).
+  const context = getSigningContext(prepared);
+  if (context !== undefined && context.isTestnet !== config.transport.isTestnet) {
+    throw new HyperliquidError(
+      "submitPrepared: network mismatch; payload was prepared for a different network (mainnet vs testnet)",
+    );
+  }
+
   // Prepared payloads bypass the dispatch coordinator. Check the signer the payload was signed by
   // when known, so routing it through another client's config cannot bypass its active bounded lane.
   if (needsDetachedCheck(config.dispatchPolicy)) {
-    const context = getSigningContext(prepared);
     const leader = "wallet" in config ? configWallet(config) : config.signers[0];
     assertDetachedAllowed(
       context?.key ?? `${await getWalletAddress(leader)}:${config.transport.isTestnet}`,

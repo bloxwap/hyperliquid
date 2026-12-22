@@ -121,14 +121,16 @@ const exchange = new ExchangeClient({ transport, wallet });
 
 // Place an order
 const result = await exchange.order({
-  orders: [{
-    a: 0,
-    b: true,
-    p: "95000",
-    s: "0.01",
-    r: false,
-    t: { limit: { tif: "Gtc" } },
-  }],
+  orders: [
+    {
+      a: 0,
+      b: true,
+      p: "95000",
+      s: "0.01",
+      r: false,
+      t: { limit: { tif: "Gtc" } },
+    },
+  ],
   grouping: "na",
 });
 

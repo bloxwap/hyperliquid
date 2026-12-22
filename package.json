@@ -45,16 +45,15 @@
     "docs:check": "cd apps/docs && bun run check"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15"
+    "@biomejs/biome": "2.6.11"
   },
   "overrides": {
-    "glob": "14.0.6",
+    "glob": "14.0.9",
     "katex": "0.18.11",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.19",
     "re2js": "2.8.7",
-    "sharp": "0.35.5",
-    "source-map-js": "1.2.2",
-    "next": "16.4.6",
+    "sharp": "0.35.6",
+    "next": "16.5.3",
     "tiny-secp256k1": "2.2.5",
     "ws": "8.23.0",
     "semver@7": "7.8.6"

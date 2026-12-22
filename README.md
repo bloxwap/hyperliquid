@@ -16,11 +16,11 @@
 
 This monorepo ships two full-parity Hyperliquid SDKs side by side:
 
-| Package | Registry | Target | Guide |
-| --- | --- | --- | --- |
-| [`@bloxwap/hyperliquid`](packages/hyperliquid/README.md) | [npm](https://www.npmjs.com/package/@bloxwap/hyperliquid) | Bun 1.3.3+, Node.js 22.12+, browsers, React Native | [Docs](https://bloxwap.github.io/hyperliquid/docs/) |
-| [`bloxwap-hyperliquid`](packages/hyperliquid-rs/README.md) | [crates.io](https://crates.io/crates/bloxwap-hyperliquid) | Native Rust library (`use hyperliquid::*;`) + `hyperliquid` CLI/RPC binary | [Rust SDK docs](apps/docs/content/docs/rust.md) |
-| [`hypercore-book`](packages/core-book/Cargo.toml) | Workspace binary | Local HyperCore L4-to-L2 order book companion | [HyperCore reads](docs/hypercore-reads.md) |
+| Package                                                    | Registry                                                  | Target                                                                     | Guide                                               |
+| ---------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------- |
+| [`@bloxwap/hyperliquid`](packages/hyperliquid/README.md)   | [npm](https://www.npmjs.com/package/@bloxwap/hyperliquid) | Bun 1.3.3+, Node.js 22.12+, browsers, React Native                         | [Docs](https://bloxwap.github.io/hyperliquid/docs/) |
+| [`bloxwap-hyperliquid`](packages/hyperliquid-rs/README.md) | [crates.io](https://crates.io/crates/bloxwap-hyperliquid) | Native Rust library (`use hyperliquid::*;`) + `hyperliquid` CLI/RPC binary | [Rust SDK docs](apps/docs/content/docs/rust.md)     |
+| [`hypercore-book`](packages/core-book/Cargo.toml)          | Workspace binary                                          | Local HyperCore L4-to-L2 order book companion                              | [HyperCore reads](docs/hypercore-reads.md)          |
 
 ## Features
 
@@ -127,14 +127,16 @@ const transport = new HttpTransport();
 const exchange = new ExchangeClient({ transport, wallet });
 
 const result = await exchange.order({
-  orders: [{
-    a: 0,
-    b: true,
-    p: "95000",
-    s: "0.01",
-    r: false,
-    t: { limit: { tif: "Gtc" } },
-  }],
+  orders: [
+    {
+      a: 0,
+      b: true,
+      p: "95000",
+      s: "0.01",
+      r: false,
+      t: { limit: { tif: "Gtc" } },
+    },
+  ],
   grouping: "na",
 });
 
@@ -232,12 +234,12 @@ The documentation uses [Fumadocs](https://www.fumadocs.dev/) and is hosted on Gi
 
 This repository is a polyglot TypeScript (Bun) and Rust (Cargo) monorepo:
 
-| Workspace | Purpose |
-| --- | --- |
-| [`packages/hyperliquid`](packages/hyperliquid/README.md) | Published `@bloxwap/hyperliquid` TypeScript SDK, source, tests, and package tooling |
+| Workspace                                                      | Purpose                                                                                        |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [`packages/hyperliquid`](packages/hyperliquid/README.md)       | Published `@bloxwap/hyperliquid` TypeScript SDK, source, tests, and package tooling            |
 | [`packages/hyperliquid-rs`](packages/hyperliquid-rs/README.md) | Published `bloxwap-hyperliquid` Rust SDK library, `hyperliquid` CLI/RPC binary, and benchmarks |
-| [`packages/core-book`](packages/core-book/Cargo.toml) | Standalone Rust L4-to-L2 local HyperCore order book companion binary |
-| [`apps/docs`](apps/docs/README.md) | Fumadocs application, Markdown content, and GitHub Pages export |
+| [`packages/core-book`](packages/core-book/Cargo.toml)          | Standalone Rust L4-to-L2 local HyperCore order book companion binary                           |
+| [`apps/docs`](apps/docs/README.md)                             | Fumadocs application, Markdown content, and GitHub Pages export                                |
 
 The root package is private and coordinates development. The TypeScript SDK builds to `packages/hyperliquid/dist`, the Rust workspace builds to `target/`, and the docs app exports static files to `apps/docs/out`.
 

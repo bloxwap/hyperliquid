@@ -56,13 +56,13 @@ Local commands: `bun run check`, `bun run docs:check`, `bun run docs:build`,
 
 ## Adoption matrix (owning repository scope)
 
-| Repository | Version / owning evidence | Status / remaining validation |
-| --- | --- | --- |
-| Hyperliquid | HIG 0.1.0 candidate; [PR #179](https://github.com/bloxwap/hyperliquid/pull/179) and committed evidence | Shared shell adoption; physical-device validation pending |
-| Chart | Not changed by this PR | Owning PR/build/demo evidence required |
-| Font | Not changed by this PR | Owning PR/build/tester evidence required |
-| SFX | Not changed by this PR | Owning PR/build/sound-board evidence required |
-| Haptic | Not changed by this PR | Owning PR/build/platform demo and physical tactile evidence required |
+| Repository  | Version / owning evidence                                                                              | Status / remaining validation                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Hyperliquid | HIG 0.1.0 candidate; [PR #179](https://github.com/bloxwap/hyperliquid/pull/179) and committed evidence | Shared shell adoption; physical-device validation pending            |
+| Chart       | Not changed by this PR                                                                                 | Owning PR/build/demo evidence required                               |
+| Font        | Not changed by this PR                                                                                 | Owning PR/build/tester evidence required                             |
+| SFX         | Not changed by this PR                                                                                 | Owning PR/build/sound-board evidence required                        |
+| Haptic      | Not changed by this PR                                                                                 | Owning PR/build/platform demo and physical tactile evidence required |
 
 Exceptions, review 2026-11-13: #32 has no npm release; replace the pinned local
 CSS distribution when official packages ship. Fumadocs remains the host shell

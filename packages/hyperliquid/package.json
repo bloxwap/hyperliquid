@@ -1,6 +1,6 @@
 {
   "name": "@bloxwap/hyperliquid",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "description": "Blazing fast TypeScript Hyperliquid SDK.",
   "license": "MIT",
   "type": "module",
@@ -354,30 +354,30 @@
     "build": "bun run .dev/build/build.ts"
   },
   "dependencies": {
-    "@noble/curves": "2.4.0",
-    "@noble/hashes": "2.4.0",
-    "valibot": "1.5.0"
+    "@noble/curves": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "valibot": "1.6.0"
   },
   "//optionalDependencies": "Opt-in accelerators, loaded only through guarded dynamic imports. `tiny-secp256k1` powers the WASM fast wallet (see `createFastLocalWallet` in src/signing/mod.ts); installs that skip optional dependencies transparently fall back to the viem/noble path. `hash-wasm` powers the WASM keccak256 provider (see src/signing/_keccak.ts); without it, hashing transparently stays on @noble/hashes.",
   "optionalDependencies": {
-    "hash-wasm": "4.12.0",
+    "hash-wasm": "4.13.0",
     "tiny-secp256k1": "2.2.5"
   },
   "//devDependencies": "`typescript` is pinned to 5.x on purpose: `ts-json-schema-generator` needs its JS compiler API. `decimal.js` is a devDependency: it is the conformance oracle for the in-house decimal formatter in tests/utils/format.test.ts, and is no longer imported by src/. `@nktkas/hyperliquid` is pinned to 0.33.2, the release this SDK forked from, as the comparison point for .dev/perf/upstream_concurrency.ts.",
   "devDependencies": {
     "@jsr/std__assert": "1.0.19",
     "@jsr/std__msgpack": "1.0.3",
-    "@jsr/std__testing": "1.0.19",
+    "@jsr/std__testing": "1.0.21",
     "@nktkas/hyperliquid": "0.33.2",
-    "@types/bun": "1.4.3",
-    "@valibot/to-json-schema": "1.8.0",
+    "@types/bun": "1.5.0",
+    "@valibot/to-json-schema": "1.8.1",
     "ajv": "8.20.0",
     "decimal.js": "10.6.0",
     "esbuild": "0.28.2",
     "ts-json-schema-generator": "2.9.0",
-    "tsrs": "0.18.0-ts7.1.0-dev.20260929",
+    "tsrs": "7.1.0",
     "typescript": "5.9.3",
-    "viem": "2.57.7"
+    "viem": "2.58.14"
   },
   "publishConfig": {
     "access": "public"

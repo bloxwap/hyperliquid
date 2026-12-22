@@ -44,7 +44,7 @@
  * @module
  */
 
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { parseArgs } from "node:util";
@@ -70,6 +70,44 @@ import { encodeWsTextFrame, LoopbackWsConnection } from "./perf/_loopbackServer.
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const PONG_FRAME = encodeWsTextFrame('{"channel":"pong"}');
+const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
+const DEFAULT_BODY_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_CLIENTS = 512;
+const DEFAULT_MAX_SUBSCRIPTIONS_PER_CLIENT = 64;
+const DEFAULT_MAX_SLOW_CONSUMER_BYTES = 1024 * 1024;
+
+/**
+ * Explicit allowlist of publicly multiplexable market-data WebSocket channels.
+ * User-scoped channels (`orderUpdates`, `notification`, `userEvents`, `userFills`,
+ * `clearinghouseState`, `openOrders`, `webData3`, etc.) and internal transport channels
+ * (`subscriptionResponse`, `post`, `error`, `pong`) must NEVER be multiplexed on a shared socket.
+ */
+const PUBLIC_MULTIPLEX_CHANNELS: ReadonlySet<string> = new Set([
+  "allMids",
+  "l2Book",
+  "bbo",
+  "trades",
+  "candle",
+  "assetCtxs",
+  "spotAssetCtxs",
+  "activeAssetCtx",
+  "activeSpotAssetCtx",
+  "allDexsAssetCtxs",
+  "fastAssetCtxs",
+  "l2",
+  "pac",
+  "sac",
+  "outcomeMetaUpdates",
+]);
+
+const COIN_REQUIRED_CHANNELS: ReadonlySet<string> = new Set([
+  "l2Book",
+  "bbo",
+  "trades",
+  "activeAssetCtx",
+  "activeSpotAssetCtx",
+  "l2",
+]);
 
 const SNAPSHOT_CHANNELS: ReadonlySet<string> = new Set([
   "allMids",
@@ -80,6 +118,63 @@ const SNAPSHOT_CHANNELS: ReadonlySet<string> = new Set([
   "activeAssetCtx",
   "activeSpotAssetCtx",
 ]);
+
+function isLoopbackHost(host: string): boolean {
+  return host === "127.0.0.1" || host === "::1" || host === "localhost";
+}
+
+function redactUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return "<redacted>";
+  }
+}
+
+function hashToken(token: string): Buffer {
+  return createHash("sha256").update(token, "utf8").digest();
+}
+
+function isAuthorizedHeader(authHeader: string | undefined, expectedDigest: Buffer | undefined): boolean {
+  if (expectedDigest === undefined) return true;
+  if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) return false;
+  const candidate = authHeader.slice(7);
+  if (candidate.length === 0) return false;
+  return timingSafeEqual(hashToken(candidate), expectedDigest);
+}
+
+function validatePublicSubscription(subscription: Record<string, unknown>): string | undefined {
+  const channel = subscription.type;
+  if (typeof channel !== "string" || !PUBLIC_MULTIPLEX_CHANNELS.has(channel)) {
+    return `Channel "${String(channel)}" is not allowed on shared EdgeRelay`;
+  }
+  if (COIN_REQUIRED_CHANNELS.has(channel)) {
+    if (typeof subscription.coin !== "string" || subscription.coin.length === 0) {
+      return `Subscription "${channel}" requires a non-empty string coin`;
+    }
+  }
+  if (channel === "candle") {
+    if (
+      typeof subscription.coin !== "string" ||
+      subscription.coin.length === 0 ||
+      typeof subscription.interval !== "string" ||
+      subscription.interval.length === 0
+    ) {
+      return 'Subscription "candle" requires non-empty string coin and interval';
+    }
+  }
+  if (channel === "allMids" && subscription.dex !== undefined) {
+    if (typeof subscription.dex !== "string" || subscription.dex.length === 0) {
+      return 'Subscription "allMids" dex must be a non-empty string when provided';
+    }
+  }
+  return undefined;
+}
 
 /** Upstream definition for {@linkcode EdgeRelayOptions}. */
 export interface EdgeRelayUpstream {
@@ -129,6 +224,18 @@ export interface EdgeRelayOptions {
   timeoutMs?: number;
   /** Pre-warm upstream HTTP pools on `start()`. Default `true`. */
   warmupOnStart?: boolean;
+  /** Optional bearer token required on HTTP and WS endpoints (mandatory when binding non-loopback). */
+  authToken?: string;
+  /** Optional explicit list of allowed browser `Origin` values (default: none — cross-origin requests rejected). */
+  allowedOrigins?: readonly string[];
+  /** Maximum HTTP POST request body size in bytes. Default `262_144` (256 KiB). */
+  maxBodyBytes?: number;
+  /** Maximum concurrent downstream WebSocket clients. Default `512`. */
+  maxClients?: number;
+  /** Maximum active topic subscriptions per downstream client. Default `64`. */
+  maxSubscriptionsPerClient?: number;
+  /** Maximum buffered outbound bytes per slow WebSocket consumer before eviction. Default `1_048_576` (1 MiB). */
+  maxSlowConsumerBytes?: number;
   /** Optional custom `WebSocket` factory for tests. */
   webSocketFactory?: (url: string, protocols?: string | string[]) => WebSocket;
 }
@@ -178,23 +285,70 @@ function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
-/** Reads the full UTF-8 body of an incoming HTTP request. */
-function readBody(req: IncomingMessage): Promise<string> {
+class BodyLimitError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Reads the UTF-8 body of an incoming HTTP request with strict byte and timeout caps. */
+function readBody(req: IncomingMessage, maxBytes: number, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    let total = 0;
+    let settled = false;
+
+    const fail = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.pause();
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new BodyLimitError(408, "Request body read timed out"));
+    }, timeoutMs);
+
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        fail(new BodyLimitError(413, `Request body exceeds ${maxBytes} byte limit`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks, total).toString("utf8"));
+    });
+    req.on("error", (err) => fail(err));
   });
 }
 
-function sendJson(res: ServerResponse, status: number, jsonText: string): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  jsonText: string,
+  allowedOrigin?: string,
+  closeConn = false,
+): void {
   const buf = Buffer.from(jsonText, "utf8");
-  res.writeHead(status, {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Content-Length": String(buf.length),
-    "Access-Control-Allow-Origin": "*",
-  });
+  };
+  if (closeConn) headers.Connection = "close";
+  if (allowedOrigin !== undefined) {
+    headers["Access-Control-Allow-Origin"] = allowedOrigin;
+    headers.Vary = "Origin";
+  }
+  res.writeHead(status, headers);
   res.end(buf);
 }
 
@@ -214,6 +368,12 @@ export class EdgeRelay {
   private readonly _maxBookAgeMs: number;
   private readonly _prewarmMids: boolean;
   private readonly _warmupOnStart: boolean;
+  private readonly _authTokenDigest: Buffer | undefined;
+  private readonly _allowedOrigins: ReadonlySet<string>;
+  private readonly _maxBodyBytes: number;
+  private readonly _maxClients: number;
+  private readonly _maxSubscriptionsPerClient: number;
+  private readonly _maxSlowConsumerBytes: number;
 
   private readonly _clients: Set<LoopbackWsConnection> = new Set();
   private readonly _clientTopics: Map<LoopbackWsConnection, Set<FanoutTopic>> = new Map();
@@ -241,6 +401,16 @@ export class EdgeRelay {
     this._maxBookAgeMs = options.maxBookAgeMs ?? 2_000;
     this._prewarmMids = options.prewarmMids ?? true;
     this._warmupOnStart = options.warmupOnStart ?? true;
+    if (!isLoopbackHost(this.host) && (!options.authToken || options.authToken.length === 0)) {
+      throw new Error("EdgeRelay: authToken is required when binding to a non-loopback host");
+    }
+    this._authTokenDigest =
+      options.authToken && options.authToken.length > 0 ? hashToken(options.authToken) : undefined;
+    this._allowedOrigins = new Set(options.allowedOrigins ?? []);
+    this._maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+    this._maxClients = options.maxClients ?? DEFAULT_MAX_CLIENTS;
+    this._maxSubscriptionsPerClient = options.maxSubscriptionsPerClient ?? DEFAULT_MAX_SUBSCRIPTIONS_PER_CLIENT;
+    this._maxSlowConsumerBytes = options.maxSlowConsumerBytes ?? DEFAULT_MAX_SLOW_CONSUMER_BYTES;
 
     const upstreams: readonly EdgeRelayUpstream[] =
       options.upstreams && options.upstreams.length > 0
@@ -310,6 +480,8 @@ export class EdgeRelay {
       void this._handleHttp(req, res);
     });
     this._server.keepAliveTimeout = 60_000;
+    this._server.headersTimeout = 10_000;
+    this._server.requestTimeout = 30_000;
     this._server.on("upgrade", (req, socket: Socket, head) => {
       this._handleUpgrade(req, socket, head);
     });
@@ -399,14 +571,34 @@ export class EdgeRelay {
 
   private async _handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const urlPath = (req.url ?? "/").split("?")[0]!;
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    let allowedOrigin: string | undefined;
+
+    if (originHeader !== undefined) {
+      if (!this._allowedOrigins.has(originHeader)) {
+        sendJson(res, 403, '{"error":"Origin not allowed"}');
+        return;
+      }
+      allowedOrigin = originHeader;
+    }
 
     if (req.method === "OPTIONS") {
+      if (allowedOrigin === undefined) {
+        sendJson(res, 403, '{"error":"Origin not allowed"}');
+        return;
+      }
       res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Origin": allowedOrigin,
+        Vary: "Origin",
         "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization",
       });
       res.end();
+      return;
+    }
+
+    if (!isAuthorizedHeader(req.headers.authorization, this._authTokenDigest)) {
+      sendJson(res, 403, '{"error":"Forbidden"}', allowedOrigin);
       return;
     }
 
@@ -417,51 +609,63 @@ export class EdgeRelay {
     }
 
     if (req.method === "GET" && urlPath === "/health") {
-      sendJson(res, 200, JSON.stringify({ ok: true, uptimeMs: this.metrics().uptimeMs }));
+      sendJson(res, 200, JSON.stringify({ ok: true, uptimeMs: this.metrics().uptimeMs }), allowedOrigin);
       return;
     }
 
     if (req.method === "GET" && urlPath === "/metrics") {
-      sendJson(res, 200, JSON.stringify(this.metrics(), null, 2));
+      sendJson(res, 200, JSON.stringify(this.metrics(), null, 2), allowedOrigin);
       return;
     }
 
     if (req.method !== "POST") {
-      sendJson(res, 405, '{"error":"Method not allowed"}');
+      sendJson(res, 405, '{"error":"Method not allowed"}', allowedOrigin);
       return;
     }
 
     let payload: unknown;
     try {
-      const raw = await readBody(req);
+      const raw = await readBody(req, this._maxBodyBytes, DEFAULT_BODY_TIMEOUT_MS);
       payload = JSON.parse(raw);
-    } catch {
-      sendJson(res, 400, '{"error":"Invalid JSON body"}');
+    } catch (error) {
+      if (error instanceof BodyLimitError) {
+        sendJson(res, error.status, JSON.stringify({ error: error.message }), allowedOrigin, true);
+        return;
+      }
+      sendJson(res, 400, '{"error":"Invalid JSON body"}', allowedOrigin);
       return;
     }
 
     try {
       if (urlPath === "/info") {
+        if (
+          typeof payload === "object" &&
+          payload !== null &&
+          (payload as { type?: unknown }).type === "fileSnapshot"
+        ) {
+          sendJson(res, 403, '{"error":"RPC type fileSnapshot is blocked"}', allowedOrigin);
+          return;
+        }
         const resultJson = await this._serveInfoJson(payload);
-        sendJson(res, 200, resultJson);
+        sendJson(res, 200, resultJson, allowedOrigin);
         return;
       }
       if (urlPath === "/exchange") {
         this._httpExchangeTotal++;
         const data = await this._hedgedHttp.request("exchange", payload);
-        sendJson(res, 200, JSON.stringify(data));
+        sendJson(res, 200, JSON.stringify(data), allowedOrigin);
         return;
       }
       if (urlPath === "/explorer") {
         this._httpExplorerTotal++;
         const data = await this._hedgedHttp.request("explorer", payload);
-        sendJson(res, 200, JSON.stringify(data));
+        sendJson(res, 200, JSON.stringify(data), allowedOrigin);
         return;
       }
-      sendJson(res, 404, '{"error":"Not found"}');
+      sendJson(res, 404, '{"error":"Not found"}', allowedOrigin);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      sendJson(res, 502, JSON.stringify({ error: message }));
+      sendJson(res, 502, JSON.stringify({ error: message }), allowedOrigin);
     }
   }
 
@@ -513,6 +717,24 @@ export class EdgeRelay {
   // ---------------------------------------------------------------------------
 
   private _handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
+    const urlPath = (req.url ?? "/").split("?")[0]!;
+    if (urlPath !== "/ws") {
+      socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+      return;
+    }
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (originHeader !== undefined && !this._allowedOrigins.has(originHeader)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    if (!isAuthorizedHeader(req.headers.authorization, this._authTokenDigest)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    if (this._clients.size >= this._maxClients) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+      return;
+    }
     const key = req.headers["sec-websocket-key"];
     if (typeof key !== "string") {
       socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -539,6 +761,7 @@ export class EdgeRelay {
       () => {
         this._handleWsClose(conn);
       },
+      { maxFrameBytes: this._maxBodyBytes, maxMessageBytes: this._maxBodyBytes * 4 },
     );
     this._clients.add(conn);
     this._clientTopics.set(conn, new Set());
@@ -585,6 +808,19 @@ export class EdgeRelay {
   ): Promise<void> {
     try {
       if (request.type === "info") {
+        if (
+          typeof request.payload === "object" &&
+          request.payload !== null &&
+          (request.payload as { type?: unknown }).type === "fileSnapshot"
+        ) {
+          conn.sendText(
+            JSON.stringify({
+              channel: "post",
+              data: { id, response: { type: "error", payload: "RPC type fileSnapshot is blocked" } },
+            }),
+          );
+          return;
+        }
         const resultJson = await this._serveInfoJson(request.payload);
         const infoType =
           typeof request.payload === "object" &&
@@ -690,6 +926,7 @@ export class EdgeRelay {
           topic.confirmed = true;
           for (const client of topic.pendingClients) {
             if (!client.closed) {
+              topic.clients.add(client);
               client.sendRawFrame(topic.confirmFrame);
               if (topic.lastFrameBuf !== undefined && performance.now() <= (topic.replayUntil ?? 0))
                 client.sendRawFrame(topic.lastFrameBuf);
@@ -701,6 +938,7 @@ export class EdgeRelay {
           const msg = error instanceof Error ? error.message : String(error);
           const errBuf = encodeWsTextFrame(JSON.stringify({ channel: "error", data: msg }));
           for (const client of topic.pendingClients) {
+            this._clientTopics.get(client)?.delete(topic);
             if (!client.closed) client.sendRawFrame(errBuf);
           }
           topic.pendingClients.clear();
@@ -712,29 +950,48 @@ export class EdgeRelay {
   }
 
   private _onUpstreamFrame(topic: FanoutTopic, detail: unknown): void {
+    // Never broadcast or cache frames on unconfirmed topics.
+    if (!topic.confirmed) return;
+
     const now = performance.now();
 
-    // Materialize hot shared market state in RAM for sub-ms `POST /info` responses.
-    if (
-      topic.channel === "allMids" &&
-      topic.subscription.dex === undefined &&
-      typeof detail === "object" &&
-      detail !== null
-    ) {
-      const mids = (detail as { mids?: unknown }).mids;
-      if (mids !== undefined && typeof mids === "object" && mids !== null) {
-        this._ramMids = { json: JSON.stringify(mids), updatedAt: now };
+    // Validate per-frame discriminators against topic.subscription to prevent cross-topic
+    // RAM cache and stream poisoning when upstream channels share bare or coin-only routes.
+    if (topic.channel === "allMids") {
+      if (typeof detail !== "object" || detail === null) return;
+      const frameDex = (detail as { dex?: unknown }).dex || undefined;
+      const topicDex = topic.subscription.dex || undefined;
+      if (frameDex !== topicDex) return;
+
+      if (topicDex === undefined) {
+        const mids = (detail as { mids?: unknown }).mids;
+        if (mids !== undefined && typeof mids === "object" && mids !== null) {
+          this._ramMids = { json: JSON.stringify(mids), updatedAt: now };
+        }
       }
-    } else if (
-      topic.channel === "l2Book" &&
-      (topic.subscription.nSigFigs === undefined || topic.subscription.nSigFigs === null) &&
-      (topic.subscription.mantissa === undefined || topic.subscription.mantissa === null) &&
-      !topic.subscription.fast &&
-      typeof topic.subscription.coin === "string"
-    ) {
-      const frame = detail as { time?: number; coin?: string };
-      if (frame?.coin === topic.subscription.coin && typeof frame.time === "number" && this._fresh(frame.time)) {
-        this._ramBooks.set(topic.subscription.coin, { json: JSON.stringify(detail), updatedAt: now, time: frame.time });
+    } else if (topic.channel === "l2Book") {
+      if (typeof detail !== "object" || detail === null) return;
+      const frame = detail as { time?: unknown; coin?: unknown; spread?: unknown; fast?: unknown };
+      if (frame.coin !== topic.subscription.coin) return;
+      if ((frame.spread !== undefined) !== (topic.subscription.nSigFigs != null)) return;
+      if (Boolean(frame.fast) !== Boolean(topic.subscription.fast)) return;
+
+      if (
+        (topic.subscription.nSigFigs === undefined || topic.subscription.nSigFigs === null) &&
+        (topic.subscription.mantissa === undefined || topic.subscription.mantissa === null) &&
+        !topic.subscription.fast &&
+        typeof topic.subscription.coin === "string" &&
+        typeof frame.time === "number" &&
+        this._fresh(frame.time)
+      ) {
+        const prev = this._ramBooks.get(topic.subscription.coin);
+        if (prev === undefined || frame.time > prev.time) {
+          this._ramBooks.set(topic.subscription.coin, {
+            json: JSON.stringify(detail),
+            updatedAt: now,
+            time: frame.time,
+          });
+        }
       }
     }
 
@@ -746,20 +1003,52 @@ export class EdgeRelay {
       topic.lastFrameBuf = encoded;
     }
 
-    for (const client of topic.clients) {
-      if (!client.closed) {
-        client.sendRawFrame(encoded);
-        this._wsFramesBroadcast++;
+    for (const client of [...topic.clients]) {
+      if (client.closed) {
+        this._detachClientFromTopic(client, topic);
+        continue;
       }
+      if (client.socket.writableLength > this._maxSlowConsumerBytes) {
+        client.forceDestroy();
+        this._handleWsClose(client);
+        continue;
+      }
+      client.sendRawFrame(encoded);
+      this._wsFramesBroadcast++;
     }
   }
 
   private async _subscribeClient(conn: LoopbackWsConnection, subscription: Record<string, unknown>): Promise<void> {
+    const validationErr = validatePublicSubscription(subscription);
+    if (validationErr !== undefined) {
+      conn.sendText(JSON.stringify({ channel: "error", data: validationErr }));
+      return;
+    }
+
+    const clientTopics = this._clientTopics.get(conn);
+    if (clientTopics === undefined || conn.closed) return;
+
+    const key = canonicalJson(subscription);
+    const existing = this._topics.get(key);
+    if (existing !== undefined && (existing.clients.has(conn) || existing.pendingClients.has(conn))) {
+      if (existing.confirmed) conn.sendRawFrame(existing.confirmFrame);
+      return;
+    }
+    if (clientTopics.size >= this._maxSubscriptionsPerClient) {
+      conn.sendText(
+        JSON.stringify({
+          channel: "error",
+          data: `Subscription limit (${this._maxSubscriptionsPerClient}) exceeded`,
+        }),
+      );
+      return;
+    }
+
     const topic = this._getOrCreateTopic(subscription, false);
-    topic.clients.add(conn);
-    this._clientTopics.get(conn)?.add(topic);
+    clientTopics.add(topic);
 
     if (topic.confirmed) {
+      topic.clients.add(conn);
       // Zero upstream RTT: confirm immediately and replay the latest warm snapshot if present.
       conn.sendRawFrame(topic.confirmFrame);
       if (topic.lastFrameBuf !== undefined && performance.now() <= (topic.replayUntil ?? 0))
@@ -795,7 +1084,7 @@ export class EdgeRelay {
     topic.clients.delete(conn);
     topic.pendingClients.delete(conn);
     this._clientTopics.get(conn)?.delete(topic);
-    if (topic.clients.size === 0 && !topic.pinned) {
+    if (topic.clients.size === 0 && topic.pendingClients.size === 0 && !topic.pinned) {
       this._topics.delete(topic.key);
       if (topic.upstreamHandle !== undefined) {
         void topic.upstreamHandle.unsubscribe().catch(() => {});
@@ -856,17 +1145,27 @@ async function main(): Promise<void> {
     wsUrl: isTestnet ? "wss://api.hyperliquid-testnet.xyz/ws" : "wss://api.hyperliquid.xyz/ws",
   });
 
+  const relayToken = process.env.HL_RELAY_TOKEN;
+  if (!relayToken) {
+    throw new Error("Set HL_RELAY_TOKEN");
+  }
+  const allowedOrigins = process.env.HL_RELAY_ALLOWED_ORIGINS?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   const relay = await createEdgeRelay({
     host: values.host,
     port: Number(values.port),
     isTestnet,
     upstreams,
+    authToken: relayToken,
+    allowedOrigins,
     cacheTtlMs: Number(values["cache-ttl"]),
     exchangePolicy: values["exchange-policy"] === "race" ? "race" : "primary",
   });
 
   console.log(`Hyperliquid Edge Relay listening on ${relay.httpUrl} (WS: ${relay.wsUrl})`);
-  console.log(`Upstreams: ${upstreams.map((u) => `${u.name} (${new URL(u.apiUrl).origin})`).join(", ")}`);
+  console.log(`Upstreams: ${upstreams.map((u) => `${u.name} (${redactUrl(u.apiUrl)})`).join(", ")}`);
   console.log(`Metrics: ${relay.httpUrl}/metrics  |  Health: ${relay.httpUrl}/health`);
 
   const shutdown = (): void => {

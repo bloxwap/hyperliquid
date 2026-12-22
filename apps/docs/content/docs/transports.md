@@ -1,4 +1,5 @@
 ---
+
 title: Connect to Hyperliquid
 description: Configure HTTP and WebSocket transports, rate limits, retries, and connection lifecycle.
 ---
@@ -130,13 +131,13 @@ const mainnet = sharedHttpRateLimiter("https://api.hyperliquid.xyz");
 
 The limiter bills the documented weights:
 
-| Request                                                                                                             | Weight                                                                                |
-| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `info`: `l2Book`, `allMids`, `clearinghouseState`, `orderStatus`, `spotClearinghouseState`, `exchangeStatus`        | 2                                                                                     |
-| `info`: any other documented request                                                                                | 20                                                                                    |
-| `info`: `userRole`                                                                                                  | 60                                                                                    |
-| `explorer`                                                                                                          | 40                                                                                    |
-| `exchange`                                                                                                          | `1 + floor(batchLength / 40)`                                                         |
+| Request                                                                                                      | Weight                        |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| `info`: `l2Book`, `allMids`, `clearinghouseState`, `orderStatus`, `spotClearinghouseState`, `exchangeStatus` | 2                             |
+| `info`: any other documented request                                                                         | 20                            |
+| `info`: `userRole`                                                                                           | 60                            |
+| `explorer`                                                                                                   | 40                            |
+| `exchange`                                                                                                   | `1 + floor(batchLength / 40)` |
 
 The exchange batch length is the longest array found anywhere in the action at any depth, unwrapping multi-sig
 actions (the batch lives inside `action.payload.action`; the wrapper's `signatures` array is auth material, never
@@ -396,7 +397,7 @@ Pacing only ever delays `subscribe` and `unsubscribe` frames. **`post` requests 
 SDK's default ordered dispatch policy fixes an exchange action's wire order by reaching the socket synchronously (the
 exchange itself only requires each nonce to be unused and within the signer's 100-highest window; see
 [bounded dispatch](clients.md#bounded-dispatch-for-remote-signing)), and delaying the keep-alive watchdog is how a
-half-open connection goes unnoticed. Both still *debit* the budget, so a
+half-open connection goes unnoticed. Both still _debit_ the budget, so a
 burst of orders correctly slows subscription traffic rather than silently overrunning the shared limit.
 
 To opt out of pacing — or to resize the bucket — pass your own `quota`; constructed without `rateLimit`, it keeps the

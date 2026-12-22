@@ -1,4 +1,5 @@
 ---
+
 title: Browser wallets
 description: Connect browser wallets to ExchangeClient and understand signature prompts.
 ---
@@ -16,7 +17,7 @@ import { ExchangeClient, HttpTransport } from "@bloxwap/hyperliquid";
 import { createWalletClient, custom } from "viem";
 import { arbitrum } from "viem/chains";
 
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const wallet = createWalletClient({ account, chain: arbitrum, transport: custom(window.ethereum!) });
 
 const transport = new HttpTransport();
@@ -40,7 +41,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { arbitrum } from "viem/chains";
 
 // Browser wallet (MetaMask, etc.)
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const wallet = createWalletClient({ account, chain: arbitrum, transport: custom(window.ethereum!) });
 
 const transport = new HttpTransport();
@@ -58,5 +59,10 @@ await client.approveAgent({
 
 // 2. Trade with agent (no popups)
 const agentClient = new ExchangeClient({ transport, wallet: agentSigner });
-await agentClient.order({ orders: [/* ... */], grouping: "na" });
+await agentClient.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```

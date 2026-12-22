@@ -22,8 +22,7 @@ concurrency:
   group: tests_rust-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   test:
@@ -46,9 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-            export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1; then
+            echo "Rust toolchain is missing on pre-provisioned rust-native runner" >&2
+            exit 1
           fi
           rustup component add clippy
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"

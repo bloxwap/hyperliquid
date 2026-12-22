@@ -32,17 +32,11 @@ export type UrlProvider = string | URL | (() => string | URL | Promise<string | 
 
 /** Subprotocol(s) or factory function that returns subprotocol(s) for the WebSocket connection (sync or async). */
 export type ProtocolsProvider =
-  | string
-  | string[]
-  | undefined
-  | (() => string | string[] | undefined | Promise<string | string[] | undefined>);
+  string | string[] | undefined | (() => string | string[] | undefined | Promise<string | string[] | undefined>);
 
 /** Error code indicating the type of reconnection failure. */
 export type ReconnectingWebSocketErrorCode =
-  | "RECONNECTION_LIMIT"
-  | "RECONNECTION_DECLINED"
-  | "TERMINATED_BY_USER"
-  | "UNKNOWN_ERROR";
+  "RECONNECTION_LIMIT" | "RECONNECTION_DECLINED" | "TERMINATED_BY_USER" | "UNKNOWN_ERROR";
 
 /** Configuration options for the {@linkcode ReconnectingWebSocket}. */
 export interface ReconnectingWebSocketOptions {

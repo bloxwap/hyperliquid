@@ -128,8 +128,7 @@ export interface ExchangeMultiSigConfig<T extends IRequestTransport = IRequestTr
 
 /** Union type for all Exchange API configurations. */
 export type ExchangeConfig<T extends IRequestTransport = IRequestTransport> =
-  | ExchangeSingleWalletConfig<T>
-  | ExchangeMultiSigConfig<T>;
+  ExchangeSingleWalletConfig<T> | ExchangeMultiSigConfig<T>;
 
 // ============================================================
 // Options

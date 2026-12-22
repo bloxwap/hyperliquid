@@ -1,4 +1,5 @@
 ---
+
 title: Introduction
 description: Install the Hyperliquid TypeScript or Rust SDK and start reading market data, trading, and subscribing to updates.
 ---
@@ -125,14 +126,16 @@ const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, wallet });
 
 await client.order({
-  orders: [{
-    a: 0,
-    b: true,
-    p: "50000",
-    s: "0.01",
-    r: false,
-    t: { limit: { tif: "Gtc" } },
-  }],
+  orders: [
+    {
+      a: 0,
+      b: true,
+      p: "50000",
+      s: "0.01",
+      r: false,
+      t: { limit: { tif: "Gtc" } },
+    },
+  ],
   grouping: "na",
 });
 ```

@@ -2,6 +2,34 @@
 
 All notable changes to `bloxwap-hyperliquid` (Rust SDK) are documented in this file.
 
+## 0.15.1 - 2026-12-22
+
+No breaking changes. Security hardening, `#![forbid(unsafe_code)]`, and dependency updates.
+
+### Security
+
+- **Eliminated `unsafe` code (`#![forbid(unsafe_code)]`)**: Replaced the unsound `as_bytes_mut()` mutation in
+  `DecimalParts::round_prefix_half_even` and `symbol_converter::round_to_tick` with 100% safe UTF-8 operations, added
+  validating `DecimalParts::new`, and enabled `#![forbid(unsafe_code)]` crate-wide.
+- **Raw-DEFLATE decompression bomb cap**: Enforced a 16 MiB `MAX_DECOMPRESSED_BYTES` ceiling in both
+  `transport::websocket::decompress` and `SubscriptionClient`'s shared decompressor.
+- **HTTP redirect SSRF & response bounds**: Configured `reqwest::redirect::Policy::none()` in `HttpTransport` and
+  streamed HTTP bodies with a configurable `max_response_bytes` limit (default 32 MiB; 16 KiB on error responses) to
+  block redirects and transparent gzip bombs.
+- **Multi-WebSocket watermark hardening**: Bounded `l2Book`/`bbo` monotonic timestamps in `MultiWebSocketTransport`
+  against future clock-skew poisoning and non-finite/non-integer values.
+- **Scientific-notation DoS cap**: Added `MAX_FIXED_EXPONENT` (`±1000`) and `DecimalParts::try_to_fixed()`, preventing
+  unbounded allocations in `format_price`, `format_size`, and `SymbolConverter::round_price`.
+- **`submit_prepared` network parity**: Rejected cross-network (`is_testnet`) submission of prepared payloads.
+- **`NonceManager` & WebSocket sink write hardening**: Fixed the concurrent stale-prune nonce regression and entry-count
+  underflow race in `NonceManager::get_nonce`, replaced the unbounded WS outbound channel with a bounded queue, and
+  wrapped all `WebSocketTransport` sink writes/flushes in bounded timeouts.
+- **`hyperliquid rpc` proxy hardening**: Added `Host` validation (DNS rebinding), `Origin` validation (CSWSH/CSRF),
+  `Content-Type: application/json` enforcement, `fileSnapshot` blocking, upstream URL credential/query redaction,
+  connection concurrency limits, single total request read deadlines, and explicit `WebSocketConfig` size caps.
+- **Removed unmaintained `chrono` (`RUSTSEC-2026-0543`)**: Replaced `chrono` with zero-dependency UTC civil-calendar
+  helpers across `bloxwap-hyperliquid` and `packages/core-book`, clearing all `cargo audit` and `osv-scanner` advisories.
+
 ## 0.15.0 - 2026-12-22
 
 ### Changed

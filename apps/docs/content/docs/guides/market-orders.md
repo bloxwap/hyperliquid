@@ -1,4 +1,5 @@
 ---
+
 title: Market orders
 description: Place immediate-or-cancel orders with explicit slippage and valid price and size precision.
 ---
@@ -49,14 +50,16 @@ const szDecimals = converter.getSzDecimals(coin)!;
 
 // Place IoC order with aggressive price to ensure fill
 await exchange.order({
-  orders: [{
-    a: assetId,
-    b: isBuy,
-    p: formatPrice(price, szDecimals),
-    s: formatSize(size, szDecimals),
-    r: false,
-    t: { limit: { tif: "Ioc" } },
-  }],
+  orders: [
+    {
+      a: assetId,
+      b: isBuy,
+      p: formatPrice(price, szDecimals),
+      s: formatSize(size, szDecimals),
+      r: false,
+      t: { limit: { tif: "Ioc" } },
+    },
+  ],
   grouping: "na",
 });
 ```

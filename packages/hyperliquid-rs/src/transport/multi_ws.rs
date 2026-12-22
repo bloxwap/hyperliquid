@@ -260,7 +260,12 @@ impl SubscriptionTransport for MultiWebSocketTransport {
             last_frame_at: vec![0.0; count],
             active_index: None,
             race_filter: use_race.then(|| {
-                RaceFilter::new(channel.to_owned(), self.dedup_cache_size, self.dedup.clone())
+                RaceFilter::new(
+                    channel.to_owned(),
+                    self.dedup_cache_size,
+                    self.dedup.clone(),
+                    self.runtime.clone(),
+                )
             }),
             first_resolve_tx: Some(tx),
             failure_token: failure_token.clone(),
@@ -582,21 +587,33 @@ fn number_to_dedup_key(v: &Value) -> Option<DedupKey> {
     }
 }
 
+/// Maximum permitted future clock skew for `l2Book`/`bbo` monotonic timestamps (ms).
+const MAX_FUTURE_SKEW_MS: f64 = 1_000.0;
+/// Largest safe JS integer (`2^53 - 1`), matching TypeScript `Number.isSafeInteger`.
+const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
+
 struct RaceFilter {
     channel: String,
     cache_size: usize,
     custom_dedup: Option<FrameDedupFn>,
+    runtime: Arc<dyn Runtime>,
     last_monotonic: f64,
     seen_ids: Option<BoundedIdSet>,
     snapshot_delivered: bool,
 }
 
 impl RaceFilter {
-    fn new(channel: String, cache_size: usize, custom_dedup: Option<FrameDedupFn>) -> Self {
+    fn new(
+        channel: String,
+        cache_size: usize,
+        custom_dedup: Option<FrameDedupFn>,
+        runtime: Arc<dyn Runtime>,
+    ) -> Self {
         Self {
             channel,
             cache_size,
             custom_dedup,
+            runtime,
             last_monotonic: f64::NEG_INFINITY,
             seen_ids: None,
             snapshot_delivered: false,
@@ -614,7 +631,7 @@ impl RaceFilter {
             if let Some(token) = custom(&self.channel, &value) {
                 return match token {
                     FrameDedupToken::Monotonic(v) => {
-                        if v <= self.last_monotonic {
+                        if !v.is_finite() || v <= self.last_monotonic {
                             None
                         } else {
                             self.last_monotonic = v;
@@ -634,12 +651,16 @@ impl RaceFilter {
 
         match self.channel.as_str() {
             "l2Book" | "bbo" => {
-                if let Some(time) = value
-                    .as_object()
-                    .and_then(|o| o.get("time"))
-                    .and_then(Value::as_f64)
-                {
-                    if time <= self.last_monotonic {
+                if let Some(time_val) = value.as_object().and_then(|o| o.get("time")) {
+                    let time = time_val.as_f64()?;
+                    let max_allowed = (self.runtime.now_ms() as f64) + MAX_FUTURE_SKEW_MS;
+                    if !time.is_finite()
+                        || time < 0.0
+                        || time.fract() != 0.0
+                        || time > MAX_SAFE_INT_F64
+                        || time > max_allowed
+                        || time <= self.last_monotonic
+                    {
                         return None;
                     }
                     self.last_monotonic = time;

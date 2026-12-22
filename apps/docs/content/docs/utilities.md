@@ -1,4 +1,5 @@
 ---
+
 title: Utilities
 description: Format valid prices and sizes and resolve Hyperliquid asset IDs with SymbolConverter.
 ---
@@ -31,8 +32,8 @@ Use `formatPrice` — it applies both rules with exact decimal arithmetic, so ar
 ```ts
 import { formatPrice } from "@bloxwap/hyperliquid/utils";
 
-formatPrice("97123.456789", 0);            // "97123"       — perp, szDecimals=0
-formatPrice("1.23456789", 5);              // "1.2"         — perp, szDecimals=5
+formatPrice("97123.456789", 0); // "97123"       — perp, szDecimals=0
+formatPrice("1.23456789", 5); // "1.2"         — perp, szDecimals=5
 formatPrice("0.0000123456789", 0, "spot"); // "0.00001234"  — spot, 8-decimal ceiling
 ```
 
@@ -61,9 +62,9 @@ The lot-size rule is the simpler of the two: an order's size may not carry more 
 ```ts
 import { formatSize } from "@bloxwap/hyperliquid/utils";
 
-formatSize("1.23456789", 5);  // "1.23456"
+formatSize("1.23456789", 5); // "1.23456"
 formatSize("0.123456789", 2); // "0.12"
-formatSize("100", 0);         // "100"
+formatSize("100", 0); // "100"
 ```
 
 > [!WARNING]
@@ -84,10 +85,10 @@ never emit scientific notation.
 ```ts
 import { floatToWire } from "@bloxwap/hyperliquid/utils";
 
-floatToWire(1e-8);                // "0.00000001"
-floatToWire(1e20);                // "100000000000000000000"
+floatToWire(1e-8); // "0.00000001"
+floatToWire(1e20); // "100000000000000000000"
 floatToWire(0.30000000000000004); // "0.3"
-floatToWire(0.000012345678);      // throws FormatError — rounding would change the value
+floatToWire(0.000012345678); // throws FormatError — rounding would change the value
 ```
 
 Unlike `formatPrice`/`formatSize` (which truncate and throw on zero), `floatToWire` rounds, accepts zero and negative
@@ -132,9 +133,9 @@ for the common case.
 `getAssetId` takes the symbol in whichever format its market uses:
 
 ```ts
-converter.getAssetId("BTC");       // 0       — perpetual
+converter.getAssetId("BTC"); // 0       — perpetual
 converter.getAssetId("HYPE/USDC"); // 10107   — spot market
-converter.getAssetId("test:ABC");  // 110000  — builder DEX (if enabled)
+converter.getAssetId("test:ABC"); // 110000  — builder DEX (if enabled)
 converter.getAssetId("btc-above-61720-yes-jun-08-0600"); // 100002200 — outcome market
 ```
 
@@ -172,11 +173,11 @@ guarantee.
 
 ### Round a price to a valid tick
 
-`formatPrice` always truncates. When the rounding *direction* matters — a maker order that must not cross the spread,
+`formatPrice` always truncates. When the rounding _direction_ matters — a maker order that must not cross the spread,
 or a taker order that should — use `roundPrice`, which picks the direction from the order side:
 
 ```ts
-converter.roundPrice("BTC", "buy", "97123.456");  // "97123" — never pays more than requested
+converter.roundPrice("BTC", "buy", "97123.456"); // "97123" — never pays more than requested
 converter.roundPrice("BTC", "sell", "97123.456"); // "97124" — never sells for less than requested
 converter.roundPrice("BTC", "buy", "97123.456", { aggressive: true }); // "97124" — taker: flips both directions
 ```
@@ -190,7 +191,7 @@ arithmetic — no floating-point artifacts.
 argument matters):
 
 ```ts
-converter.getTickSize("BTC", "97123.4");      // "1"          — perp, szDecimals=5
+converter.getTickSize("BTC", "97123.4"); // "1"          — perp, szDecimals=5
 converter.getTickSize("PURR/USDC", "0.0001"); // "0.00000001" — spot, 8-decimal ceiling
 ```
 
@@ -201,7 +202,7 @@ whole integers:
 
 ```ts
 converter.getTickSize("btc-above-64570-yes-jul-27-0300", "0.56667"); // "0.00001"  — tick 1e-5 at this magnitude
-converter.getTickSize("btc-above-64570-yes-jul-27-0300", "0.05");    // "0.000001" — finer below 0.1
+converter.getTickSize("btc-above-64570-yes-jul-27-0300", "0.05"); // "0.000001" — finer below 0.1
 converter.getTickSize("btc-above-64570-yes-jul-27-0300", "0.00001"); // "0.00000001" — clamped by the 8-decimal ceiling
 converter.roundPrice("btc-above-64570-yes-jul-27-0300", "buy", "0.56667"); // "0.56667" — already on the grid
 ```
@@ -227,7 +228,7 @@ Round-trip back to the symbol with `getSymbolBySpotPairId`, useful when you rece
 human-readable label:
 
 ```ts
-converter.getSymbolBySpotPairId("@107");      // "HYPE/USDC"
+converter.getSymbolBySpotPairId("@107"); // "HYPE/USDC"
 converter.getSymbolBySpotPairId("PURR/USDC"); // "PURR/USDC"
 ```
 
@@ -275,7 +276,7 @@ const converter = await SymbolConverter.create({
 Builder DEX assets use the `"DEX:ASSET"` naming convention:
 
 ```ts
-converter.getAssetId("test:ABC");    // 110000
+converter.getAssetId("test:ABC"); // 110000
 converter.getSzDecimals("test:ABC"); // 0
 ```
 
@@ -314,14 +315,16 @@ const assetId = converter.getAssetId(coin)!;
 const szDecimals = converter.getSzDecimals(coin)!;
 
 await client.order({
-  orders: [{
-    a: assetId,                           // "BTC" → 0
-    b: true,
-    p: formatPrice(rawPrice, szDecimals), // "97123.456789" → "97123"
-    s: formatSize(rawSize, szDecimals),   // "0.00123456789" → "0.00123"
-    r: false,
-    t: { limit: { tif: "Gtc" } },
-  }],
+  orders: [
+    {
+      a: assetId, // "BTC" → 0
+      b: true,
+      p: formatPrice(rawPrice, szDecimals), // "97123.456789" → "97123"
+      s: formatSize(rawSize, szDecimals), // "0.00123456789" → "0.00123"
+      r: false,
+      t: { limit: { tif: "Gtc" } },
+    },
+  ],
   grouping: "na",
 });
 ```

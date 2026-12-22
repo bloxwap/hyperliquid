@@ -86,12 +86,7 @@ export interface JsonSchema {
 
 /** Types of coverage issues that can be detected. */
 export type IssueType =
-  | "BRANCH_UNCOVERED"
-  | "VALUE_UNCOVERED"
-  | "ARRAY_EMPTY"
-  | "NULL_UNCOVERED"
-  | "DEFINED_UNCOVERED"
-  | "MISSING_UNCOVERED";
+  "BRANCH_UNCOVERED" | "VALUE_UNCOVERED" | "ARRAY_EMPTY" | "NULL_UNCOVERED" | "DEFINED_UNCOVERED" | "MISSING_UNCOVERED";
 
 /** A single coverage issue found during schema validation. */
 export interface CoverageIssue {

@@ -993,6 +993,13 @@ impl ExchangeClient {
         prepared: &PreparedExchangeRequest,
         cancel: impl Into<Option<CancellationToken>>,
     ) -> Result<Value> {
+        if prepared.signing_key.is_some()
+            && prepared.is_testnet != self.config.transport.is_testnet()
+        {
+            return Err(HyperliquidError::general(
+                "submitPrepared: network mismatch; payload was prepared for a different network (mainnet vs testnet)",
+            ));
+        }
         if needs_detached_check(self.config.dispatch_policy) {
             let key = match &prepared.signing_key {
                 Some(k) => k.clone(),

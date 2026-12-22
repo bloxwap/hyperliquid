@@ -11,9 +11,11 @@ use crate::transport::network::{
 use crate::transport::rate_limiter::{request_weight, response_surcharge, TokenBucketRateLimiter};
 use crate::transport::redact::{redact_signature_in_place, UNSERIALIZABLE_REQUEST};
 use crate::transport::runtime::{Runtime, SystemRuntime};
+use crate::utils::time::{
+    days_from_civil, utc_timestamp_ms, utc_year_from_timestamp_ms, weekday_from_days,
+};
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Weekday};
 use http::header::{HeaderMap, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -26,6 +28,10 @@ use url::Url;
 
 /// Maximum characters included from a raw error response body before truncation.
 const MAX_ERROR_BODY_CHARS: usize = 1024;
+/// Default maximum byte length buffered for 2xx JSON response bodies (32 MiB).
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum byte length buffered for non-2xx / non-JSON error responses (16 KiB).
+const MAX_ERROR_RESPONSE_BYTES: usize = 16 * 1024;
 
 /// Configuration for automatic retry on HTTP `429 Too Many Requests`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +82,10 @@ pub struct HttpTransportOptions {
     pub headers: HeaderMap,
     /// Clock and jitter source (defaults to [`SystemRuntime::shared`]).
     pub runtime: Option<Arc<dyn Runtime>>,
+    /// Maximum decompressed response body size in bytes for 2xx JSON responses.
+    ///
+    /// Default: `32 MiB` ([`DEFAULT_MAX_RESPONSE_BYTES`]).
+    pub max_response_bytes: usize,
     /// Optional pre-configured [`reqwest::Client`] (reuses caller's pool/TLS settings).
     pub client: Option<Client>,
 }
@@ -92,6 +102,7 @@ impl Default for HttpTransportOptions {
             retry_on_rate_limit: None,
             headers: HeaderMap::new(),
             runtime: None,
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             client: None,
         }
     }
@@ -108,6 +119,7 @@ impl fmt::Debug for HttpTransportOptions {
             .field("rate_limit", &self.rate_limit)
             .field("retry_on_rate_limit", &self.retry_on_rate_limit)
             .field("headers", &self.headers)
+            .field("max_response_bytes", &self.max_response_bytes)
             .field("has_custom_runtime", &self.runtime.is_some())
             .field("has_custom_client", &self.client.is_some())
             .finish()
@@ -125,6 +137,7 @@ pub struct HttpTransport {
     retry_on_rate_limit: Option<HttpRateLimitRetryOptions>,
     headers: HeaderMap,
     runtime: Arc<dyn Runtime>,
+    max_response_bytes: usize,
     client: Client,
     info_url: OnceLock<std::result::Result<Url, String>>,
     exchange_url: OnceLock<std::result::Result<Url, String>>,
@@ -162,6 +175,11 @@ impl HttpTransport {
                 )));
             }
         }
+        if options.max_response_bytes == 0 {
+            return Err(HyperliquidError::validation(
+                "HttpTransport: max_response_bytes must be positive",
+            ));
+        }
 
         let api_url = options.api_url.unwrap_or_else(|| {
             if is_testnet {
@@ -181,6 +199,7 @@ impl HttpTransport {
         let client = match options.client {
             Some(c) => c,
             None => Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .pool_idle_timeout(Duration::from_secs(90))
                 .tcp_nodelay(true)
                 .build()
@@ -199,6 +218,7 @@ impl HttpTransport {
             retry_on_rate_limit: options.retry_on_rate_limit,
             headers: options.headers,
             runtime: options.runtime.unwrap_or_else(SystemRuntime::shared),
+            max_response_bytes: options.max_response_bytes,
             client,
             info_url: OnceLock::new(),
             exchange_url: OnceLock::new(),
@@ -302,8 +322,8 @@ impl HttpTransport {
             }
         };
 
-        // Drain empty HEAD body so keep-alive connection returns cleanly to the pool.
-        let _ = race_cancel_timeout(resp.bytes(), deadline, cancel.as_ref()).await;
+        // Drain bounded HEAD body so keep-alive connection returns cleanly to the pool without OOM risk.
+        let _ = read_body_bounded(resp, MAX_ERROR_RESPONSE_BYTES, true, deadline, cancel.as_ref()).await;
         Ok(())
     }
 
@@ -435,14 +455,21 @@ impl HttpTransport {
                 .map(str::to_owned);
 
             if !status.is_success() || !content_type_is_json {
-                // Drain the body so keep-alive connections return cleanly to the pool.
-                let body_text =
-                    match race_cancel_timeout(response.text(), deadline, cancel.as_ref()).await {
-                        RaceOutcome::Aborted => return Err(abort_err(&body)),
-                        RaceOutcome::TimedOut => return Err(timeout_err(&body)),
-                        RaceOutcome::Done(Ok(t)) => Some(t),
-                        RaceOutcome::Done(Err(_)) => None,
-                    };
+                // Drain a bounded error body so keep-alive connections stay healthy without buffering bombs.
+                let body_text = match read_body_bounded(
+                    response,
+                    MAX_ERROR_RESPONSE_BYTES,
+                    true,
+                    deadline,
+                    cancel.as_ref(),
+                )
+                .await
+                {
+                    BoundedReadOutcome::Aborted => return Err(abort_err(&body)),
+                    BoundedReadOutcome::TimedOut => return Err(timeout_err(&body)),
+                    BoundedReadOutcome::Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                    BoundedReadOutcome::LimitExceeded | BoundedReadOutcome::Err(_) => None,
+                };
 
                 if status.as_u16() == 429 {
                     if let Some(retry) = retry_cfg {
@@ -507,12 +534,33 @@ impl HttpTransport {
                 });
             }
 
-            // --- Read and parse 2xx application/json body ---
-            let raw_bytes = match race_cancel_timeout(response.bytes(), deadline, cancel.as_ref()).await {
-                RaceOutcome::Aborted => return Err(abort_err(&body)),
-                RaceOutcome::TimedOut => return Err(timeout_err(&body)),
-                RaceOutcome::Done(Ok(b)) => b,
-                RaceOutcome::Done(Err(err)) => {
+            // --- Read and parse 2xx application/json body with strict byte cap ---
+            let raw_bytes = match read_body_bounded(
+                response,
+                self.max_response_bytes,
+                false,
+                deadline,
+                cancel.as_ref(),
+            )
+            .await
+            {
+                BoundedReadOutcome::Aborted => return Err(abort_err(&body)),
+                BoundedReadOutcome::TimedOut => return Err(timeout_err(&body)),
+                BoundedReadOutcome::LimitExceeded => {
+                    let detail = format!(
+                        "Response body exceeds maximum allowed size of {} bytes",
+                        self.max_response_bytes
+                    );
+                    let message = format_http_error_message(status, Some(&detail));
+                    return Err(HyperliquidError::HttpRequest {
+                        message,
+                        status: Some(status.as_u16()),
+                        detail: Some(detail),
+                        request: Some(error_request_snapshot(&body, payload_for_billing)),
+                    });
+                }
+                BoundedReadOutcome::Ok(b) => b,
+                BoundedReadOutcome::Err(err) => {
                     return Err(HyperliquidError::HttpRequest {
                         message: format!("Unknown HTTP request error: {err}"),
                         status: None,
@@ -763,7 +811,7 @@ fn parse_http_date(value: &str, now_ms: i64) -> Option<i64> {
             let month = parse_month(&rest[3..6])?;
             let yy = parse_2_digits(&rb[7..9])? as i32;
             let (hour, minute, second) = parse_hms(&rb[10..18])?;
-            let current_year = DateTime::from_timestamp_millis(now_ms)?.year();
+            let current_year = utc_year_from_timestamp_ms(now_ms);
             let mut year = (current_year / 100) * 100 + yy;
             if year > current_year + 50 {
                 year -= 100;
@@ -776,7 +824,7 @@ fn parse_http_date(value: &str, now_ms: i64) -> Option<i64> {
 }
 
 fn build_validated_date(
-    expected_weekday: Weekday,
+    expected_weekday: u8,
     year: i32,
     month: u32,
     day: u32,
@@ -790,36 +838,35 @@ fn build_validated_date(
     if second == 60 {
         second = 59; // leap-second marker -> final second of the same minute
     }
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
-    if date.weekday() != expected_weekday {
+    let days = days_from_civil(year as i64, month, day)?;
+    if weekday_from_days(days) != expected_weekday {
         return None;
     }
-    let time = NaiveTime::from_hms_opt(hour, minute, second)?;
-    Some(date.and_time(time).and_utc().timestamp_millis())
+    utc_timestamp_ms(year, month, day, hour, minute, second, 0)
 }
 
-fn parse_short_weekday(s: &str) -> Option<Weekday> {
+fn parse_short_weekday(s: &str) -> Option<u8> {
     match s {
-        "Mon" => Some(Weekday::Mon),
-        "Tue" => Some(Weekday::Tue),
-        "Wed" => Some(Weekday::Wed),
-        "Thu" => Some(Weekday::Thu),
-        "Fri" => Some(Weekday::Fri),
-        "Sat" => Some(Weekday::Sat),
-        "Sun" => Some(Weekday::Sun),
+        "Sun" => Some(0),
+        "Mon" => Some(1),
+        "Tue" => Some(2),
+        "Wed" => Some(3),
+        "Thu" => Some(4),
+        "Fri" => Some(5),
+        "Sat" => Some(6),
         _ => None,
     }
 }
 
-fn parse_long_weekday(s: &str) -> Option<Weekday> {
+fn parse_long_weekday(s: &str) -> Option<u8> {
     match s {
-        "Monday" => Some(Weekday::Mon),
-        "Tuesday" => Some(Weekday::Tue),
-        "Wednesday" => Some(Weekday::Wed),
-        "Thursday" => Some(Weekday::Thu),
-        "Friday" => Some(Weekday::Fri),
-        "Saturday" => Some(Weekday::Sat),
-        "Sunday" => Some(Weekday::Sun),
+        "Sunday" => Some(0),
+        "Monday" => Some(1),
+        "Tuesday" => Some(2),
+        "Wednesday" => Some(3),
+        "Thursday" => Some(4),
+        "Friday" => Some(5),
+        "Saturday" => Some(6),
         _ => None,
     }
 }
@@ -884,6 +931,60 @@ fn parse_hms(b: &[u8]) -> Option<(u32, u32, u32)> {
         ))
     } else {
         None
+    }
+}
+
+// =============================================================================
+// Bounded streaming body reader
+// =============================================================================
+
+enum BoundedReadOutcome {
+    Ok(Bytes),
+    LimitExceeded,
+    Aborted,
+    TimedOut,
+    Err(reqwest::Error),
+}
+
+async fn read_body_bounded(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    truncate_on_limit: bool,
+    deadline: Option<tokio::time::Instant>,
+    cancel: Option<&CancellationToken>,
+) -> BoundedReadOutcome {
+    if !truncate_on_limit {
+        if let Some(len) = response.content_length() {
+            if len > max_bytes as u64 {
+                return BoundedReadOutcome::LimitExceeded;
+            }
+        }
+    }
+
+    let initial_cap = response
+        .content_length()
+        .map(|n| (n as usize).min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+
+    loop {
+        match race_cancel_timeout(response.chunk(), deadline, cancel).await {
+            RaceOutcome::Aborted => return BoundedReadOutcome::Aborted,
+            RaceOutcome::TimedOut => return BoundedReadOutcome::TimedOut,
+            RaceOutcome::Done(Err(err)) => return BoundedReadOutcome::Err(err),
+            RaceOutcome::Done(Ok(None)) => return BoundedReadOutcome::Ok(Bytes::from(buf)),
+            RaceOutcome::Done(Ok(Some(chunk))) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    if truncate_on_limit {
+                        let remaining = max_bytes.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..remaining]);
+                        return BoundedReadOutcome::Ok(Bytes::from(buf));
+                    }
+                    return BoundedReadOutcome::LimitExceeded;
+                }
+                buf.extend_from_slice(&chunk);
+            }
+        }
     }
 }
 
@@ -1019,12 +1120,7 @@ mod tests {
     #[test]
     fn parses_rfc9110_retry_after_forms_and_rejects_invalid() {
         // 1994-11-06T08:49:37Z in ms
-        let target_ms = NaiveDate::from_ymd_opt(1994, 11, 6)
-            .unwrap()
-            .and_hms_opt(8, 49, 37)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis();
+        let target_ms = utc_timestamp_ms(1994, 11, 6, 8, 49, 37, 0).unwrap();
         let now_ms = target_ms - 15_000;
 
         assert_eq!(parse_retry_after(" 120 ", now_ms), Some(120));
@@ -1043,12 +1139,7 @@ mod tests {
             Some(0)
         );
         // RFC 850 with 2-digit year relative to now_ms
-        let rfc850_now = NaiveDate::from_ymd_opt(2026, 1, 1)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis();
+        let rfc850_now = utc_timestamp_ms(2026, 1, 1, 0, 0, 0, 0).unwrap();
         // 2026-01-01 was Thursday; 10 seconds later
         assert_eq!(
             parse_retry_after("Thursday, 01-Jan-26 00:00:10 GMT", rfc850_now),

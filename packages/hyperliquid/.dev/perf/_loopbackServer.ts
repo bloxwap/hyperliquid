@@ -99,13 +99,25 @@ export class LoopbackWsConnection {
   private _blackholed = false;
   private _pending: Buffer = Buffer.alloc(0);
   private _fragChunks: Buffer[] = [];
+  private _fragBytes = 0;
   private _fragOpcode = 0;
+  private readonly _maxFrameBytes: number;
+  private readonly _maxMessageBytes: number;
   private readonly _onMessage: (text: string) => void;
 
-  constructor(id: number, socket: Socket, head: Buffer, onMessage: (text: string) => void, onClose: () => void) {
+  constructor(
+    id: number,
+    socket: Socket,
+    head: Buffer,
+    onMessage: (text: string) => void,
+    onClose: () => void,
+    limits?: { maxFrameBytes?: number; maxMessageBytes?: number },
+  ) {
     this.id = id;
     this.socket = socket;
     this._onMessage = onMessage;
+    this._maxFrameBytes = limits?.maxFrameBytes ?? 1024 * 1024;
+    this._maxMessageBytes = limits?.maxMessageBytes ?? 4 * 1024 * 1024;
 
     socket.setNoDelay(true);
     socket.on("data", (chunk: Buffer) => this._onData(chunk));
@@ -203,103 +215,154 @@ export class LoopbackWsConnection {
     if (!this.socket.destroyed) this.socket.destroy();
   }
 
+  private _failProtocol(code: number, reason: string): void {
+    if (this._closed || this.socket.destroyed) return;
+    this._closed = true;
+    this._pending = Buffer.alloc(0);
+    this._fragChunks = [];
+    this._fragBytes = 0;
+    this._fragOpcode = 0;
+    try {
+      this.socket.end(encodeWsCloseFrame(code, reason));
+    } catch {
+      this.socket.destroy();
+    }
+    this.socket.destroy();
+  }
+
   private _onData(chunk: Buffer): void {
     if (this._blackholed || this._closed) return;
-    const buf = this._pending.length === 0 ? chunk : Buffer.concat([this._pending, chunk]);
-    let pos = 0;
-
-    while (buf.length - pos >= 2) {
-      const b0 = buf[pos]!;
-      const b1 = buf[pos + 1]!;
-      const fin = (b0 & 0x80) !== 0;
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let payloadLen = b1 & 0x7f;
-      let headerLen = 2;
-
-      if (payloadLen === 126) {
-        if (buf.length - pos < 4) break;
-        payloadLen = buf.readUInt16BE(pos + 2);
-        headerLen = 4;
-      } else if (payloadLen === 127) {
-        if (buf.length - pos < 10) break;
-        payloadLen = Number(buf.readBigUInt64BE(pos + 2));
-        headerLen = 10;
-      }
-
-      const maskOffset = pos + headerLen;
-      if (masked) headerLen += 4;
-      const frameLen = headerLen + payloadLen;
-      if (buf.length - pos < frameLen) break;
-
-      const payloadStart = pos + headerLen;
-      let payload: Buffer;
-      if (masked) {
-        const m0 = buf[maskOffset]!;
-        const m1 = buf[maskOffset + 1]!;
-        const m2 = buf[maskOffset + 2]!;
-        const m3 = buf[maskOffset + 3]!;
-        payload = Buffer.allocUnsafe(payloadLen);
-        for (let i = 0; i < payloadLen; i++) {
-          const m = (i & 3) === 0 ? m0 : (i & 3) === 1 ? m1 : (i & 3) === 2 ? m2 : m3;
-          payload[i] = buf[payloadStart + i]! ^ m;
-        }
-      } else {
-        payload = buf.subarray(payloadStart, payloadStart + payloadLen);
-      }
-
-      pos += frameLen;
-
-      if (opcode === 0x8) {
-        // Close frame: echo close cleanly unless blackholed.
-        if (!this._blackholed && !this._closed) {
-          this._closed = true;
-          const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
-          try {
-            this.socket.end(encodeWsCloseFrame(code));
-          } catch {
-            this.socket.destroy();
-          }
-        }
+    try {
+      const maxPending = Math.max(this._maxMessageBytes * 2, this._maxFrameBytes + 14);
+      if (this._pending.length + chunk.length > maxPending) {
+        this._failProtocol(1009, "Frame buffer limit exceeded");
         return;
       }
-      if (opcode === 0x9) {
-        // Protocol-level Ping -> Pong.
-        this.sendRawFrame(encodeWsFrame(0xa, payload));
-        continue;
-      }
-      if (opcode === 0xa) {
-        continue;
-      }
+      const buf = this._pending.length === 0 ? chunk : Buffer.concat([this._pending, chunk]);
+      let pos = 0;
 
-      if (opcode === 0x1 || opcode === 0x2) {
-        if (fin && this._fragChunks.length === 0) {
-          this.receivedFrames++;
-          this._onMessage(payload.toString("utf8"));
+      while (buf.length - pos >= 2) {
+        const b0 = buf[pos]!;
+        const b1 = buf[pos + 1]!;
+        const fin = (b0 & 0x80) !== 0;
+        const opcode = b0 & 0x0f;
+        const masked = (b1 & 0x80) !== 0;
+        let payloadLen = b1 & 0x7f;
+        let headerLen = 2;
+
+        if (payloadLen === 126) {
+          if (buf.length - pos < 4) break;
+          payloadLen = buf.readUInt16BE(pos + 2);
+          headerLen = 4;
+        } else if (payloadLen === 127) {
+          if (buf.length - pos < 10) break;
+          const bigLen = buf.readBigUInt64BE(pos + 2);
+          if (bigLen > BigInt(this._maxFrameBytes)) {
+            this._failProtocol(1009, "Frame too large");
+            return;
+          }
+          payloadLen = Number(bigLen);
+          headerLen = 10;
+        }
+
+        if (payloadLen > this._maxFrameBytes) {
+          this._failProtocol(1009, "Frame too large");
+          return;
+        }
+
+        const maskOffset = pos + headerLen;
+        if (masked) headerLen += 4;
+        const frameLen = headerLen + payloadLen;
+        if (buf.length - pos < frameLen) break;
+
+        const payloadStart = pos + headerLen;
+        let payload: Buffer;
+        if (masked) {
+          const m0 = buf[maskOffset]!;
+          const m1 = buf[maskOffset + 1]!;
+          const m2 = buf[maskOffset + 2]!;
+          const m3 = buf[maskOffset + 3]!;
+          payload = Buffer.allocUnsafe(payloadLen);
+          for (let i = 0; i < payloadLen; i++) {
+            const m = (i & 3) === 0 ? m0 : (i & 3) === 1 ? m1 : (i & 3) === 2 ? m2 : m3;
+            payload[i] = buf[payloadStart + i]! ^ m;
+          }
         } else {
-          this._fragOpcode = opcode;
-          this._fragChunks = [payload];
+          payload = buf.subarray(payloadStart, payloadStart + payloadLen);
+        }
+
+        pos += frameLen;
+
+        if (opcode === 0x8) {
+          // Close frame: echo close cleanly unless blackholed.
+          if (!this._blackholed && !this._closed) {
+            this._closed = true;
+            const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
+            try {
+              this.socket.end(encodeWsCloseFrame(code));
+            } catch {
+              this.socket.destroy();
+            }
+          }
+          return;
+        }
+        if (opcode === 0x9) {
+          // Protocol-level Ping -> Pong.
+          this.sendRawFrame(encodeWsFrame(0xa, payload));
+          continue;
+        }
+        if (opcode === 0xa) {
+          continue;
+        }
+
+        if (opcode === 0x1 || opcode === 0x2) {
+          if (fin && this._fragChunks.length === 0) {
+            this.receivedFrames++;
+            this._onMessage(payload.toString("utf8"));
+          } else {
+            if (payload.length > this._maxMessageBytes) {
+              this._failProtocol(1009, "Message too large");
+              return;
+            }
+            this._fragOpcode = opcode;
+            this._fragChunks = [payload];
+            this._fragBytes = payload.length;
+            if (fin) {
+              const merged = Buffer.concat(this._fragChunks);
+              this._fragChunks = [];
+              this._fragBytes = 0;
+              this._fragOpcode = 0;
+              this.receivedFrames++;
+              this._onMessage(merged.toString("utf8"));
+            }
+          }
+        } else if (opcode === 0x0 && this._fragOpcode !== 0) {
+          if (this._fragBytes + payload.length > this._maxMessageBytes) {
+            this._failProtocol(1009, "Fragmented message too large");
+            return;
+          }
+          this._fragChunks.push(payload);
+          this._fragBytes += payload.length;
           if (fin) {
             const merged = Buffer.concat(this._fragChunks);
             this._fragChunks = [];
+            this._fragBytes = 0;
             this._fragOpcode = 0;
             this.receivedFrames++;
             this._onMessage(merged.toString("utf8"));
           }
         }
-      } else if (opcode === 0x0 && this._fragOpcode !== 0) {
-        this._fragChunks.push(payload);
-        if (fin) {
-          const merged = Buffer.concat(this._fragChunks);
-          this._fragChunks = [];
-          this._fragOpcode = 0;
-          this.receivedFrames++;
-          this._onMessage(merged.toString("utf8"));
-        }
       }
-    }
 
-    this._pending = pos === buf.length ? Buffer.alloc(0) : Buffer.from(buf.subarray(pos));
+      const remaining = buf.length - pos;
+      if (remaining > this._maxFrameBytes + 14) {
+        this._failProtocol(1009, "Pending frame exceeds limit");
+        return;
+      }
+      this._pending = remaining === 0 ? Buffer.alloc(0) : Buffer.from(buf.subarray(pos));
+    } catch {
+      this.forceDestroy();
+    }
   }
 }
 

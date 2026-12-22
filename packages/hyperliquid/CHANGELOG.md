@@ -2,6 +2,39 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.15.1 - 2026-12-22
+
+No breaking changes. Security hardening and dependency updates across the TypeScript and Rust SDKs.
+
+### Security
+
+- **Raw-DEFLATE decompression limits & async race fix**: Enforce a 16 MiB `MAX_DECOMPRESSED_BYTES` ceiling across both
+  native `node:zlib` and `DecompressionStream` raw-DEFLATE inflate paths, cap retained scratch buffers at 4 MiB, and
+  allocate owned buffers in the non-`Buffer` base64 decoder to prevent concurrent payload corruption.
+- **HTTP redirect SSRF & bounded response streaming**: Default `HttpTransport.request()` and `warmup()` to
+  `redirect: "error"` and stream HTTP response bodies with a configurable `maxResponseBytes` limit (default 32 MiB;
+  16 KiB on error responses) to prevent redirect SSRF and transparent gzip decompression bombs.
+- **Multi-WebSocket watermark hardening**: Reject future-skewed (`> now + 1000 ms`), negative, non-integer, or
+  non-finite timestamps on raced `l2Book`/`bbo` streams so a single malicious upstream cannot poison the shared
+  monotonic watermark.
+- **Scientific-notation allocation DoS**: Cap fixed-point decimal expansion in `toFixed` at `±1000` exponent magnitude
+  so extreme scientific-notation strings fail cleanly with `FormatError` in `formatPrice`, `formatSize`, and
+  `roundPrice`.
+- **HyperCore local node & regional relay hardening**: Enforce `NodeBookFeed.consume()`'s 1 MiB line limit incrementally
+  before parsing, snapshot `HyperCoreNodeTransport` payloads via JSON round-trip to prevent `toJSON`/getter/TOCTOU
+  bypasses of the `fileSnapshot` denylist, and add `maxClients` capping plus per-client exception isolation in
+  `RegionalBookRelay.publish()`.
+- **Network parity on `submitPrepared`**: Preserve signing context on `prepareRequest` payloads and enforce `isTestnet`
+  parity in `submitPrepared` so mainnet signed payloads cannot be submitted to testnet endpoints (and vice versa).
+- **EdgeRelay & CI/CD hardening**: Restrict `EdgeRelay` to an explicit public market-data channel allowlist, validate
+  per-frame discriminators on `allMids`/`l2Book` RAM caches, require bearer auth / strict Origin checks (removing
+  wildcard CORS), cap body/frame/client/subscription limits, remove `CODECOV_TOKEN` from CLI argv in CI, isolate
+  release builds onto ephemeral `ubuntu-24.04` runners, and add root `SECURITY.md`.
+- **Dependency updates**: Update `@noble/curves`, `@noble/hashes`, `valibot`, `hash-wasm`, and dev/docs packages to the
+  latest compatible versions.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.0...v0.15.1
+
 ## 0.15.0 - 2026-12-22
 
 No breaking changes.

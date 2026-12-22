@@ -161,6 +161,12 @@ export interface HttpTransportOptions {
    * Default: `https://rpc.hyperliquid.xyz` for mainnet, `https://rpc.hyperliquid-testnet.xyz` for testnet.
    */
   rpcUrl?: string | URL;
+  /**
+   * Maximum decompressed response body size in bytes for 2xx JSON responses.
+   *
+   * Default: `33_554_432` (32 MiB)
+   */
+  maxResponseBytes?: number;
   /** A custom {@link https://developer.mozilla.org/en-US/docs/Web/API/RequestInit | RequestInit} that is merged with a fetch request. */
   fetchOptions?: Omit<RequestInit, "body" | "method">;
 }
@@ -482,6 +488,10 @@ export class HttpRateLimitError extends HttpRequestError {
  */
 /** Shared default JSON headers object for empty `fetchOptions` (avoids per-request allocation). */
 const DEFAULT_JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json" };
+/** Default maximum byte length buffered for 2xx JSON response bodies (32 MiB). */
+const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+/** Maximum byte length buffered for non-2xx / non-JSON error responses (16 KiB). */
+const MAX_ERROR_RESPONSE_BYTES = 16 * 1024;
 
 export class HttpTransport implements IRequestTransport<"info" | "exchange" | "explorer"> {
   /**
@@ -535,6 +545,8 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
   private readonly _runtime: Runtime;
   /** The injected fetch; `undefined` calls the global `fetch` at request time (so late polyfills apply). */
   private readonly _fetch: ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined;
+  /** Maximum response body size in bytes for 2xx JSON responses. */
+  private readonly _maxResponseBytes: number;
 
   constructor(options?: HttpTransportOptions) {
     this._runtime = resolveRuntime(options?.runtime);
@@ -550,6 +562,13 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
     this.apiUrl = options?.apiUrl ?? (this.isTestnet ? TESTNET_API_URL : MAINNET_API_URL);
     this.rpcUrl = options?.rpcUrl ?? (this.isTestnet ? TESTNET_RPC_URL : MAINNET_RPC_URL);
     this.fetchOptions = options?.fetchOptions ?? {};
+    const maxResponseBytes = options?.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1) {
+      throw new RangeError(
+        `HttpTransport: maxResponseBytes must be a positive safe integer (got ${String(maxResponseBytes)})`,
+      );
+    }
+    this._maxResponseBytes = maxResponseBytes;
     this._rateLimit = resolveHttpRateLimit(options?.rateLimit, this.apiUrl, this._runtime);
     this._rateLimitFastPath =
       this._rateLimit !== null &&
@@ -686,6 +705,7 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
             body,
             headers: DEFAULT_JSON_HEADERS,
             method: "POST",
+            redirect: "error",
             signal: controller?.signal,
           }
         : mergeRequestInit(
@@ -695,6 +715,7 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
                 "Content-Type": "application/json",
               },
               method: "POST",
+              redirect: "error",
             },
             this.fetchOptions,
             { signal: controller?.signal },
@@ -711,9 +732,8 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
       for (let attempt = 0; ; attempt++) {
         const response = await (fetchImpl === undefined ? fetch(url, init) : fetchImpl(url, init));
         if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) {
-          // Drain the body first so the underlying HTTP/1.1 connection returns to the pool
-          // immediately without `response.clone()` teeing a live `ReadableStream`.
-          const text = await response.text().catch(() => undefined);
+          // Drain a bounded error body so keep-alive connections stay healthy without buffering bombs.
+          const text = await readResponseTextBounded(response, MAX_ERROR_RESPONSE_BYTES, true).catch(() => undefined);
           if (response.status === 429 && retry !== null && attempt < retry.maxRetries) {
             // Re-parsed against the runtime's wall clock: an HTTP-date header is relative to `now`.
             const delayMs = retryDelayMs(
@@ -741,9 +761,19 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
         }
 
         // --- Parse ---------------------------------------------------------
-        // The try covers ONLY the parse itself: the envelope check below throws HttpRequestError,
-        // which this catch would otherwise rewrap as an "Invalid JSON response body".
-        const text = await response.text();
+        // Stream the body with a strict byte cap so oversized responses / transparent gzip bombs
+        // abort before exhausting memory.
+        const text = await readResponseTextBounded(response, this._maxResponseBytes, false).catch((error) => {
+          if (error instanceof ResponseSizeLimitError) {
+            throw new HttpRequestError({
+              response: recreateResponse(response, ""),
+              detail: error.message,
+              cause: error,
+              ...errorRequest(body, snapshot),
+            });
+          }
+          throw error;
+        });
         let parsed: unknown;
         try {
           parsed = JSON.parse(text);
@@ -843,6 +873,7 @@ export class HttpTransport implements IRequestTransport<"info" | "exchange" | "e
       const url = this._endpointUrl(endpoint === "explorer" ? this.rpcUrl : this.apiUrl, endpoint);
       const fetchImpl = this._fetch;
       const init: RequestInit = {
+        redirect: "error",
         ...this.fetchOptions,
         method: "HEAD",
         signal: controller?.signal,
@@ -1257,6 +1288,65 @@ function buildEndpointUrl(base: string | URL, endpoint: string): URL {
   const url = new URL(endpoint, baseUrl);
   url.search = baseUrl.search; // relative resolution drops the base query
   return url;
+}
+
+/** Internal sentinel error thrown when a streamed 2xx HTTP response exceeds `maxResponseBytes`. */
+class ResponseSizeLimitError extends Error {
+  constructor(maxBytes: number) {
+    super(`Response body exceeds maximum allowed size of ${maxBytes} bytes`);
+    this.name = "ResponseSizeLimitError";
+  }
+}
+
+/**
+ * Reads an HTTP response body incrementally up to `maxBytes` decoded bytes.
+ * When `truncateOnLimit` is `true` (error/non-JSON paths), reading stops and cancels the stream
+ * once `maxBytes` bytes are collected; when `false` (2xx JSON paths), exceeding `maxBytes`
+ * cancels the stream and rejects with {@linkcode ResponseSizeLimitError}.
+ */
+async function readResponseTextBounded(
+  response: Response,
+  maxBytes: number,
+  truncateOnLimit: boolean,
+): Promise<string> {
+  if (!truncateOnLimit) {
+    const contentLengthHeader = response.headers.get("Content-Length");
+    if (contentLengthHeader !== null) {
+      const parsedLen = Number(contentLengthHeader);
+      if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+        await response.body?.cancel().catch(noop);
+        throw new ResponseSizeLimitError(maxBytes);
+      }
+    }
+  }
+  const body = response.body;
+  if (body === null) return "";
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (total + value.byteLength > maxBytes) {
+        if (truncateOnLimit) {
+          const remaining = maxBytes - total;
+          if (remaining > 0) text += decoder.decode(value.subarray(0, remaining), { stream: true });
+          await reader.cancel().catch(noop);
+          break;
+        }
+        await reader.cancel().catch(noop);
+        throw new ResponseSizeLimitError(maxBytes);
+      }
+      total += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /** Rebuilds a response whose body has already been consumed, so `error.response` stays readable. */

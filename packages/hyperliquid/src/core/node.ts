@@ -67,19 +67,28 @@ export class NodeBookFeed {
   }
   /** Consume newline-delimited JSON from stdout or a streaming HTTP response. */
   async consume(input: AsyncIterable<string | Uint8Array>): Promise<void> {
+    const maxLineLength = 1024 * 1024;
     const decoder = new TextDecoder();
     let buffer = "";
     try {
       for await (const chunk of input) {
-        buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-        let end = buffer.indexOf("\n");
-        while (end >= 0) {
-          if (end) this.ingest(JSON.parse(buffer.slice(0, end)));
-          buffer = buffer.slice(end + 1);
-          end = buffer.indexOf("\n");
+        const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+        let start = 0;
+        while (start < text.length) {
+          const end = text.indexOf("\n", start);
+          if (end < 0) {
+            if (buffer.length + (text.length - start) > maxLineLength) throw new Error("Oversized node frame");
+            buffer += start === 0 ? text : text.slice(start);
+            break;
+          }
+          if (buffer.length + (end - start) > maxLineLength) throw new Error("Oversized node frame");
+          const line = buffer.length > 0 ? buffer + text.slice(start, end) : text.slice(start, end);
+          buffer = "";
+          if (line.length > 0) this.ingest(JSON.parse(line));
+          start = end + 1;
         }
-        if (buffer.length > 1024 * 1024) throw new Error("Oversized node frame");
       }
+      buffer += decoder.decode();
       if (buffer.trim()) throw new Error("Truncated node stream");
     } finally {
       this.clear();
@@ -125,11 +134,33 @@ export class HyperCoreNodeTransport implements IRequestTransport<"info"> {
   }
   async request<T>(endpoint: "info", payload: unknown, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
-    const query = payload as { type: string; coin?: string; nSigFigs?: number; mantissa?: number };
-    if (endpoint !== "info" || typeof query?.type !== "string" || query.type === "fileSnapshot")
+    // Snapshot once via JSON round-trip so toJSON, stateful getters, or concurrent mutations across
+    // the exchangeStatus await cannot bypass the fileSnapshot denylist or read-only allowlist.
+    let safePayload: unknown;
+    try {
+      const serialized = JSON.stringify(payload);
+      safePayload = serialized === undefined ? undefined : JSON.parse(serialized);
+    } catch {
+      throw new TransportError("Expected a read-only info request");
+    }
+    const query = safePayload as { type?: unknown; coin?: unknown; nSigFigs?: unknown; mantissa?: unknown } | null;
+    if (
+      endpoint !== "info" ||
+      typeof query !== "object" ||
+      query === null ||
+      Array.isArray(query) ||
+      typeof query.type !== "string" ||
+      query.type === "fileSnapshot"
+    )
       throw new TransportError("Expected a read-only info request");
     try {
-      if (query.type === "l2Book" && query.coin && query.nSigFigs == null && query.mantissa == null) {
+      if (
+        query.type === "l2Book" &&
+        typeof query.coin === "string" &&
+        query.coin &&
+        query.nSigFigs == null &&
+        query.mantissa == null
+      ) {
         const book = this.options.books?.book(query.coin);
         if (book && this.fresh(book.time)) return book as T;
       }
@@ -140,7 +171,7 @@ export class HyperCoreNodeTransport implements IRequestTransport<"info"> {
         this.lastTime = status.time;
         if (query.type === "exchangeStatus") return status as T;
       }
-      const response = await this.node.request<T>("info", payload, signal);
+      const response = await this.node.request<T>("info", safePayload, signal);
       if (
         !this.fresh(this.lastTime) ||
         (query.type === "clearinghouseState" && !this.fresh((response as { time: number }).time))
@@ -150,7 +181,7 @@ export class HyperCoreNodeTransport implements IRequestTransport<"info"> {
     } catch (error) {
       signal?.throwIfAborted();
       if (!this.options.fallback) throw error;
-      return this.options.fallback.request<T>("info", payload, signal);
+      return this.options.fallback.request<T>("info", safePayload, signal);
     }
   }
 }

@@ -1,4 +1,5 @@
 ---
+
 title: Known documentation drift
 description: Verified differences between the official Hyperliquid documentation, live servers, and SDK types.
 ---

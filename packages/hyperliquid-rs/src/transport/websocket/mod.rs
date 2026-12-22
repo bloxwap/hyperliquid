@@ -528,11 +528,14 @@ enum ControlCmd {
     Close(oneshot::Sender<()>),
 }
 
+/// Maximum queued outbound text frames per active WebSocket connection before backpressure errors.
+const MAX_OUTBOUND_QUEUE: usize = 4_096;
+
 struct ConnLifecycle {
     state: WebSocketConnectionState,
     ever_opened: bool,
     is_open: bool,
-    active_tx: Option<mpsc::UnboundedSender<String>>,
+    active_tx: Option<mpsc::Sender<String>>,
     terminated: bool,
     termination_code: Option<ReconnectingWebSocketErrorCode>,
     termination_message: Option<String>,
@@ -619,17 +622,27 @@ impl TransportInner {
                 if let Some(ref lc) = lifecycle {
                     lc.sent.store(true, Ordering::Release);
                 }
-                if sender.send(frame.clone()).is_ok() {
-                    sent = true;
-                    if method == RequestMethod::Post {
-                        self.quota.charge_send();
+                match sender.try_send(frame.clone()) {
+                    Ok(()) => {
+                        sent = true;
+                        if method == RequestMethod::Post {
+                            self.quota.charge_send();
+                        }
                     }
-                } else {
-                    let req_snap = redact_frame_request(&frame, method == RequestMethod::Post);
-                    return Err(HyperliquidError::ws_request(
-                        "WebSocket connection closed",
-                        req_snap,
-                    ));
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        let req_snap = redact_frame_request(&frame, method == RequestMethod::Post);
+                        return Err(HyperliquidError::ws_request(
+                            "WebSocket outbound queue full",
+                            req_snap,
+                        ));
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        let req_snap = redact_frame_request(&frame, method == RequestMethod::Post);
+                        return Err(HyperliquidError::ws_request(
+                            "WebSocket connection closed",
+                            req_snap,
+                        ));
+                    }
                 }
             }
         }
@@ -1091,7 +1104,7 @@ impl TransportInner {
     // -------------------------------------------------------------------------
 
     /// Called when a WebSocket handshake completes. Returns `false` if already terminated.
-    fn on_socket_open(self: &Arc<Self>, tx: mpsc::UnboundedSender<String>) -> bool {
+    fn on_socket_open(self: &Arc<Self>, tx: mpsc::Sender<String>) -> bool {
         // Flush queued unsent requests atomically with setting `is_open = true`
         // (preserving lock order: `req_queue` -> `conn`).
         {
@@ -1108,13 +1121,14 @@ impl TransportInner {
             }
             for (_, entry) in queue.pending.iter_mut() {
                 if !entry.sent {
-                    entry.sent = true;
-                    if let Some(ref lc) = entry.lifecycle {
-                        lc.sent.store(true, Ordering::Release);
-                    }
-                    let _ = tx.send(entry.frame.clone());
-                    if entry.method == RequestMethod::Post {
-                        self.quota.charge_send();
+                    if tx.try_send(entry.frame.clone()).is_ok() {
+                        entry.sent = true;
+                        if let Some(ref lc) = entry.lifecycle {
+                            lc.sent.store(true, Ordering::Release);
+                        }
+                        if entry.method == RequestMethod::Post {
+                            self.quota.charge_send();
+                        }
                     }
                 }
             }
@@ -1495,9 +1509,9 @@ async fn run_connection_actor(
             }
         };
 
-        // 3. Connected! Wire outbound channel, flush offline queue, resubscribe, start keep-alive.
+        // 3. Connected! Wire bounded outbound channel, flush offline queue, resubscribe, start keep-alive.
         let (mut ws_sink, mut ws_source) = ws_stream.split();
-        let (send_tx, mut send_rx) = mpsc::unbounded_channel::<String>();
+        let (send_tx, mut send_rx) = mpsc::channel::<String>(MAX_OUTBOUND_QUEUE);
 
         if !inner.on_socket_open(send_tx) {
             let _ = tokio::time::timeout(
@@ -1547,24 +1561,51 @@ async fn run_connection_actor(
                     let Some(first_frame) = outbound else {
                         break LoopExit::Closed(Some(1006));
                     };
-                    if ws_sink.feed(Message::Text(first_frame.into())).await.is_err() {
-                        break LoopExit::Closed(Some(1006));
+                    match tokio::time::timeout(
+                        pong_timeout_dur,
+                        ws_sink.feed(Message::Text(first_frame.into())),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => break LoopExit::Closed(Some(1006)),
+                        Err(_) => break LoopExit::VoluntaryReconnect(None),
                     }
                     // Batch-drain up to 64 already-queued frames before flushing TCP buffer.
                     let mut batched = 0usize;
+                    let mut batch_exit: Option<LoopExit> = None;
                     while batched < 64 {
                         match send_rx.try_recv() {
                             Ok(next_frame) => {
-                                if ws_sink.feed(Message::Text(next_frame.into())).await.is_err() {
-                                    break;
+                                match tokio::time::timeout(
+                                    pong_timeout_dur,
+                                    ws_sink.feed(Message::Text(next_frame.into())),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => {
+                                        batched += 1;
+                                    }
+                                    Ok(Err(_)) => {
+                                        batch_exit = Some(LoopExit::Closed(Some(1006)));
+                                        break;
+                                    }
+                                    Err(_) => {
+                                        batch_exit = Some(LoopExit::VoluntaryReconnect(None));
+                                        break;
+                                    }
                                 }
-                                batched += 1;
                             }
                             Err(_) => break,
                         }
                     }
-                    if ws_sink.flush().await.is_err() {
-                        break LoopExit::Closed(Some(1006));
+                    if let Some(early_exit) = batch_exit {
+                        break early_exit;
+                    }
+                    match tokio::time::timeout(pong_timeout_dur, ws_sink.flush()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => break LoopExit::Closed(Some(1006)),
+                        Err(_) => break LoopExit::VoluntaryReconnect(None),
                     }
                 }
 
@@ -1578,7 +1619,16 @@ async fn run_connection_actor(
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
-                        let _ = ws_sink.send(Message::Pong(payload)).await;
+                        match tokio::time::timeout(
+                            pong_timeout_dur,
+                            ws_sink.send(Message::Pong(payload)),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) => break LoopExit::Closed(Some(1006)),
+                            Err(_) => break LoopExit::VoluntaryReconnect(None),
+                        }
                     }
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Binary(bytes))) => {
@@ -1611,8 +1661,15 @@ async fn run_connection_actor(
 
                 _ = ping_interval.tick() => {
                     let seq_before = inner.pong_count.load(Ordering::Acquire);
-                    if ws_sink.send(Message::Text(r#"{"method":"ping"}"#.into())).await.is_err() {
-                        break LoopExit::Closed(Some(1006));
+                    match tokio::time::timeout(
+                        pong_timeout_dur,
+                        ws_sink.send(Message::Text(r#"{"method":"ping"}"#.into())),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => break LoopExit::Closed(Some(1006)),
+                        Err(_) => break LoopExit::VoluntaryReconnect(None),
                     }
                     inner.quota.charge_send();
                     if pong_deadline.is_none() {
