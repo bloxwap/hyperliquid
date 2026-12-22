@@ -25,12 +25,20 @@ static int nonce_fast(unsigned char*n32,const unsigned char*m,const unsigned cha
 static unsigned char buf[256]; static unsigned char ctxmem[1024] __attribute__((aligned(16))); static secp256k1_context*ctx;
 EX unsigned char* io(void){return buf;}
 EX int init(void){ if(secp256k1_context_preallocated_size(SECP256K1_CONTEXT_NONE)>sizeof ctxmem)return 0; ctx=secp256k1_context_preallocated_create(ctxmem,SECP256K1_CONTEXT_NONE);return 1;}
-/* buf: [0..32) hash, [32..64) key, [64..128) sig out; returns recid or -1 */
-EX int sign(void){ secp256k1_ecdsa_recoverable_signature s;int r;secp256k1_scalar h;
-  /* RFC 6979 bits2octets: reduce the hash mod n before deriving the nonce. libsecp256k1 leaves this to the caller. */
+/* Clears the stack the previous call used. secp256k1_scalar_inverse leaves the inverse nonce there, which gives away the key. */
+#define NOINLINE __attribute__((noinline))
+static NOINLINE void wipe_stack(void){ volatile uint64_t a[1024]; for(int i=0;i<1024;i++)a[i]=0; }
+static NOINLINE int do_sign(void){ secp256k1_ecdsa_recoverable_signature s;int r;secp256k1_scalar h;
+  /* RFC 6979 bits2octets: reduce the hash mod n before deriving the nonce, because nonce_fast does not. */
   secp256k1_scalar_set_b32(&h,buf,NULL);secp256k1_scalar_get_b32(buf,&h);
   if(!secp256k1_ecdsa_sign_recoverable(ctx,&s,buf,buf+32,NF,NULL))return -1; secp256k1_ecdsa_recoverable_signature_serialize_compact(ctx,buf+64,&r,&s);return r;}
+static NOINLINE int do_blind(void){return secp256k1_context_randomize(ctx,buf);}
+static NOINLINE int do_valid(void){return secp256k1_ec_seckey_verify(ctx,buf+32);}
+static NOINLINE int do_pub(void){ secp256k1_pubkey p; size_t n=65; if(!secp256k1_ec_pubkey_create(ctx,&p,buf+32))return 0; return secp256k1_ec_pubkey_serialize(ctx,buf+128,&n,&p,SECP256K1_EC_UNCOMPRESSED);}
+/* buf: [0..32) hash, [32..64) key, [64..128) sig out; returns recid or -1 */
+EX int sign(void){int r=do_sign();wipe_stack();return r;}
 /* [0..32) = fresh random seed: re-blinds ecmult_gen. */
-EX int blind(void){return secp256k1_context_randomize(ctx,buf);}
-EX int valid(void){return secp256k1_ec_seckey_verify(ctx,buf+32);}
-EX int pub(void){ secp256k1_pubkey p; size_t n=65; if(!secp256k1_ec_pubkey_create(ctx,&p,buf+32))return 0; return secp256k1_ec_pubkey_serialize(ctx,buf+128,&n,&p,SECP256K1_EC_UNCOMPRESSED);}
+EX int blind(void){int r=do_blind();wipe_stack();return r;}
+EX int valid(void){int r=do_valid();wipe_stack();return r;}
+/* [128..193) = uncompressed public key out. */
+EX int pub(void){int r=do_pub();wipe_stack();return r;}

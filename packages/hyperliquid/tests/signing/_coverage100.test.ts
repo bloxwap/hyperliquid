@@ -279,6 +279,15 @@ describe("src/_base.ts coverage", () => {
 // 3. src/signing/_privateKeyWallet.ts
 // ============================================================
 
+/** `tiny-secp256k1` whose `pointFromScalar` works for the self-check, then returns `point`. */
+function derivesOnce<T extends { pointFromScalar: (d: Uint8Array, compressed?: boolean) => Uint8Array | null }>(
+  real: T,
+  point: Uint8Array | null,
+): T {
+  let calls = 0;
+  return { ...real, pointFromScalar: (d, compressed) => (calls++ === 0 ? real.pointFromScalar(d, compressed) : point) };
+}
+
 describe("src/signing/_privateKeyWallet.ts coverage", () => {
   test("getWalletChainId rejects malformed private key string", async () => {
     await expect(getWalletChainId("0xinvalid" as `0x${string}`)).rejects.toThrow(AbstractWalletError);
@@ -287,24 +296,12 @@ describe("src/signing/_privateKeyWallet.ts coverage", () => {
   test("wasmBackend rejects failed public-key derivation", async () => {
     const real = await import("tiny-secp256k1");
     try {
-      _setPrivateKeyBackendLoaderForTests(() =>
-        Promise.resolve({
-          isPrivate: () => true,
-          pointFromScalar: () => null,
-          signRecoverable: real.signRecoverable,
-        }),
-      );
+      _setPrivateKeyBackendLoaderForTests(() => Promise.resolve(derivesOnce(real, null)));
       await expect(preloadPrivateKeyWallet(createPrivateKeyWallet(ANVIL_ACCOUNT_0))).rejects.toThrow(
         "Failed to derive the public key from the private key",
       );
 
-      _setPrivateKeyBackendLoaderForTests(() =>
-        Promise.resolve({
-          isPrivate: () => true,
-          pointFromScalar: () => new Uint8Array(33),
-          signRecoverable: real.signRecoverable,
-        }),
-      );
+      _setPrivateKeyBackendLoaderForTests(() => Promise.resolve(derivesOnce(real, new Uint8Array(33))));
       await expect(preloadPrivateKeyWallet(createPrivateKeyWallet(ANVIL_ACCOUNT_0))).rejects.toThrow(
         "Failed to derive the public key from the private key",
       );

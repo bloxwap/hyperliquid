@@ -31,6 +31,13 @@ const KAT_DIGEST = new Uint8Array(32).fill(0x07);
 const KAT_EXPECTED =
   "0679e17743b3bc599274a8fac074deaa1eb696b6224984f4142a759d81ee6e6d7065f593377652847b9730aa9e2bc2dfe0e1de8bdbdef9bf6ca9c2ac8ded0cf21b";
 
+/** Uncompressed public key of {@linkcode KAT_KEY}, captured from `@noble/curves`. */
+const KAT_PUBLIC_KEY =
+  "040c0c3ef5d0e36e10fa894b1adff2b793d362b5a9986b129bbcb5258fc20a4462c68d1568e2d10738d4700e6bc200a65a27908900ba39b24be485720823c7d518";
+
+/** Order of the curve: the smallest integer above every valid private key. */
+const CURVE_ORDER = hexToBytes("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+
 /** Whether `value` has the three functions the signers call. Does not check that they are correct. */
 function hasTinySecp256k1Shape(value: unknown): value is TinySecp256k1 {
   if (typeof value !== "object" || value === null) return false;
@@ -43,7 +50,7 @@ function hasTinySecp256k1Shape(value: unknown): value is TinySecp256k1 {
 }
 
 /**
- * Whether `ecc` reproduces the known-answer signature.
+ * Whether `ecc` reproduces the known-answer signature and public key, and tells valid keys from invalid ones.
  *
  * A throw, a short signature, or a recovery id outside `{0, 1}` is a broken module, not an invalid
  * user key. `(recoveryId & ~1) === 0` is the overflow-bit check; it is combined with a strict
@@ -57,7 +64,11 @@ export function tinySecp256k1SelfCheck(ecc: TinySecp256k1): boolean {
       signature.length === 64 &&
       (recoveryId === 0 || recoveryId === 1) &&
       (recoveryId & ~1) === 0 &&
-      bytesToHex(signature) + (27 + (recoveryId & 1)).toString(16) === KAT_EXPECTED
+      bytesToHex(signature) + (27 + (recoveryId & 1)).toString(16) === KAT_EXPECTED &&
+      bytesToHex(ecc.pointFromScalar(KAT_KEY, false) ?? new Uint8Array()) === KAT_PUBLIC_KEY &&
+      ecc.isPrivate(KAT_KEY) &&
+      !ecc.isPrivate(new Uint8Array(32)) &&
+      !ecc.isPrivate(CURVE_ORDER)
     );
   } catch {
     return false;

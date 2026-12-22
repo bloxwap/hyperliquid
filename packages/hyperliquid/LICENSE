@@ -22,8 +22,8 @@ SOFTWARE.
 
 ---
 
-src/signing/_secp256k1WasmBytes.ts (secp256k1.js in the published package) contains a compiled copy of libsecp256k1
-0.6.0 (https://github.com/bitcoin-core/secp256k1), distributed under the following license:
+The embedded signer (src/signing/_secp256k1WasmBytes.ts, bundled into the published JavaScript) contains a compiled
+copy of libsecp256k1 0.6.0 (https://github.com/bitcoin-core/secp256k1), distributed under the following license:
 
 Copyright (c) 2013 Pieter Wuille
 

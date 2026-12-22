@@ -38,12 +38,13 @@ export async function loadEmbeddedSecp256k1(): Promise<TinySecp256k1> {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const wasm = instance.exports as unknown as Secp256k1Exports;
-  wasm.init();
+  if (wasm.init() !== 1) throw new Error("Failed to initialize the embedded secp256k1 signer");
   // The module never grows its memory, so this view stays attached.
   const io = new Uint8Array(wasm.memory.buffer, wasm.io(), IO_LENGTH);
   crypto.getRandomValues(io.subarray(HASH, KEY));
-  wasm.blind();
+  const blinded = wasm.blind();
   io.fill(0);
+  if (blinded !== 1) throw new Error("Failed to blind the embedded secp256k1 signer");
 
   return {
     isPrivate(d: Uint8Array): boolean {
@@ -54,17 +55,22 @@ export async function loadEmbeddedSecp256k1(): Promise<TinySecp256k1> {
       return valid;
     },
     pointFromScalar(d: Uint8Array): Uint8Array | null {
+      if (d.length !== 32) throw new Error("Expected a 32-byte private key");
       io.set(d, KEY);
       const point = wasm.pub() === 1 ? io.slice(PUBLIC_KEY, PUBLIC_KEY + 65) : null;
       io.fill(0);
       return point;
     },
     signRecoverable(h: Uint8Array, d: Uint8Array): { signature: Uint8Array; recoveryId: number } {
+      // `io.set` would sign a zero-padded or truncated value instead of rejecting it.
+      if (h.length !== 32) throw new Error("Expected a 32-byte hash");
+      if (d.length !== 32) throw new Error("Expected a 32-byte private key");
       io.set(h, HASH);
       io.set(d, KEY);
       const recoveryId = wasm.sign();
       const signature = io.slice(SIGNATURE, PUBLIC_KEY);
       io.fill(0, HASH, PUBLIC_KEY);
+      if (recoveryId < 0) throw new Error("Private key is outside the secp256k1 scalar range");
       return { signature, recoveryId };
     },
   };
