@@ -2,6 +2,35 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.15.0 - 2026-12-22
+
+No breaking changes.
+
+### Added
+
+- `fundingHistoryAll` accepts `concurrency` to fetch a long history with several requests in flight. The default of `1`
+  keeps the one-at-a-time walk. The records returned are the same; the same rate-limit weight is spent in a shorter
+  burst, and gaps in the history can cost extra requests.
+
+### Performance
+
+- Raw private keys sign with an embedded WebAssembly build of libsecp256k1 0.6.0. Sequential `ExchangeClient.order()`
+  calls take about half the SDK CPU time (63 to 32 µs on an Apple M3 Max with Bun and a stubbed transport). Signatures
+  are byte-identical. The signer loads on first use and falls back to `tiny-secp256k1`, then `@noble/curves`, where
+  WebAssembly or SIMD is unavailable. It adds about 0.3 MB to the installed package.
+- `CoreReader` applies fills and L2 book diffs incrementally instead of rebuilding them on every event: about 3.7x
+  faster per fill event with a 2,000-fill history, and about 3.2x faster per 20-level book diff.
+
+### Security
+
+- The WASM signer's self-check also verifies public-key derivation and key-range validation, so a module that signs
+  correctly but derives the wrong address is refused.
+- Update development and documentation dependencies with published advisories: `parse5` 8.1.1 (GHSA-wp8c-jm64-5g84),
+  `semver` 7.8.6 (GHSA-rfgr-cjwv-66j6), and `minimatch` 11.0.10 (GHSA-3924-r96c-gp9w). None of them is a dependency of
+  the published package.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.14.0...v0.15.0
+
 ## 0.14.0 - 2026-12-15
 
 No breaking changes to `@bloxwap/hyperliquid`. This release expands the repository into a polyglot TypeScript and Rust
