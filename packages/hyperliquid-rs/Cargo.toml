@@ -41,7 +41,6 @@ required-features = ["bench-bins"]
 async-trait = "0.1"
 base64 = "0.22"
 bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"], optional = true }
 dashmap = "6"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

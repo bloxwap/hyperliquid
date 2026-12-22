@@ -49,6 +49,8 @@ export interface DecimalParts {
 // to Infinity / zero exactly as `new Decimal()` would.
 const MAX_EXP = 9e15;
 const MIN_EXP = -9e15;
+/** Maximum fixed-point exponent magnitude allowed when expanding to plain decimal notation. */
+const MAX_FIXED_EXPONENT = 1_000;
 
 /** Whether an ASCII char code is a digit — the `\d` of decimal.js's acceptance grammar. */
 function isDigit(code: number): boolean {
@@ -259,6 +261,9 @@ export function isInteger(value: DecimalParts): boolean {
 export function toFixed(value: DecimalParts): string {
   const { sign, digits, exp } = value;
   if (digits === "") return "0";
+  if (!Number.isSafeInteger(exp) || exp > MAX_FIXED_EXPONENT || exp < -MAX_FIXED_EXPONENT) {
+    throw new FormatError(`Decimal exponent ${exp} exceeds maximum fixed-point bound (±${MAX_FIXED_EXPONENT})`);
+  }
   const minus = sign < 0 ? "-" : "";
   if (exp <= 0) return `${minus}0.${"0".repeat(-exp)}${digits}`;
   if (exp >= digits.length) return `${minus}${digits}${"0".repeat(exp - digits.length)}`;

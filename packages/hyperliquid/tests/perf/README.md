@@ -41,17 +41,17 @@ bun test tests/perf/
 
 ## Layout
 
-| File                    | Role                                                                              |
-| ----------------------- | --------------------------------------------------------------------------------- |
-| `_harness.ts`           | Measurement core: `scenario()` registration, sampling, percentiles, `rme`.         |
-| `run.ts`                | Entry point: runs scenarios, prints the table, writes the `PerfReport` JSON.       |
-| `_helpers.ts`           | Mock transports and the fake global `WebSocket`.                                   |
-| `_fixtures.ts`          | Deterministic, mainnet-sized Info payloads.                                        |
-| `scenarios/*.ts`        | The scenarios themselves, one module per group.                                    |
-| `.dev/perf/compare.ts`         | Baseline vs. current comparison; also usable directly on two report files.           |
-| `.dev/perf/gate.ts`            | One-command gate: run the suite, compare, exit non-zero on a regression.             |
-| `.dev/perf/_loopbackServer.ts` | Zero-dependency RFC 6455 WS + HTTP/1.1 keep-alive server with TCP fault injection.   |
-| `.dev/perf/loopback_load.ts`   | Tier 2 local-loopback connect, reconnect, firehose, HTTP storm, and soak benchmark.  |
+| File                                | Role                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------ |
+| `_harness.ts`                       | Measurement core: `scenario()` registration, sampling, percentiles, `rme`.           |
+| `run.ts`                            | Entry point: runs scenarios, prints the table, writes the `PerfReport` JSON.         |
+| `_helpers.ts`                       | Mock transports and the fake global `WebSocket`.                                     |
+| `_fixtures.ts`                      | Deterministic, mainnet-sized Info payloads.                                          |
+| `scenarios/*.ts`                    | The scenarios themselves, one module per group.                                      |
+| `.dev/perf/compare.ts`              | Baseline vs. current comparison; also usable directly on two report files.           |
+| `.dev/perf/gate.ts`                 | One-command gate: run the suite, compare, exit non-zero on a regression.             |
+| `.dev/perf/_loopbackServer.ts`      | Zero-dependency RFC 6455 WS + HTTP/1.1 keep-alive server with TCP fault injection.   |
+| `.dev/perf/loopback_load.ts`        | Tier 2 local-loopback connect, reconnect, firehose, HTTP storm, and soak benchmark.  |
 | `.dev/perf/upstream_concurrency.ts` | Head-to-head `ExchangeClient.order()` against upstream `@nktkas/hyperliquid` 0.33.2. |
 
 ## Methodology
@@ -59,11 +59,11 @@ bun test tests/perf/
 Each scenario runs discarded warmup samples, then measured ones; a sample times `iterations` calls of the body and
 divides. The headline statistic is the **median** per-unit time, because benchmark noise on a developer machine is
 one-sided (scheduler preemption, GC, thermal) — the mean drifts upward with outliers while the median stays put. `rme`
-(the Student-t 95% margin of the sample *mean*) is reported as a sampling-noise magnitude. The gate aggregates paired
+(the Student-t 95% margin of the sample _mean_) is reported as a sampling-noise magnitude. The gate aggregates paired
 rounds with a median ± max-deviation band, and a scenario only counts as regressed when the whole band clears the
 threshold plus both sides' margins — an intentionally conservative heuristic, not a confidence interval.
 
-Timings are normalized per *unit* (order, level, mid, frame, request…), so a batch scenario is directly comparable to
+Timings are normalized per _unit_ (order, level, mid, frame, request…), so a batch scenario is directly comparable to
 its single-item counterpart.
 
 ## What is measured
@@ -81,10 +81,10 @@ The whole path a caller experiences: validate → lock → nonce → sign → di
 `transaction/order_100_concurrent` reports **`maxInFlight`**, the peak number of simultaneous transport requests, which
 is where per-wallet lock scope shows up:
 
-|                                                  | maxInFlight                                                | per order       |
-| ------------------------------------------------ | ---------------------------------------------------------- | --------------- |
-| Pre-fix (upstream `@nktkas/hyperliquid` 0.33.2)  | 1 (per-wallet semaphore wraps signing **and** the request) | ~20 ms          |
-| Post-fix (this tree)                             | ~100                                                       | ~hundreds of µs |
+|                                                 | maxInFlight                                                | per order       |
+| ----------------------------------------------- | ---------------------------------------------------------- | --------------- |
+| Pre-fix (upstream `@nktkas/hyperliquid` 0.33.2) | 1 (per-wallet semaphore wraps signing **and** the request) | ~20 ms          |
+| Post-fix (this tree)                            | ~100                                                       | ~hundreds of µs |
 
 The fix predates the committed baselines: the first one, labeled "pre-optimization", was recorded with it already in
 place. [Upstream comparison](#upstream-comparison-devperfupstream_concurrencyts) measures it against the upstream
@@ -99,7 +99,7 @@ release itself.
 >
 > Read `order_100_concurrent` for `maxInFlight` — the wire-overlap guard it was written to be — and read
 > **`transaction/order_100_concurrent_instant`** (same shape, 0 ms latency) for per-order SDK CPU. That one is
-> directly comparable to `order_sequential`, and measures *lower*: concurrency is slightly cheaper per order, not 3×
+> directly comparable to `order_sequential`, and measures _lower_: concurrency is slightly cheaper per order, not 3×
 > more expensive. Four independent audits have each "discovered" a phantom 200 µs regression here.
 >
 > `order_100_concurrent_instant` reports `maxInFlight=1`, which is also correct rather than a lock regression: a
@@ -214,9 +214,9 @@ outside it, and requests still reach the transport in nonce order. Measured on A
 round trip:
 
 | Concurrent orders, one wallet | Upstream 0.33.2 | This tree | Peak in flight (upstream → this tree) | Speedup |
-| ----------------------------: | --------------: | --------: | -------------------------------------: | ------: |
-|                             1 |          101 ms |    101 ms |                                  1 → 1 |    1.0x |
-|                             5 |          507 ms |    102 ms |                                  1 → 5 |    5.0x |
+| ----------------------------: | --------------: | --------: | ------------------------------------: | ------: |
+|                             1 |          101 ms |    101 ms |                                 1 → 1 |    1.0x |
+|                             5 |          507 ms |    102 ms |                                 1 → 5 |    5.0x |
 |                            10 |        1,014 ms |    102 ms |                                1 → 10 |    9.9x |
 |                            25 |        2,532 ms |    104 ms |                                1 → 25 |   24.4x |
 |                            50 |        5,073 ms |    105 ms |                                1 → 50 |   48.2x |
@@ -292,12 +292,12 @@ regression workload and its fingerprint remain unchanged.
 Warm execution of a reused action, with a real WASM local signer and mock transports that materialize the
 outgoing UTF-8 bytes, measured on Apple M3 Max:
 
-| Runtime | Orders per action | HTTP before → after | WebSocket before → after |
-| --- | ---: | ---: | ---: |
-| Bun 1.2.20 | 100 | 102.7 → 54.9 µs | 101.6 → 55.8 µs |
-| Bun 1.2.20 | 1,000 | 516.6 → 58.1 µs | 519.5 → 61.7 µs |
-| Node 24.6.0 | 100 | 108.7 → 85.1 µs | 108.3 → 84.2 µs |
-| Node 24.6.0 | 1,000 | 390.7 → 145.8 µs | 391.8 → 145.1 µs |
+| Runtime     | Orders per action | HTTP before → after | WebSocket before → after |
+| ----------- | ----------------: | ------------------: | -----------------------: |
+| Bun 1.2.20  |               100 |     102.7 → 54.9 µs |          101.6 → 55.8 µs |
+| Bun 1.2.20  |             1,000 |     516.6 → 58.1 µs |          519.5 → 61.7 µs |
+| Node 24.6.0 |               100 |     108.7 → 85.1 µs |          108.3 → 84.2 µs |
+| Node 24.6.0 |             1,000 |    390.7 → 145.8 µs |         391.8 → 145.1 µs |
 
 These are microseconds per **complete action**, not per order. They exclude network/server latency and assume
 the same builder payload is reused; constructing a new action for every call pays serialization and prefix

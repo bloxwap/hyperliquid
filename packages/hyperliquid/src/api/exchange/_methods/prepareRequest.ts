@@ -3,11 +3,12 @@
 // ============================================================
 
 import { HyperliquidError } from "../../../_base.ts";
+import { getWalletAddressSync } from "../../../signing/_abstractWallet.ts";
 import { getWalletAddress } from "../../../signing/mod.ts";
 import type { IRequestTransport } from "../../../transport/mod.ts";
 import type { ExchangeConfig, PreparedExchangeRequest } from "./_base/mod.ts";
 import { assertDetachedAllowed, needsDetachedCheck } from "./_base/_dispatch.ts";
-import { linkPreparedRequestState, type PreparedRequestState } from "./_base/_shell.ts";
+import { linkPreparedRequestState, linkSigningContext, type PreparedRequestState } from "./_base/_shell.ts";
 import { configWallet } from "./_base/_wallet.ts";
 
 export type { PreparedExchangeRequest } from "./_base/mod.ts";
@@ -130,11 +131,12 @@ export async function prepareRequest<T>(
   config: ExchangeConfig,
   run: (config: ExchangeConfig) => Promise<T>,
 ): Promise<PreparedExchangeRequest<T>> {
+  const leader = "wallet" in config ? configWallet(config) : config.signers[0];
+  const signingKey = `${getWalletAddressSync(leader) ?? (await getWalletAddress(leader))}:${config.transport.isTestnet}`;
   // Prepared payloads bypass the dispatch coordinator, so they are unavailable in bounded mode or
   // while bounded calls for this signer/network are outstanding.
   if (needsDetachedCheck(config.dispatchPolicy)) {
-    const leader = "wallet" in config ? configWallet(config) : config.signers[0];
-    assertDetachedAllowed(`${await getWalletAddress(leader)}:${config.transport.isTestnet}`, config.dispatchPolicy);
+    assertDetachedAllowed(signingKey, config.dispatchPolicy);
   }
 
   // Shared with the returned payload (see `linkPreparedRequestState`): invalid attempts recorded
@@ -213,5 +215,6 @@ export async function prepareRequest<T>(
   if (captured.vaultAddress === undefined) delete captured.vaultAddress;
   if (captured.expiresAfter === undefined) delete captured.expiresAfter;
   linkPreparedRequestState(captured, state);
+  linkSigningContext(captured, { key: signingKey, isTestnet: config.transport.isTestnet });
   return captured;
 }

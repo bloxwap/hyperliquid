@@ -499,7 +499,7 @@ impl SymbolConverter {
             digits: "1".to_owned(),
             exp: tick_exp + 1,
         };
-        Ok(Some(tick.to_fixed()))
+        Ok(Some(tick.try_to_fixed()?))
     }
 
     /// Convenience wrapper for [`get_tick_size`](Self::get_tick_size) accepting an `f64`.
@@ -560,7 +560,7 @@ impl SymbolConverter {
             ));
         }
 
-        Ok(Some(result.to_fixed()))
+        Ok(Some(result.try_to_fixed()?))
     }
 
     /// Convenience wrapper for [`round_price`](Self::round_price) accepting an `f64`.
@@ -1055,11 +1055,11 @@ fn round_to_tick(d: DecimalParts, tick_exp: i64, round_up: bool) -> DecimalParts
             exp: d.exp + 1,
         }
     } else {
-        let mut digits = d.digits[..idx].to_owned();
-        // Safety: bytes[idx - 1] is ASCII '0'..='8', so +1 yields ASCII '1'..='9'.
-        unsafe {
-            digits.as_bytes_mut()[idx - 1] += 1;
-        }
+        let mut digits = String::with_capacity(idx);
+        digits.push_str(&d.digits[..idx - 1]);
+        let target = bytes[idx - 1];
+        debug_assert!((b'0'..=b'8').contains(&target));
+        digits.push((target + 1) as char);
         DecimalParts {
             sign: d.sign,
             digits,

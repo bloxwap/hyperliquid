@@ -1,4 +1,5 @@
 ---
+
 title: Signing
 description: Sign Hyperliquid actions, manage nonces, support wallets, and configure optional signing accelerators.
 ---
@@ -131,7 +132,7 @@ import { signL1Action } from "@bloxwap/hyperliquid/signing";
 import { createWalletClient, custom } from "viem";
 import { arbitrum } from "viem/chains";
 
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const wallet = createWalletClient({ account, chain: arbitrum, transport: custom(window.ethereum!) });
 
 const action = { type: "cancel", cancels: [{ a: 0, o: 12345 }] };
@@ -225,7 +226,7 @@ import { ApproveAgentTypes } from "@bloxwap/hyperliquid/api/exchange";
 import { createWalletClient, custom } from "viem";
 import { arbitrum } from "viem/chains";
 
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const wallet = createWalletClient({ account, chain: arbitrum, transport: custom(window.ethereum!) });
 
 const action = {
@@ -380,7 +381,7 @@ import { signMultiSigL1 } from "@bloxwap/hyperliquid/signing";
 import { createWalletClient, custom } from "viem";
 import { arbitrum } from "viem/chains";
 
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const leader = createWalletClient({
   account,
   chain: arbitrum,
@@ -504,7 +505,7 @@ import { UsdSendTypes } from "@bloxwap/hyperliquid/api/exchange";
 import { createWalletClient, custom } from "viem";
 import { arbitrum } from "viem/chains";
 
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 
 const leader = createWalletClient({
   account,
@@ -587,10 +588,10 @@ await fetch("https://api.hyperliquid.xyz/exchange", {
 
 All signing functions accept `AbstractWallet` — a union of supported wallet interfaces:
 
-|                                                                                | `signTypedData`      | Address            | Chain ID                |
-| ------------------------------------------------------------------------------ | -------------------- | ------------------ | ----------------------- |
-| [viem Local Account](https://viem.sh/docs/accounts/local)                      | single params object | `address` property | fallback `0x1`          |
-| [viem JSON-RPC Account](https://viem.sh/docs/clients/wallet#json-rpc-accounts) | single params object | `getAddresses()`   | `getChainId()`          |
+|                                                                                | `signTypedData`      | Address            | Chain ID       |
+| ------------------------------------------------------------------------------ | -------------------- | ------------------ | -------------- |
+| [viem Local Account](https://viem.sh/docs/accounts/local)                      | single params object | `address` property | fallback `0x1` |
+| [viem JSON-RPC Account](https://viem.sh/docs/clients/wallet#json-rpc-accounts) | single params object | `getAddresses()`   | `getChainId()` |
 
 Any object matching one of these interfaces works. Detection is by member presence only — declared parameter counts
 are never inspected — so wrapped or adapted wallets qualify too, e.g. a hand-rolled adapter around an embedded-wallet
@@ -612,7 +613,12 @@ import { ExchangeClient, HttpTransport } from "@bloxwap/hyperliquid";
 const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, wallet: "0x..." }); // 0x + 64 hex chars
 
-await client.order({ orders: [/* ... */], grouping: "na" });
+await client.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 A key string signs with WASM secp256k1 ([`tiny-secp256k1`](https://github.com/bitcoinjs/tiny-secp256k1)) by default,
@@ -627,10 +633,10 @@ differential tests pin that identity across keys, networks, L1 actions and user-
 Measured on a Linux x64 box with an Intel Xeon CPU (`ExchangeClient.order()`, one order per call, zero-latency mock
 transport, WASM keccak loaded; results vary by machine):
 
-| Runtime      | viem `privateKeyToAccount` | raw key string (WASM) |
-| ------------ | -------------------------- | --------------------- |
-| Node 24.22   | ~274 µs per order          | ~104 to ~109 µs       |
-| Bun 1.4.2    | ~149 to ~159 µs            | ~101 to ~103 µs       |
+| Runtime    | viem `privateKeyToAccount` | raw key string (WASM) |
+| ---------- | -------------------------- | --------------------- |
+| Node 24.22 | ~274 µs per order          | ~104 to ~109 µs       |
+| Bun 1.4.2  | ~149 to ~159 µs            | ~101 to ~103 µs       |
 
 The one-time backend initialization (loading and compiling the WASM module plus the self-check) measured ~16 to
 ~18 ms in a fresh process, about 20 to 37 ms on the pure-JS fallback. It runs in the background from construction, so

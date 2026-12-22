@@ -1,4 +1,5 @@
 ---
+
 title: Clients
 description: Use the Info, Exchange, Subscription, and Explorer clients to work with the Hyperliquid API.
 ---
@@ -170,7 +171,12 @@ import { ExchangeClient, HttpTransport } from "@bloxwap/hyperliquid";
 const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, wallet: "0x..." }); // raw 32-byte private key
 
-await client.order({ orders: [/* ... */], grouping: "na" });
+await client.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 </details>
@@ -187,7 +193,12 @@ const wallet = privateKeyToAccount("0x...");
 const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, wallet });
 
-await client.order({ orders: [/* ... */], grouping: "na" });
+await client.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 </details>
@@ -200,13 +211,18 @@ import { ExchangeClient, HttpTransport } from "@bloxwap/hyperliquid";
 import { createWalletClient, custom } from "viem";
 import { arbitrum } from "viem/chains";
 
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const wallet = createWalletClient({ account, chain: arbitrum, transport: custom(window.ethereum!) });
 
 const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, wallet });
 
-await client.order({ orders: [/* ... */], grouping: "na" });
+await client.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 </details>
@@ -232,7 +248,12 @@ const wallet: AbstractViemLocalAccount = {
 const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, wallet });
 
-await client.order({ orders: [/* ... */], grouping: "na" });
+await client.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 </details>
@@ -257,7 +278,12 @@ const transport = new HttpTransport();
 const client = new ExchangeClient({ transport, signers, multiSigUser });
 
 // Use the client as usual
-await client.order({ orders: [/* ... */], grouping: "na" });
+await client.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 ### Vault and sub-account trading
@@ -274,9 +300,17 @@ const client = new ExchangeClient({
 ```
 
 ```ts
-await client.order({ orders: [/* ... */], grouping: "na" }, {
-  vaultAddress: "0x...", // takes precedence over `defaultVaultAddress`
-});
+await client.order(
+  {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  },
+  {
+    vaultAddress: "0x...", // takes precedence over `defaultVaultAddress`
+  },
+);
 ```
 
 ### Expiration
@@ -301,9 +335,17 @@ const client = new ExchangeClient({
 ```
 
 ```ts
-await client.order({ orders: [/* ... */], grouping: "na" }, {
-  expiresAfter: Date.now() + 60_000, // takes precedence over `defaultExpiresAfter`
-});
+await client.order(
+  {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  },
+  {
+    expiresAfter: Date.now() + 60_000, // takes precedence over `defaultExpiresAfter`
+  },
+);
 ```
 
 ### Signature chain ID
@@ -432,7 +474,14 @@ flow (e.g. a tap-trading UI) can pre-sign a cancel-all and fire it with zero sig
 import { order, prepareRequest, submitPrepared } from "@bloxwap/hyperliquid/api/exchange";
 
 // Sign now — nothing is sent yet
-const prepared = await client.prepareRequest((config) => order(config, { orders: [/* ... */], grouping: "na" }));
+const prepared = await client.prepareRequest((config) =>
+  order(config, {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  }),
+);
 
 // Submit later, over any transport
 await client.submitPrepared(prepared);
@@ -499,7 +548,7 @@ median of 9, so the numbers isolate SDK CPU from the network):
 Batching is ~20–35× less CPU, and it makes the wallet choice stop mattering: one signature
 amortized over 100 orders leaves the curve implementation contributing nothing measurable
 (0.43 ms fast vs 0.32 ms viem, ranges overlapping). Choosing
-[`createFastLocalWallet`](signing.md#fast-local-wallet-wasm-secp256k1) matters most for orders you *cannot* batch.
+[`createFastLocalWallet`](signing.md#fast-local-wallet-wasm-secp256k1) matters most for orders you _cannot_ batch.
 
 The weight column is the part that bites first in production: the exchange endpoint charges
 `1 + floor(batchLength / 40)`, so 100 orders in one action cost **3** of your
@@ -543,7 +592,7 @@ const converter = await SymbolConverter.create({ transport }); // pre-fetch meta
 const client = new ExchangeClient({ transport, wallet, symbolConverter: converter }); // enables `coin` symbols
 
 // Later, on the hot path — one frame out on an open connection:
-await client.order({ orders: [{ coin: "BTC", /* ... */ }], grouping: "na" });
+await client.order({ orders: [{ coin: "BTC" /* ... */ }], grouping: "na" });
 ```
 
 > [!WARNING]
@@ -776,9 +825,17 @@ const mids = await client.allMids(controller.signal);
 
 ```ts
 const controller = new AbortController();
-await client.order({ orders: [/* ... */], grouping: "na" }, {
-  signal: controller.signal,
-});
+await client.order(
+  {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  },
+  {
+    signal: controller.signal,
+  },
+);
 ```
 
 Unlike [`Expiration`](#expiration), which is a server-side guard, cancellation aborts the request on the client side
@@ -791,9 +848,17 @@ parse + key canonicalization pass, ~1 µs). Trusted, performance-critical caller
 `skipValidation`:
 
 ```ts
-await client.order({ orders: [/* ... */], grouping: "na" }, {
-  skipValidation: true,
-});
+await client.order(
+  {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  },
+  {
+    skipValidation: true,
+  },
+);
 ```
 
 > [!CAUTION]
@@ -899,7 +964,12 @@ const batcher = createOrderBatcher(exchange.config, {
   flushIntervalMs: 1, // longest wait for a partial batch
 });
 const outcome = await batcher.enqueue({
-  a: 0, b: true, p: "30000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } },
+  a: 0,
+  b: true,
+  p: "30000",
+  s: "0.01",
+  r: false,
+  t: { limit: { tif: "Gtc" } },
 });
 if (typeof outcome === "object" && "error" in outcome) console.error(outcome.error);
 await batcher.close();

@@ -234,7 +234,7 @@ pub fn format_price(price: &str, sz_decimals: u32, market: MarketType) -> Result
         ));
     }
 
-    Ok(result.to_fixed())
+    result.try_to_fixed()
 }
 
 /// Convenience wrapper for [`format_price`] accepting an `f64`.
@@ -279,7 +279,7 @@ pub fn format_size(size: &str, sz_decimals: u32) -> Result<String> {
         ));
     }
 
-    Ok(result.to_fixed())
+    result.try_to_fixed()
 }
 
 /// Convenience wrapper for [`format_size`] accepting an `f64`.
@@ -413,7 +413,7 @@ pub fn float_to_wire_exact(x: f64) -> Result<String> {
     }
     let mut rounded = exact_decimal_parts(x);
     rounded.to_decimal_places_half_even(8);
-    let wire = rounded.to_fixed();
+    let wire = rounded.try_to_fixed()?;
 
     let parsed: f64 = wire.parse().unwrap_or(f64::NAN);
     if (parsed - x).abs() >= 1e-12 {
@@ -423,5 +423,5 @@ pub fn float_to_wire_exact(x: f64) -> Result<String> {
     }
 
     rounded.to_significant_digits_half_even(28);
-    Ok(rounded.to_fixed())
+    rounded.try_to_fixed()
 }

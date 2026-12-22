@@ -8,7 +8,7 @@
 use crate::core::book::{project, units, CoreBook, PendingLevel};
 use crate::errors::{HyperliquidError, Result};
 use crate::transport::runtime::{Runtime, SystemRuntime};
-use chrono::DateTime;
+use crate::utils::time::parse_rfc3339_millis;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -387,25 +387,7 @@ fn parse_record_timestamp_ms(stamp: &Value) -> Option<f64> {
         return n.is_finite().then_some(n);
     }
     if let Some(s) = stamp.as_str() {
-        let has_tz = s.ends_with('Z')
-            || s.ends_with('z')
-            || (s.len() >= 6 && {
-                let tail = &s.as_bytes()[s.len() - 6..];
-                (tail[0] == b'+' || tail[0] == b'-')
-                    && tail[1].is_ascii_digit()
-                    && tail[2].is_ascii_digit()
-                    && tail[3] == b':'
-                    && tail[4].is_ascii_digit()
-                    && tail[5].is_ascii_digit()
-            });
-        let normalized = if has_tz {
-            s.to_owned()
-        } else {
-            format!("{s}Z")
-        };
-        if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
-            return Some(dt.timestamp_millis() as f64);
-        }
+        return parse_rfc3339_millis(s).map(|ms| ms as f64);
     }
     None
 }

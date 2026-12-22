@@ -73,8 +73,10 @@ export class RegionalBookRelay {
   constructor(
     markets: readonly string[],
     private readonly maxAgeMs = 2000,
+    private readonly maxClients = 1024,
   ) {
     if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) throw new RangeError("Invalid relay age");
+    if (!Number.isSafeInteger(maxClients) || maxClients < 1) throw new RangeError("Invalid relay client limit");
     for (const market of markets) this.topics.set(market, { clients: new Set(), waiting: new Set() });
   }
   publish(data: CoreBook): boolean {
@@ -89,11 +91,15 @@ export class RegionalBookRelay {
     const book = snapshot(data);
     const delta = encode(book, topic.book);
     topic.book = book;
-    for (const client of topic.clients) {
-      if ((client.desiredSize ?? 0) <= 0) {
-        client.error(new TransportError("Slow regional consumer"));
+    for (const client of [...topic.clients]) {
+      try {
+        if ((client.desiredSize ?? 0) <= 0) {
+          topic.clients.delete(client);
+          client.error(new TransportError("Slow regional consumer"));
+        } else client.enqueue(delta);
+      } catch {
         topic.clients.delete(client);
-      } else client.enqueue(delta);
+      }
     }
     for (const ready of topic.waiting) ready();
     return true;
@@ -131,7 +137,8 @@ export class RegionalBookRelay {
     const topic = this.topics.get(coin);
     if (!topic) return new Response(null, { status: 404 });
     const book = topic.book;
-    if (!book || Date.now() - book.time > this.maxAgeMs) return new Response(null, { status: 503 });
+    if (!book || Date.now() - book.time > this.maxAgeMs || topic.clients.size >= this.maxClients)
+      return new Response(null, { status: 503 });
     let controller: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>(
       {
@@ -157,7 +164,13 @@ export class RegionalBookRelay {
   close(): void {
     for (const topic of this.topics.values()) {
       for (const ready of topic.waiting) ready();
-      for (const client of topic.clients) client.close();
+      for (const client of topic.clients) {
+        try {
+          client.close();
+        } catch {
+          // Ignore already-closed stream controllers so sibling subscribers still close cleanly.
+        }
+      }
     }
     this.topics.clear();
   }

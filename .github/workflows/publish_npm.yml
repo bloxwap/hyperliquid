@@ -1,7 +1,8 @@
 name: Publish to npm
 
-# npm trusted publishing requires a GitHub-hosted runner. This publishing job
-# uses OIDC so the package can retain its 2FA requirement and disallow tokens.
+# npm trusted publishing requires a GitHub-hosted runner. Both build and publish
+# run on ephemeral ubuntu-24.04 runners so release tarballs are never built with
+# persistent PR node_modules, and publishing uses OIDC provenance with 2FA.
 # https://docs.npmjs.com/trusted-publishers/
 on:
   release:
@@ -12,11 +13,11 @@ concurrency:
   group: publish-npm
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   security:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     # The release scan runs in parallel with build on a self-hosted Mac mini.
     uses: bloxwap/.github/.github/workflows/security-scan.yml@c5218cfdc6193c34372bf94d48c9a89c0e75c9c9 # v1.2.0
     permissions:
@@ -29,7 +30,8 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
 
   build:
-    runs-on: [self-hosted, macOS, ARM64]
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     permissions:
@@ -40,16 +42,9 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
 
     steps:
-      # Job-level env cannot use the runner context on these Mac minis.
-      - name: Point TMPDIR at runner temp
-        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          clean: false
-      - name: Selective clean (preserve node_modules)
-        run: git clean -ffdx -e node_modules -e '**/node_modules'
 
       # The build verifies the emitted package with Node before packing it.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
@@ -57,12 +52,10 @@ jobs:
           node-version: "24.x"
           package-manager-cache: false
 
-      # Pinned release, checksum from bun-v1.4.4 SHASUMS256.txt (bun-darwin-aarch64.zip).
-      - name: Install pinned Bun into runner temp
-        env:
-          BUN_VERSION: "1.4.4"
-          BUN_SHA256: "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
-        run: sh .github/scripts/setup-bun-isolated.sh
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
 
       # SDK workspace only: skips apps/docs (Next.js, Fumadocs, Playwright, Sharp).
       - name: Install dependencies
@@ -72,12 +65,18 @@ jobs:
       - name: Build package
         run: bun run build
 
-      - name: Determine npm tag
+      - name: Verify release version and determine npm tag
         id: tag
         run: |
-          # The private workspace root has no release version; the SDK owns the published version.
-          # bun instead of jq; case instead of GNU sed `\|` / bash `[[`.
+          set -eu
           VERSION=$(bun -e 'console.log(JSON.parse(await Bun.file("packages/hyperliquid/dist/package.json").text()).version)')
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VERSION" != "$VERSION" ]; then
+              echo "Release tag v$TAG_VERSION does not match packages/hyperliquid/dist/package.json version $VERSION" >&2
+              exit 1
+            fi
+          fi
           case "$VERSION" in
             *-alpha*) TAG=alpha ;;
             *-beta*) TAG=beta ;;
@@ -85,6 +84,11 @@ jobs:
             *-*) TAG=prerelease ;;
             *) TAG=latest ;;
           esac
+          if [ "$TAG" = "latest" ] && printf '%s' "$VERSION" | grep -q '-'; then
+            echo "Refusing to publish prerelease version $VERSION under latest tag" >&2
+            exit 1
+          fi
+          echo "Verified @bloxwap/hyperliquid@$VERSION (npm tag: $TAG)"
           echo "value=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Pack package
@@ -100,10 +104,10 @@ jobs:
             echo "Expected exactly one tarball in $RUNNER_TEMP/npm-package, found $#" >&2
             exit 1
           fi
-          digest=$(shasum -a 256 "$1")
+          digest=$(sha256sum "$1")
           echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: npm-package
           path: ${{ runner.temp }}/npm-package/*.tgz
@@ -112,6 +116,7 @@ jobs:
           compression-level: 0
 
   publish:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     needs: [security, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -129,7 +134,7 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: npm-package
           path: ${{ runner.temp }}/npm-package

@@ -1,4 +1,5 @@
 ---
+
 title: Rust SDK
 description: Install and use bloxwap-hyperliquid, the native Rust Hyperliquid SDK and CLI with full feature parity.
 ---
@@ -210,17 +211,17 @@ async fn main() -> Result<()> {
 
 ## Feature parity
 
-| Subsystem | Coverage |
-| --- | --- |
-| `InfoClient` | All 91 methods (81 standard endpoints + 10 `*_all` / `*_pages` pagination helpers) |
-| `ExchangeClient` | All 73 methods (20 user-signed EIP-712, 47 L1-signed with 11 coin-resolving methods, 6 lifecycle/canonical methods) |
-| `SubscriptionClient` | All 32 WebSocket channels + shared per-transport `zlib-rs` raw-DEFLATE fan-out + `unsubscribe_all` |
-| `ExplorerClient` | All 5 methods (3 HTTP + 2 WebSocket duck-channel streams) |
-| `actions` | All 67 immutable `CanonicalAction` builders + `sign_action`/`submit_action`/`execute_action` + `OrderBatcher` |
-| `core` | `CoreBook`, `CoreReader`, `FreshInfoTransport`, `SpeculativeBooks`, `NodeBookFeed`, `HyperCoreNodeTransport`, `RegionalBookRelay`, `EventRace`, `GossipPriorityMonitor` |
-| `transport` | `HttpTransport`, `WebSocketTransport`, `TokenBucketRateLimiter`, `InfoCacheTransport`, `HedgedTransport`, `SplitTransport`, `MultiWebSocketTransport` |
-| `signing` | Byte-for-byte L1 MessagePack + Keccak-256, EIP-712 Agent/UserSigned/MultiSig, `PrivateKeyWallet`, `NonceManager` |
-| `utils` | `format_price`, `format_size`, `float_to_wire`, `cloid_from_int`, `SymbolConverter` |
+| Subsystem            | Coverage                                                                                                                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `InfoClient`         | All 91 methods (81 standard endpoints + 10 `*_all` / `*_pages` pagination helpers)                                                                                      |
+| `ExchangeClient`     | All 73 methods (20 user-signed EIP-712, 47 L1-signed with 11 coin-resolving methods, 6 lifecycle/canonical methods)                                                     |
+| `SubscriptionClient` | All 32 WebSocket channels + shared per-transport `zlib-rs` raw-DEFLATE fan-out + `unsubscribe_all`                                                                      |
+| `ExplorerClient`     | All 5 methods (3 HTTP + 2 WebSocket duck-channel streams)                                                                                                               |
+| `actions`            | All 67 immutable `CanonicalAction` builders + `sign_action`/`submit_action`/`execute_action` + `OrderBatcher`                                                           |
+| `core`               | `CoreBook`, `CoreReader`, `FreshInfoTransport`, `SpeculativeBooks`, `NodeBookFeed`, `HyperCoreNodeTransport`, `RegionalBookRelay`, `EventRace`, `GossipPriorityMonitor` |
+| `transport`          | `HttpTransport`, `WebSocketTransport`, `TokenBucketRateLimiter`, `InfoCacheTransport`, `HedgedTransport`, `SplitTransport`, `MultiWebSocketTransport`                   |
+| `signing`            | Byte-for-byte L1 MessagePack + Keccak-256, EIP-712 Agent/UserSigned/MultiSig, `PrivateKeyWallet`, `NonceManager`                                                        |
+| `utils`              | `format_price`, `format_size`, `float_to_wire`, `cloid_from_int`, `SymbolConverter`                                                                                     |
 
 ## Performance vs. TypeScript
 

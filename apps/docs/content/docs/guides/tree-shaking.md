@@ -1,4 +1,5 @@
 ---
+
 title: Tree-shaking
 description: Use narrow entry points and direct method imports to reduce SDK bundle size and startup work.
 ---
@@ -52,14 +53,16 @@ const wallet = privateKeyToAccount("0x...");
 await order(
   { transport, wallet },
   {
-    orders: [{
-      a: 0,
-      b: true,
-      p: "50000",
-      s: "0.01",
-      r: false,
-      t: { limit: { tif: "Gtc" } },
-    }],
+    orders: [
+      {
+        a: 0,
+        b: true,
+        p: "50000",
+        s: "0.01",
+        r: false,
+        t: { limit: { tif: "Gtc" } },
+      },
+    ],
     grouping: "na",
   },
 );

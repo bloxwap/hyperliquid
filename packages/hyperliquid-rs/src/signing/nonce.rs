@@ -33,6 +33,7 @@ pub struct NonceManager {
     map: DashMap<String, i64, FxBuildHasher>,
     count: AtomicUsize,
     last_prune_at: AtomicI64,
+    max_pruned_ts: AtomicI64,
     max_entries: usize,
     runtime: Arc<dyn Runtime>,
     prune_scans: AtomicU64,
@@ -67,6 +68,7 @@ impl NonceManager {
             map: DashMap::with_hasher(FxBuildHasher),
             count: AtomicUsize::new(0),
             last_prune_at: AtomicI64::new(0),
+            max_pruned_ts: AtomicI64::new(0),
             max_entries,
             runtime,
             prune_scans: AtomicU64::new(0),
@@ -96,10 +98,16 @@ impl NonceManager {
                     .is_ok()
             {
                 let prune_now = now;
+                // Record the prune watermark BEFORE retain() so any thread re-inserting an evicted
+                // key under the shard write lock strictly observes `max_pruned_ts >= prune_now > old_last`.
+                self.max_pruned_ts.fetch_max(prune_now, Ordering::AcqRel);
                 self.prune_scans.fetch_add(1, Ordering::Relaxed);
                 let mut deleted: usize = 0;
                 self.map.retain(|_, last| {
                     if prune_now > *last {
+                        // Decrement under the shard write lock so `count` can never race ahead of
+                        // `or_insert_with`'s increment and underflow.
+                        self.count.fetch_sub(1, Ordering::AcqRel);
                         deleted += 1;
                         false
                     } else {
@@ -107,7 +115,6 @@ impl NonceManager {
                     }
                 });
                 if deleted > 0 {
-                    self.count.fetch_sub(deleted, Ordering::Relaxed);
                     self.prune_deletes.fetch_add(deleted as u64, Ordering::Relaxed);
                 }
                 // Re-read clock after prune so a newly-reclaimed key cannot observe an earlier wall time.
@@ -125,7 +132,6 @@ impl NonceManager {
 
         // Slow path: first time seeing `key` (or immediately after stale pruning).
         let mut issued: i64 = 0;
-        let mut inserted = false;
         self.map
             .entry(key.to_owned())
             .and_modify(|last| {
@@ -134,14 +140,15 @@ impl NonceManager {
                 issued = next;
             })
             .or_insert_with(|| {
-                inserted = true;
-                let next = if now > 0 { now } else { 1 };
+                // Increment count and compute a post-prune monotonic floor while holding the shard
+                // write lock so neither count underflow nor stale-prune nonce regression can occur.
+                self.count.fetch_add(1, Ordering::AcqRel);
+                let floor = self.max_pruned_ts.load(Ordering::Acquire);
+                let fresh_now = self.runtime.now_ms().max(now).max(floor);
+                let next = if fresh_now > 0 { fresh_now } else { 1 };
                 issued = next;
                 next
             });
-        if inserted {
-            self.count.fetch_add(1, Ordering::Relaxed);
-        }
         issued as u64
     }
 

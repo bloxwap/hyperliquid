@@ -1,6 +1,6 @@
 //! Convert a height-tagged L4 snapshot plus synchronized order status and raw
 //! book diff batches to complete L2 snapshots on stdout. No networking or keys.
-use chrono::NaiveDateTime;
+#![forbid(unsafe_code)]
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -35,6 +35,64 @@ fn id(v: &Value) -> Result<u64> {
 fn height(v: &Value) -> Result<u64> {
     Ok(v["block_number"].as_u64().ok_or("missing height")?)
 }
+fn parse_digits(b: &[u8]) -> Option<u32> {
+    let mut acc = 0u32;
+    for &c in b {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+    }
+    Some(acc)
+}
+fn parse_utc_millis(text: &str) -> Result<i64> {
+    let b = text.as_bytes();
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return Err("invalid block time".into());
+    }
+    let year = parse_digits(&b[0..4]).ok_or("invalid year")? as i64;
+    let month = parse_digits(&b[5..7]).ok_or("invalid month")?;
+    let day = parse_digits(&b[8..10]).ok_or("invalid day")?;
+    let hour = parse_digits(&b[11..13]).ok_or("invalid hour")? as i64;
+    let minute = parse_digits(&b[14..16]).ok_or("invalid minute")? as i64;
+    let second = parse_digits(&b[17..19]).ok_or("invalid second")? as i64;
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap { 29 } else { 28 },
+        _ => return Err("invalid month".into()),
+    };
+    if day == 0 || day > max_day || hour > 23 || minute > 59 || second > 59 {
+        return Err("invalid timestamp component".into());
+    }
+    let millis = if b.len() == 19 {
+        0i64
+    } else if b[19] == b'.' && b.len() > 20 && b.len() <= 29 && b[20..].iter().all(u8::is_ascii_digit) {
+        let frac = &b[20..];
+        let d0 = i64::from(frac[0] - b'0');
+        let d1 = if frac.len() > 1 { i64::from(frac[1] - b'0') } else { 0 };
+        let d2 = if frac.len() > 2 { i64::from(frac[2] - b'0') } else { 0 };
+        d0 * 100 + d1 * 10 + d2
+    } else {
+        return Err("invalid fractional seconds".into());
+    };
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    let secs = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Ok(secs * 1_000 + millis)
+}
 fn millis(v: &Value) -> Result<i64> {
     if let Some(time) = v.as_i64() {
         return Ok(time);
@@ -43,7 +101,7 @@ fn millis(v: &Value) -> Result<i64> {
         .as_str()
         .ok_or("missing block time")?
         .trim_end_matches('Z');
-    Ok(text.parse::<NaiveDateTime>()?.and_utc().timestamp_millis())
+    parse_utc_millis(text)
 }
 #[derive(Default)]
 struct Book {

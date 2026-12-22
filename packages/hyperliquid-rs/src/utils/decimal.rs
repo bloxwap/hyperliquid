@@ -10,6 +10,9 @@ use std::borrow::Cow;
 pub const MAX_EXP: i64 = 9_000_000_000_000_000;
 /// Default decimal.js lower exponent bound (`minE`).
 pub const MIN_EXP: i64 = -9_000_000_000_000_000;
+/// Maximum fixed-point exponent magnitude allowed when expanding to plain decimal notation,
+/// preventing unbounded string allocation / OOM from tiny scientific-notation inputs.
+pub const MAX_FIXED_EXPONENT: i64 = 1_000;
 
 /// Exponent saturation ceiling when parsing scientific notation (well beyond `MAX_EXP` and any
 /// string length representable in memory).
@@ -239,6 +242,24 @@ pub(crate) fn non_finite_label(value: f64) -> &'static str {
 }
 
 impl DecimalParts {
+    /// Construct a validated [`DecimalParts`], enforcing that `sign` is `1` or `-1` and
+    /// `digits` contains only ASCII digits (`'0'..='9'`).
+    pub fn new(sign: i8, digits: String, exp: i64) -> Result<Self> {
+        if sign != 1 && sign != -1 {
+            return Err(HyperliquidError::format(format!(
+                "Invalid decimal sign: {sign}"
+            )));
+        }
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(HyperliquidError::format(
+                "Invalid decimal digits: expected ASCII digits only",
+            ));
+        }
+        let mut out = Self { sign, digits, exp };
+        strip_trailing_zeros_in_place(&mut out.digits);
+        Ok(out)
+    }
+
     /// Truncate toward zero to `dp` decimal places (`ROUND_DOWN`).
     pub fn to_decimal_places(&mut self, dp: i64) {
         let keep = self.exp.saturating_add(dp);
@@ -307,14 +328,18 @@ impl DecimalParts {
     /// Shared half-even rounding helper for keeping the first `keep` (`1 <= keep < digits.len()`)
     /// significant digits.
     fn round_prefix_half_even(&mut self, keep: usize) {
+        if !self.digits.is_char_boundary(keep) {
+            return;
+        }
         let rest = &self.digits[keep..];
         let prev_odd = (self.digits.as_bytes()[keep - 1] & 1) == 1;
         let round_up = rest > "5" || (rest == "5" && prev_odd);
 
         if round_up {
             // Increment kept digits: find rightmost non-'9' in digits[..keep].
-            // Trailing '9's would become '0's and immediately be stripped, so truncating to `idx`
-            // and bumping `digits[idx - 1]` (which becomes '1'..='9') leaves no trailing zeros.
+            // Trailing '9's would become '0's and immediately be stripped, so truncating to `idx - 1`
+            // and pushing `(target + 1) as char` (which becomes '1'..='9') leaves no trailing zeros
+            // using 100% safe UTF-8 operations.
             let bytes = self.digits.as_bytes();
             let mut idx = keep;
             while idx > 0 && bytes[idx - 1] == b'9' {
@@ -325,10 +350,13 @@ impl DecimalParts {
                 self.digits.push('1');
                 self.exp += 1;
             } else {
-                self.digits.truncate(idx);
-                // Safety: bytes[idx - 1] is ASCII '0'..='8', so +1 yields ASCII '1'..='9'.
-                unsafe {
-                    self.digits.as_bytes_mut()[idx - 1] += 1;
+                let target = bytes[idx - 1];
+                if (b'0'..=b'8').contains(&target) {
+                    // `target` is an ASCII byte so `idx - 1` is guaranteed to be a UTF-8 char boundary.
+                    self.digits.truncate(idx - 1);
+                    self.digits.push((target + 1) as char);
+                } else if self.digits.is_char_boundary(idx) {
+                    self.digits.truncate(idx);
                 }
             }
         } else {
@@ -343,10 +371,18 @@ impl DecimalParts {
         self.digits.is_empty() || self.exp >= self.digits.len() as i64
     }
 
-    /// Render in full decimal notation (no scientific notation), collapsing `-0` to `"0"`.
-    pub fn to_fixed(&self) -> String {
+    /// Render in full decimal notation (no scientific notation), collapsing `-0` to `"0"`,
+    /// rejecting exponents whose magnitude exceeds [`MAX_FIXED_EXPONENT`] with
+    /// [`HyperliquidError::Format`].
+    pub fn try_to_fixed(&self) -> Result<String> {
         if self.digits.is_empty() {
-            return "0".to_owned();
+            return Ok("0".to_owned());
+        }
+        if self.exp > MAX_FIXED_EXPONENT || self.exp < -MAX_FIXED_EXPONENT {
+            return Err(HyperliquidError::format(format!(
+                "Decimal exponent {} exceeds maximum fixed-point bound (±{MAX_FIXED_EXPONENT})",
+                self.exp
+            )));
         }
         let has_minus = self.sign < 0;
         let sign_len = usize::from(has_minus);
@@ -363,7 +399,7 @@ impl DecimalParts {
                 out.push('0');
             }
             out.push_str(&self.digits);
-            out
+            Ok(out)
         } else if (self.exp as usize) >= dlen {
             let trailing_zeros = (self.exp as usize) - dlen;
             let mut out = String::with_capacity(sign_len + dlen + trailing_zeros);
@@ -374,7 +410,7 @@ impl DecimalParts {
             for _ in 0..trailing_zeros {
                 out.push('0');
             }
-            out
+            Ok(out)
         } else {
             let split = self.exp as usize;
             let mut out = String::with_capacity(sign_len + dlen + 1);
@@ -384,7 +420,17 @@ impl DecimalParts {
             out.push_str(&self.digits[..split]);
             out.push('.');
             out.push_str(&self.digits[split..]);
-            out
+            Ok(out)
         }
+    }
+
+    /// Render in full decimal notation (no scientific notation), collapsing `-0` to `"0"`.
+    ///
+    /// # Panics
+    /// Panics if `digits` is non-empty and `|exp| > MAX_FIXED_EXPONENT`; prefer
+    /// [`Self::try_to_fixed`] for untrusted inputs.
+    pub fn to_fixed(&self) -> String {
+        self.try_to_fixed()
+            .expect("DecimalParts::to_fixed exponent exceeds MAX_FIXED_EXPONENT")
     }
 }

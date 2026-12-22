@@ -1,9 +1,15 @@
 /**
  * Shared base64 + raw DEFLATE (RFC 1951) JSON decompression hot path for compressed Hyperliquid
- * subscription channels (`fastAssetCtxs`, `l2`).
+ * subscription channels (`fastAssetCtxs`, `l2`, `pac`, `sac`).
  *
  * @module
  */
+
+/** Maximum decompressed JSON payload size (16 MiB safety cap against raw-DEFLATE bombs). */
+export const MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+
+/** Maximum retained stream merge scratch capacity (4 MiB), matching Rust `MAX_RETAINED_SCRATCH_BYTES`. */
+const MAX_RETAINED_SCRATCH_BYTES = 4 * 1024 * 1024;
 
 /** Reused across frames so UTF-8 decode allocates no decoder state. */
 const TEXT_DECODER = new TextDecoder();
@@ -21,14 +27,8 @@ const BASE64_LUT = /* @__PURE__ */ (() => {
 })();
 
 /**
- * Grows to the largest decoded base64 body seen and is retained between frames, so steady-state
- * base64 decode allocates nothing beyond the inflated output.
- */
-let base64Scratch: Uint8Array<ArrayBuffer> = new Uint8Array(0);
-
-/**
- * Grows to the largest inflated JSON body seen and is retained between frames, so multi-chunk
- * stream merges allocate nothing in steady state.
+ * Grows up to {@linkcode MAX_RETAINED_SCRATCH_BYTES} and is retained between frames, so
+ * steady-state multi-chunk stream merges allocate nothing while oversized frames never pin memory.
  */
 let inflateScratch: Uint8Array<ArrayBuffer> = new Uint8Array(0);
 
@@ -46,11 +46,12 @@ function expectedBase64Bytes(data: string): number {
 }
 
 /**
- * Decode a standard base64 string into binary.
+ * Decode a standard base64 string into an owned binary buffer.
  *
  * Prefers the platform `Buffer` when available (Node, Bun — SIMD-backed and far faster than a
  * per-character JS loop). Falls back to a table-driven decoder for environments without `Buffer`
- * (e.g. some browser / RN builds), writing into the module-level scratch buffer.
+ * (e.g. some browser / RN builds), allocating an owned `Uint8Array` so concurrent asynchronous
+ * `DecompressionStream` pipelines cannot overwrite each other's input bytes.
  *
  * Invalid input throws, matching `atob`: `Buffer.from(..., "base64")` is lenient and would
  * otherwise feed garbage into the inflater, which rejects asynchronously and can surface as an
@@ -80,13 +81,9 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   }
 
   // Table path (no Buffer): alphabet is validated via the LUT so invalid characters throw here.
-  // Length without padding: each 4 chars → 3 bytes; trailing `=` reduce the last group.
-  let padding = 0;
-  if (data.charCodeAt(data.length - 1) === 0x3d) padding++;
-  if (data.charCodeAt(data.length - 2) === 0x3d) padding++;
-  const outLen = (data.length >> 2) * 3 - padding;
-  if (base64Scratch.length < outLen) base64Scratch = new Uint8Array(outLen);
-  const out = base64Scratch;
+  // Allocates an owned Uint8Array so concurrent async DecompressionStream calls never race on shared state.
+  const outLen = expectedBase64Bytes(data);
+  const out: Uint8Array<ArrayBuffer> = new Uint8Array(outLen);
   const lut = BASE64_LUT;
 
   let o = 0;
@@ -103,44 +100,39 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
     if (o < outLen) out[o++] = (triple >> 8) & 0xff;
     if (o < outLen) out[o++] = triple & 0xff;
   }
-  // subarray keeps the ArrayBuffer generic parameter.
-  return out.subarray(0, outLen);
+  return out;
 }
 
 /**
- * Resolves a native synchronous raw-inflate straight to text, when the runtime has one.
+ * Resolves a bounded native synchronous raw-inflate straight to text, when the runtime has one.
  *
- * Bun's own `Bun.inflateSync` (raw DEFLATE by default) is preferred there: it measured ~40% faster
- * than `node:zlib` on a delta frame (1.9 vs 3.5 µs, most of it fixed per-call cost) and ~20% on a
- * snapshot, with byte-identical output. It returns a plain `Uint8Array`, decoded with the shared
- * `TextDecoder`. Elsewhere, `node:zlib` is reachable through `process.getBuiltinModule` on
- * Node >= 22.3; its `inflateRawSync` returns a `Buffer`, whose `toString("utf8")` decodes the
- * ASCII-heavy JSON measurably faster than a `TextDecoder`. Either collapses the whole per-frame
- * stream pipeline — a `DecompressionStream`, a writer, a reader and four-plus promises — into one
- * native call, which also removes the cross-task window that made a frame's payload observable to a
- * later frame. Browser / RN builds have neither, so they keep the `DecompressionStream` path below.
- * Exported (never from `mod.ts`) so tests can resolve against a scope without `Bun` and reach the
- * `node:zlib` arm, which Bun itself never takes.
+ * Uses `node:zlib`'s `inflateRawSync(data, { maxOutputLength })` (available via
+ * `process.getBuiltinModule` on both Bun and Node >= 22.3) so decompression bombs fail closed at
+ * the native layer instead of OOM-crashing the process (`Bun.inflateSync` has no output cap).
+ * Browser / RN builds have no `node:zlib` and use the bounded `DecompressionStream` path below.
  *
  * @param scope The global object to probe; production always passes `globalThis`.
  */
-export function resolveInflateRawSync(scope: object): ((data: Uint8Array) => string) | undefined {
-  const bun = (scope as { Bun?: { inflateSync?: (data: Uint8Array) => Uint8Array } }).Bun;
-  const bunInflate = bun?.inflateSync;
-  if (typeof bunInflate === "function") return (data: Uint8Array): string => TEXT_DECODER.decode(bunInflate(data));
-
+export function resolveInflateRawSync(scope: object): ((data: Uint8Array, maxBytes?: number) => string) | undefined {
   const proc = (scope as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
-  const zlib = proc?.getBuiltinModule?.("node:zlib") as { inflateRawSync?: (d: Uint8Array) => Uint8Array } | undefined;
+  const zlib = proc?.getBuiltinModule?.("node:zlib") as
+    | { inflateRawSync?: (d: Uint8Array, opts?: { maxOutputLength?: number }) => Uint8Array }
+    | undefined;
   const zlibInflate = zlib?.inflateRawSync;
   if (typeof zlibInflate !== "function") return undefined;
   // The cast is structural: the declared return type stays `Uint8Array` so the browser/RN
   // type-check stays clean, but node:zlib hands back a `Buffer`.
-  return (data: Uint8Array): string =>
-    (zlibInflate.call(zlib, data) as Uint8Array & { toString(encoding: "utf8"): string }).toString("utf8");
+  return (data: Uint8Array, maxBytes: number = MAX_DECOMPRESSED_BYTES): string =>
+    (
+      zlibInflate.call(zlib, data, { maxOutputLength: maxBytes }) as Uint8Array & {
+        toString(encoding: "utf8"): string;
+      }
+    ).toString("utf8");
 }
 
 /** The runtime's native sync inflater, resolved once at module load: the answer cannot change. */
-const INFLATE_RAW_SYNC: ((data: Uint8Array) => string) | undefined = /* @__PURE__ */ resolveInflateRawSync(globalThis);
+const INFLATE_RAW_SYNC: ((data: Uint8Array, maxBytes?: number) => string) | undefined =
+  /* @__PURE__ */ resolveInflateRawSync(globalThis);
 
 /**
  * When `true`, {@linkcode decompressJson} skips the native sync inflater and uses `DecompressionStream`.
@@ -161,27 +153,23 @@ export function canDecompressSync(): boolean {
 /**
  * Native decode of a base64 + raw DEFLATE payload. Only valid when {@linkcode canDecompressSync}
  * is `true`; callers check that first.
- *
- * The pooled `Buffer` feeds the inflater directly — it is fully consumed before this returns, so
- * the defensive copy `decodeBase64` makes for `DecompressionStream.write`'s typing buys nothing
- * here, and the decoded length stands in for that path's full-string alphabet scan.
  */
-export function decompressJsonSync<T>(data: string): T {
-  const inflateToText = INFLATE_RAW_SYNC as (data: Uint8Array) => string;
+export function decompressJsonSync<T>(data: string, maxBytes: number = MAX_DECOMPRESSED_BYTES): T {
+  const inflateToText = INFLATE_RAW_SYNC as (data: Uint8Array, maxBytes?: number) => string;
   const Buf = (globalThis as { Buffer?: { from(data: string, enc: string): Uint8Array } }).Buffer;
   if (Buf === undefined) {
     // No `Buffer` to decode through: fall back to the table decoder, but keep the sync inflater.
-    return JSON.parse(inflateToText(decodeBase64(data))) as T;
+    return JSON.parse(inflateToText(decodeBase64(data), maxBytes)) as T;
   }
   if (data.length === 0 || data.length % 4 !== 0) throw new Error("Invalid base64");
   const pooled = Buf.from(data, "base64");
   if (pooled.byteLength !== expectedBase64Bytes(data)) throw new Error("Invalid base64");
-  return JSON.parse(inflateToText(pooled)) as T;
+  return JSON.parse(inflateToText(pooled, maxBytes)) as T;
 }
 
-/** Decode a base64 + raw DEFLATE (RFC 1951) payload into parsed JSON. */
-export async function decompressJson<T>(data: string): Promise<T> {
-  if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests) return decompressJsonSync<T>(data);
+/** Decode a base64 + raw DEFLATE (RFC 1951) payload into parsed JSON with strict output cap. */
+export async function decompressJson<T>(data: string, maxBytes: number = MAX_DECOMPRESSED_BYTES): Promise<T> {
+  if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests) return decompressJsonSync<T>(data, maxBytes);
 
   const bytes = decodeBase64(data);
   const stream = new DecompressionStream("deflate-raw");
@@ -193,29 +181,37 @@ export async function decompressJson<T>(data: string): Promise<T> {
   writeSide.catch(() => {});
 
   const reader = stream.readable.getReader();
-  // Fast path: the common small update fits in one stream chunk — no merge, no scratch grow.
-  const first = await reader.read();
-  if (first.done) return JSON.parse(TEXT_DECODER.decode(new Uint8Array(0))) as T;
-  const second = await reader.read();
-  if (second.done) {
-    // Single chunk: decode in place. `first.value` is owned by the stream and is not retained.
-    return JSON.parse(TEXT_DECODER.decode(first.value)) as T;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  while (true) {
+    const result = await reader.read();
+    if (result.done) break;
+    const chunk = result.value;
+    if (total + chunk.length > maxBytes) {
+      await Promise.allSettled([reader.cancel()]);
+      throw new Error("Decompressed payload exceeds safety limit");
+    }
+    chunks.push(chunk);
+    total += chunk.length;
   }
 
-  // Multi-chunk: merge into the retained scratch, growing only when a frame exceeds the previous max.
-  let total = first.value.length + second.value.length;
-  const chunks: Uint8Array[] = [first.value, second.value];
-  let result = await reader.read();
-  while (!result.done) {
-    chunks.push(result.value);
-    total += result.value.length;
-    result = await reader.read();
+  if (chunks.length === 0) return JSON.parse(TEXT_DECODER.decode(new Uint8Array(0))) as T;
+  if (chunks.length === 1) return JSON.parse(TEXT_DECODER.decode(chunks[0]!)) as T;
+
+  // Multi-chunk: reuse retained scratch up to MAX_RETAINED_SCRATCH_BYTES; oversized frames use a
+  // one-shot buffer so peak frames never pin unbounded heap memory.
+  let merged: Uint8Array<ArrayBuffer>;
+  if (total <= MAX_RETAINED_SCRATCH_BYTES) {
+    if (inflateScratch.length < total) inflateScratch = new Uint8Array(total);
+    merged = inflateScratch;
+  } else {
+    merged = new Uint8Array(total);
   }
-  if (inflateScratch.length < total) inflateScratch = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
-    inflateScratch.set(chunk, offset);
+    merged.set(chunk, offset);
     offset += chunk.length;
   }
-  return JSON.parse(TEXT_DECODER.decode(inflateScratch.subarray(0, total))) as T;
+  return JSON.parse(TEXT_DECODER.decode(merged.subarray(0, total))) as T;
 }

@@ -4,13 +4,13 @@ Test suite for the SDK, run with `bun test`.
 
 ## Layout
 
-| Directory          | Covers                                                                       |
-| ------------------ | ---------------------------------------------------------------------------- |
+| Directory          | Covers                                                                           |
+| ------------------ | -------------------------------------------------------------------------------- |
 | `tests/api/`       | The four API clients (info, exchange, explorer, subscription) and their schemas. |
-| `tests/signing/`   | Signing: canonicalization, digests, msgpack, keccak, multi-sig, wallets.     |
-| `tests/transport/` | HTTP and WebSocket transports, plus abort, rate limiting, caching, redaction. |
-| `tests/utils/`     | Symbol conversion and decimal formatting.                                    |
-| `tests/perf/`      | Offline performance suite with its own README, harness, and regression gate. |
+| `tests/signing/`   | Signing: canonicalization, digests, msgpack, keccak, multi-sig, wallets.         |
+| `tests/transport/` | HTTP and WebSocket transports, plus abort, rate limiting, caching, redaction.    |
+| `tests/utils/`     | Symbol conversion and decimal formatting.                                        |
+| `tests/perf/`      | Offline performance suite with its own README, harness, and regression gate.     |
 
 ## Running
 

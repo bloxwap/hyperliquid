@@ -11,8 +11,7 @@ DEST="$RUNNER_TEMP/codecov"
 BIN="$DEST/codecov"
 
 mkdir -p "$DEST"
-curl -fsSL "https://github.com/codecov/codecov-cli/releases/download/${VERSION}/codecovcli_macos" \
-  -o "$BIN"
+curl --proto '=https' --tlsv1.2 -fsSL   "https://github.com/codecov/codecov-cli/releases/download/${VERSION}/codecovcli_macos"   -o "$BIN"
 actual=$(shasum -a 256 "$BIN")
 actual=${actual%% *}
 if [ "$actual" != "$EXPECTED_SHA256" ]; then
@@ -21,9 +20,6 @@ if [ "$actual" != "$EXPECTED_SHA256" ]; then
 fi
 chmod +x "$BIN"
 
-"$BIN" upload-coverage \
-  -t "$CODECOV_TOKEN" \
-  --file "$FILE" \
-  --disable-search \
-  --fail-on-error \
-  --git-service github
+# codecov-cli reads CODECOV_TOKEN directly from the inherited environment variable;
+# never pass the secret via `-t` on process argv.
+"$BIN" upload-coverage   --file "$FILE"   --disable-search   --fail-on-error   --git-service github

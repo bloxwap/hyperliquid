@@ -40,12 +40,12 @@ With multiple sockets, the default `startup: "all"` waits for every feed to sett
 
 When a socket reopens, the reader immediately requests fresh subscriptions and waits for a new depth snapshot before applying diffs. The transport controls connection backoff. A 500 ms retry remains for decoding and subscription failures and as a fallback for custom transports that omit the open event.
 
-| Accessor | Feed and behavior |
-| --- | --- |
-| `book(coin)` | Up to 20 bid and ask levels. `l2` diffs remove indexes from the previous book before replacing levels by price. An updated level can lack `n`. |
-| `bbo(coin)` | Best bid and offer. No message is required for an unchanged quote. |
-| `prices(coin)`, `markPrice(coin)`, `midPrice(coin)` | `fastAssetCtxs` patches. An omitted price is unchanged. A null mid means no mid. Set `prices: false` to disable. |
-| `perpContext(dex, index)`, `spotContext(coin)` | Enable `contexts: true` for `pac` and `sac`. Perp indexes follow the DEX universe. The main DEX uses the empty string. Standalone `SubscriptionClient.pac()` and `.sac()` deliver decoded patches. |
+| Accessor                                                              | Feed and behavior                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `book(coin)`                                                          | Up to 20 bid and ask levels. `l2` diffs remove indexes from the previous book before replacing levels by price. An updated level can lack `n`.                                                                                                             |
+| `bbo(coin)`                                                           | Best bid and offer. No message is required for an unchanged quote.                                                                                                                                                                                         |
+| `prices(coin)`, `markPrice(coin)`, `midPrice(coin)`                   | `fastAssetCtxs` patches. An omitted price is unchanged. A null mid means no mid. Set `prices: false` to disable.                                                                                                                                           |
+| `perpContext(dex, index)`, `spotContext(coin)`                        | Enable `contexts: true` for `pac` and `sac`. Perp indexes follow the DEX universe. The main DEX uses the empty string. Standalone `SubscriptionClient.pac()` and `.sac()` deliver decoded patches.                                                         |
 | `account(user)`, `positions(user)`, `openOrders(user)`, `fills(user)` | Set `users` to the addresses to follow. Main-DEX account and orders, plus up to 2,000 recent unique fills per user. For immediate order status changes, set `orderUpdates: true` on a dedicated socket for one user. That channel lacks a user identifier. |
 
 `time` is the exchange timestamp when present. `receivedAt` is the local wall time of application. Keep machines synchronized. A locally recent receipt alone cannot prove exchange freshness. Mids, contexts and order snapshots lack a comparable exchange timestamp. For compressed market feeds the reader switches to a live standby after three seconds of channel silence by default (`stallTimeoutMs`). Unversioned account feeds use primary-first failover. The convenience price and position methods return plain values. Use `prices()` and `account()` for their timestamps.
@@ -59,16 +59,19 @@ Set `reconcileMs` to rotate one verification request per interval across books, 
 ```ts
 import { FreshInfoTransport, HttpTransport, InfoClient } from "@bloxwap/hyperliquid";
 
-const reads = new FreshInfoTransport([
-  { name: "native", transport: new HttpTransport() },
-  { name: "alternate", transport: new HttpTransport({ apiUrl: providerUrl }), infoTypes: ["l2Book"] },
-], {
-  maxAgeMs: 1000,
-  hedgeDelayMs: 40,
-  selectionWindowMs: 8,
-  probeEvery: 50,
-  probeIntervalMs: 5000,
-});
+const reads = new FreshInfoTransport(
+  [
+    { name: "native", transport: new HttpTransport() },
+    { name: "alternate", transport: new HttpTransport({ apiUrl: providerUrl }), infoTypes: ["l2Book"] },
+  ],
+  {
+    maxAgeMs: 1000,
+    hedgeDelayMs: 40,
+    selectionWindowMs: 8,
+    probeEvery: 50,
+    probeIntervalMs: 5000,
+  },
+);
 const client = new InfoClient({ transport: reads });
 await client.l2Book({ coin: "BTC" });
 console.table(reads.stats());
@@ -126,7 +129,7 @@ Hyperliquid recommends [Tokyo for node latency](https://github.com/hyperliquid-d
 ```ts
 import { HyperCoreNodeTransport, HttpTransport, InfoClient, NodeBookFeed } from "@bloxwap/hyperliquid";
 
-const books = new NodeBookFeed(frame => reader.ingestBook("node", frame));
+const books = new NodeBookFeed((frame) => reader.ingestBook("node", frame));
 const transport = new HyperCoreNodeTransport({ books, fallback: new HttpTransport(), maxAgeMs: 1000 });
 const local = new InfoClient({ transport });
 await local.openOrders({ user });
@@ -147,7 +150,7 @@ The executable reads one market, joins status and diff batches by height and tim
 Keep [uncommitted transaction inputs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency) separate from confirmed state. With `split_client_blocks` enabled on the node and its upstream path, pass each fresh decoded [timestamp and transaction pair](https://www.quicknode.com/docs/hyperliquid/datasets/mempool-txs) to the estimator.
 
 ```ts
-reader.speculative.observeTransaction(record, assetId => symbols.get(assetId));
+reader.speculative.observeTransaction(record, (assetId) => symbols.get(assetId));
 const estimate = reader.speculative.book("BTC");
 const observed = reader.confirmed.book("BTC");
 console.log(estimate?.confirmed, observed?.time, reader.speculative.stats());
@@ -160,7 +163,7 @@ import { GossipPriorityMonitor, NodeBookFeed } from "@bloxwap/hyperliquid";
 
 const monitor = new GossipPriorityMonitor(publicInfoTransport, nodePublicIp);
 await monitor.refresh();
-const feed = new NodeBookFeed(frame => monitor.record(frame.time));
+const feed = new NodeBookFeed((frame) => monitor.record(frame.time));
 console.log(monitor.stats());
 ```
 

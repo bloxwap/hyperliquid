@@ -14,6 +14,8 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::io::{Read, Write};
 
+/// Maximum decompressed JSON frame size (16 MiB safety cap against raw-DEFLATE bombs).
+pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum retained per-thread scratch capacity (4 MiB) so occasional huge snapshots
 /// do not pin unbounded memory across quiet periods.
 const MAX_SCRATCH_CAPACITY: usize = 4 * 1024 * 1024;
@@ -64,8 +66,14 @@ fn decode_inflate_parse<T: DeserializeOwned>(
         .map_err(|e| HyperliquidError::transport(format!("Invalid base64: {e}")))?;
 
     inflated_buf.clear();
-    let mut decoder = DeflateDecoder::new(b64_buf.as_slice());
+    let mut decoder =
+        DeflateDecoder::new(b64_buf.as_slice()).take((MAX_DECOMPRESSED_BYTES + 1) as u64);
     decoder.read_to_end(inflated_buf)?;
+    if inflated_buf.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(HyperliquidError::transport(
+            "Decompressed payload exceeds safety limit",
+        ));
+    }
 
     let parsed = serde_json::from_slice::<T>(inflated_buf)?;
     Ok(parsed)

@@ -1,4 +1,5 @@
 ---
+
 title: Agent wallets and vaults
 description: Authorize agent wallets and trade on behalf of Hyperliquid vaults and subaccounts.
 ---
@@ -23,7 +24,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { arbitrum } from "viem/chains";
 
 // Browser wallet (e.g., MetaMask)
-const [account] = await window.ethereum!.request({ method: "eth_requestAccounts" }) as `0x${string}`[];
+const [account] = (await window.ethereum!.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
 const wallet = createWalletClient({ account, chain: arbitrum, transport: custom(window.ethereum!) });
 
 const transport = new HttpTransport();
@@ -41,7 +42,12 @@ await client.approveAgent({
 
 // 2. Trade with agent (no popups)
 const agentClient = new ExchangeClient({ transport, wallet: agentSigner });
-await agentClient.order({ orders: [/* ... */], grouping: "na" });
+await agentClient.order({
+  orders: [
+    /* ... */
+  ],
+  grouping: "na",
+});
 ```
 
 Agents expire after 90 days by default. To set a custom expiration (up to 180 days), append `valid_until <timestamp>` to
@@ -69,9 +75,17 @@ const client = new ExchangeClient({
 ```
 
 ```ts
-await client.order({ orders: [/* ... */], grouping: "na" }, {
-  vaultAddress: "0x...", // takes precedence over `defaultVaultAddress`
-});
+await client.order(
+  {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  },
+  {
+    vaultAddress: "0x...", // takes precedence over `defaultVaultAddress`
+  },
+);
 ```
 
 ### Manage vaults
@@ -109,9 +123,17 @@ const result = await client.createSubAccount({ name: "trading-bot" });
 const subAccountAddress = result.response.data;
 
 // Trade on behalf of sub-account
-await client.order({ orders: [/* ... */], grouping: "na" }, {
-  vaultAddress: subAccountAddress,
-});
+await client.order(
+  {
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  },
+  {
+    vaultAddress: subAccountAddress,
+  },
+);
 
 // Transfer funds
 await client.subAccountTransfer({

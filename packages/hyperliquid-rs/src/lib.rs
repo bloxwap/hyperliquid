@@ -1,6 +1,8 @@
 //! Native Rust Hyperliquid SDK (`bloxwap-hyperliquid`) with full feature parity
 //! to `@bloxwap/hyperliquid`.
 
+#![forbid(unsafe_code)]
+
 pub mod actions;
 pub mod api;
 pub mod core;

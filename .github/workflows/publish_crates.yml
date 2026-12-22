@@ -11,17 +11,17 @@ on:
       dry_run:
         description: "Run cargo publish --dry-run without uploading to crates.io"
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: publish-crates
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   security:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     uses: bloxwap/.github/.github/workflows/security-scan.yml@c5218cfdc6193c34372bf94d48c9a89c0e75c9c9 # v1.2.0
     permissions:
       contents: read
@@ -33,7 +33,8 @@ jobs:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
 
   verify:
-    # Runs immediately in parallel with security on warm [self-hosted, macOS, ARM64, rust-native].
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    # Runs cleanly in an isolated target directory without shared PR caches or sccache.
     runs-on: [self-hosted, macOS, ARM64, rust-native]
     timeout-minutes: 15
     permissions:
@@ -42,25 +43,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          clean: false
-      - name: Selective clean
-        run: git clean -ffdx -e node_modules -e '**/node_modules'
 
-      - name: Ensure Rust toolchain and warm Cargo cache
+      - name: Verify pre-provisioned Rust toolchain and isolate Cargo target dir
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-            export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+            echo "Rust toolchain is missing on pre-provisioned rust-native runner" >&2
+            exit 1
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           if [ -d /opt/homebrew/bin ]; then echo "/opt/homebrew/bin" >> "$GITHUB_PATH"; fi
-          mkdir -p "$HOME/.cache/bloxwap-cargo/hyperliquid"
-          echo "CARGO_TARGET_DIR=$HOME/.cache/bloxwap-cargo/hyperliquid" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null 2>&1; then
-            echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
-          fi
+          mkdir -p "$RUNNER_TEMP/cargo-target"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/cargo-target" >> "$GITHUB_ENV"
           rustc --version
           cargo --version
 
@@ -83,10 +78,10 @@ jobs:
           cargo package --locked -p bloxwap-hyperliquid
 
   publish:
-    # Fast ~10s publish using --no-verify (verify already compiled, tested, and ran cargo package).
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     needs: [security, verify]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: crates-release
     permissions:
       contents: read
@@ -102,11 +97,11 @@ jobs:
         run: |
           set -eu
           if [ "$DRY_RUN" = "true" ]; then
-            cargo publish --dry-run --no-verify --locked -p bloxwap-hyperliquid
+            cargo publish --dry-run --locked -p bloxwap-hyperliquid
           else
             if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
               echo "CARGO_REGISTRY_TOKEN is not set in the crates-release environment" >&2
               exit 1
             fi
-            cargo publish --no-verify --locked -p bloxwap-hyperliquid
+            cargo publish --locked -p bloxwap-hyperliquid
           fi

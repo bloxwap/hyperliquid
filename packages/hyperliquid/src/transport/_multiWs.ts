@@ -30,8 +30,7 @@ export interface MultiWebSocketUpstream {
 
 /** Custom deduplication token returned by {@linkcode MultiWebSocketTransportOptions.dedup}. */
 export type FrameDedupToken =
-  | { readonly kind: "monotonic"; readonly value: number }
-  | { readonly kind: "id"; readonly value: string | number };
+  { readonly kind: "monotonic"; readonly value: number } | { readonly kind: "id"; readonly value: string | number };
 
 /** Configuration options for {@linkcode MultiWebSocketTransport}. */
 export interface MultiWebSocketTransportOptions {
@@ -92,6 +91,8 @@ interface UpstreamMetric {
 }
 
 const BUILTIN_RACE_CHANNELS: ReadonlySet<string> = new Set(["l2Book", "bbo", "trades", "orderUpdates", "userFills"]);
+/** Maximum permitted future clock skew for `l2Book`/`bbo` monotonic timestamps (ms). */
+const MAX_FUTURE_SKEW_MS = 1_000;
 
 /**
  * Active-active / hot-standby multi-upstream WebSocket subscription transport.
@@ -175,7 +176,7 @@ export class MultiWebSocketTransport implements ISubscriptionTransport {
     const useRace =
       this._mode === "race" ||
       (this._mode === "auto" && (BUILTIN_RACE_CHANNELS.has(channel) || this._dedup !== undefined));
-    const filter = useRace ? createRaceFilter<T>(channel, this._dedupCacheSize, this._dedup) : undefined;
+    const filter = useRace ? createRaceFilter<T>(channel, this._dedupCacheSize, this._dedup, this._runtime) : undefined;
     const count = this._upstreams.length;
     const handles: (ISubscription | undefined)[] = new Array(count);
     const live: boolean[] = new Array(count).fill(false);
@@ -347,6 +348,7 @@ function createRaceFilter<T>(
   channel: string,
   cacheSize: number,
   customDedup: ((channel: string, detail: unknown) => FrameDedupToken | undefined) | undefined,
+  runtime: Runtime,
 ): (event: CustomEvent<T>) => CustomEvent<T> | undefined {
   let lastMonotonic = Number.NEGATIVE_INFINITY;
   let seenIds: BoundedIdSet | undefined;
@@ -359,7 +361,7 @@ function createRaceFilter<T>(
       const token = customDedup(channel, detail);
       if (token !== undefined) {
         if (token.kind === "monotonic") {
-          if (token.value <= lastMonotonic) return undefined;
+          if (!Number.isFinite(token.value) || token.value <= lastMonotonic) return undefined;
           lastMonotonic = token.value;
           return event;
         }
@@ -368,9 +370,17 @@ function createRaceFilter<T>(
     }
 
     if (channel === "l2Book" || channel === "bbo") {
-      if (typeof detail === "object" && detail !== null && typeof (detail as { time?: unknown }).time === "number") {
-        const time = (detail as { time: number }).time;
-        if (time <= lastMonotonic) return undefined;
+      if (typeof detail === "object" && detail !== null && "time" in detail) {
+        const time = (detail as { time?: unknown }).time;
+        if (
+          typeof time !== "number" ||
+          !Number.isSafeInteger(time) ||
+          time < 0 ||
+          time > runtime.now() + MAX_FUTURE_SKEW_MS ||
+          time <= lastMonotonic
+        ) {
+          return undefined;
+        }
         lastMonotonic = time;
       }
       return event;

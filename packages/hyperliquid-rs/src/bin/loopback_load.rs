@@ -2031,7 +2031,7 @@ async fn run(cli: Cli) -> Result<()> {
             runtime: format!("Rust {} (tokio + reqwest + tungstenite)", env!("CARGO_PKG_VERSION")),
             cpu: detect_cpu_name(),
             os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-            date: chrono::Utc::now().to_rfc3339(),
+            date: hyperliquid::utils::time::now_rfc3339_millis(),
             quick: cli.quick,
             http_url,
             ws_url,

@@ -37,13 +37,13 @@ Node 22.22.0, Bun 1.4.0, Next 16.3.8 and Playwright 1.64.0 are used for both sid
 `NEXT_PUBLIC_BASE_PATH=/hyperliquid` and reduced motion. [Before](before-sizes.json) and [after](after-sizes.json)
 measure every exported asset with individual Node `gzipSync` defaults:
 
-| Metric | Delta |
-| --- | ---: |
-| JS | +1,580 raw / +554 gzip B |
-| CSS | +11,859 raw / +2,160 gzip B |
-| Entire static export | +13,439 B; 199 files unchanged |
-| Font payload | 0 B; 22 files unchanged |
-| Vendored archives | −3,561,410 B (4,446,466 → 885,056 B) |
+| Metric               |                                Delta |
+| -------------------- | -----------------------------------: |
+| JS                   |             +1,580 raw / +554 gzip B |
+| CSS                  |          +11,859 raw / +2,160 gzip B |
+| Entire static export |       +13,439 B; 199 files unchanged |
+| Font payload         |              0 B; 22 files unchanged |
+| Vendored archives    | −3,561,410 B (4,446,466 → 885,056 B) |
 
 This is the cumulative candidate refresh cost, not an isolated Callout-runtime measurement or owner approval.
 Formal rollout review and eventual registry replacement remain separate acceptance work.

@@ -1,0 +1,534 @@
+//! Security regression tests for `bloxwap-hyperliquid`.
+
+use async_trait::async_trait;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use hyperliquid::api::subscription::client::decompress_raw_deflate_value;
+use hyperliquid::errors::{HyperliquidError, Result};
+use hyperliquid::signing::{NonceManager, PrivateKeyWallet};
+use hyperliquid::transport::base::{
+    Endpoint, RequestTransport, SubscribeOptions, Subscription, SubscriptionListener,
+    SubscriptionTransport,
+};
+use hyperliquid::transport::http::{HttpTransport, HttpTransportOptions};
+use hyperliquid::transport::multi_ws::{
+    MultiWebSocketTransport, MultiWebSocketTransportOptions, MultiWebSocketUpstream,
+};
+use hyperliquid::transport::runtime::FakeRuntime;
+use hyperliquid::transport::websocket::decompress::{
+    compress_json_for_test, decompress_json_value, MAX_DECOMPRESSED_BYTES,
+};
+use hyperliquid::transport::websocket::{
+    WebSocketKeepAliveOptions, WebSocketTransport, WebSocketTransportOptions,
+};
+use hyperliquid::utils::decimal::DecimalParts;
+use hyperliquid::utils::format::{format_price, format_size, MarketType};
+use hyperliquid::utils::symbol_converter::{RoundPriceOptions, Side, SymbolConverter};
+use hyperliquid::{ExchangeClient, ExchangeConfig, ExchangeSigner, Runtime};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+
+const ANVIL_KEY_0: &str = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+
+// ---------------------------------------------------------------------------
+// 1. DecimalParts UTF-8 soundness (no UB) & scientific-notation DoS cap
+// ---------------------------------------------------------------------------
+
+#[test]
+fn decimal_parts_never_produces_invalid_utf8_from_public_fields() {
+    // Previously triggered UB: 0x7f incremented in-place to invalid UTF-8 byte 0x80.
+    let mut del_parts = DecimalParts {
+        sign: 1,
+        digits: "\x7f6".to_owned(),
+        exp: 2,
+    };
+    del_parts.to_significant_digits_half_even(1);
+    assert!(std::str::from_utf8(del_parts.digits.as_bytes()).is_ok());
+
+    // Multi-byte UTF-8 input must neither panic nor corrupt UTF-8.
+    let mut utf8_parts = DecimalParts {
+        sign: 1,
+        digits: "é6".to_owned(),
+        exp: 2,
+    };
+    utf8_parts.to_significant_digits_half_even(1);
+    assert!(std::str::from_utf8(utf8_parts.digits.as_bytes()).is_ok());
+
+    // Validating constructor rejects non-ASCII digits and invalid signs.
+    assert!(DecimalParts::new(1, "\x7f6".to_owned(), 2).is_err());
+    assert!(DecimalParts::new(0, "123".to_owned(), 2).is_err());
+    let valid = DecimalParts::new(-1, "12300".to_owned(), 3).unwrap();
+    assert_eq!(valid.digits, "123");
+    assert_eq!(valid.try_to_fixed().unwrap(), "-123");
+}
+
+#[test]
+fn scientific_notation_exponent_dos_is_rejected_cleanly() {
+    for huge in ["1e5000", "1e500000000", "1e9000000000000000", "-1e2000"] {
+        assert!(
+            matches!(
+                format_price(huge, 0, MarketType::Perp),
+                Err(HyperliquidError::Format(_))
+            ),
+            "expected Format error for format_price({huge})"
+        );
+        assert!(
+            matches!(format_size(huge, 0), Err(HyperliquidError::Format(_))),
+            "expected Format error for format_size({huge})"
+        );
+    }
+
+    // Tiny scientific notation with huge sz_decimals must not allocate thousands of leading zeros.
+    assert!(matches!(
+        format_size("1e-2000", 5_000),
+        Err(HyperliquidError::Format(_))
+    ));
+
+    // SymbolConverter tick/round helpers reject extreme exponents cleanly.
+    let sc = SymbolConverter::from_raw_metadata(
+        &json!({ "universe": [{ "name": "BTC", "szDecimals": 5 }] }),
+        &json!({ "tokens": [], "universe": [] }),
+        None,
+        None,
+    )
+    .unwrap();
+    // Integer tick size is always O(1) "1", while round_price must reject unbounded expansion.
+    assert_eq!(sc.get_tick_size("BTC", "1e5000").unwrap().as_deref(), Some("1"));
+    assert!(matches!(
+        sc.round_price("BTC", Side::Buy, "1e5000", RoundPriceOptions::default()),
+        Err(HyperliquidError::Format(_))
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// 2. Decompression bomb caps (both transport::websocket::decompress and subscription client)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn raw_deflate_bombs_are_rejected_in_both_decompressors() {
+    // 17 MiB valid JSON string compresses to ~17 KiB of raw DEFLATE.
+    let huge_json = format!("\"{}\"", "A".repeat(MAX_DECOMPRESSED_BYTES + 1024 * 1024));
+    let bomb_b64 = compress_json_for_test(&huge_json);
+    assert!(bomb_b64.len() < 128 * 1024);
+
+    let err1 = decompress_json_value(&bomb_b64).unwrap_err();
+    assert!(
+        err1.to_string().contains("safety limit"),
+        "unexpected transport decompress error: {err1}"
+    );
+
+    let err2 = decompress_raw_deflate_value(&bomb_b64).unwrap_err();
+    assert!(
+        err2.to_string().contains("safety limit"),
+        "unexpected subscription decompress error: {err2}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 3. HTTP redirect SSRF disabled & bounded response / gzip bomb protection
+// ---------------------------------------------------------------------------
+
+async fn spawn_raw_http_server(
+    handler: impl Fn(usize, String) -> Vec<u8> + Send + Sync + 'static,
+) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let handler = Arc::new(handler);
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let h = Arc::clone(&handler);
+            let idx = hits_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let resp = h(idx, req);
+                let _ = socket.write_all(&resp).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), hits)
+}
+
+#[tokio::test]
+async fn http_transport_blocks_redirects_and_bounds_responses_and_gzip_bombs() {
+    // Secondary target that must NEVER be hit via redirect.
+    let (target_url, target_hits) = spawn_raw_http_server(|_, _| {
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"leaked\":1}".to_vec()
+    })
+    .await;
+
+    let target_for_redirect = target_url.clone();
+    let (server_url, _) = spawn_raw_http_server(move |_, req| {
+        if req.contains("\"redirectTest\"") {
+            return format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target_for_redirect}/info\r\nContent-Length: 0\r\n\r\n"
+            )
+            .into_bytes();
+        }
+        if req.contains("\"oversizedRaw\"") {
+            let body = format!("{{\"data\":\"{}\"}}", "x".repeat(4096));
+            return format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_bytes();
+        }
+        if req.contains("\"gzipBomb\"") {
+            let raw = format!("{{\"data\":\"{}\"}}", "z".repeat(128 * 1024));
+            let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+            enc.write_all(raw.as_bytes()).unwrap();
+            let gz = enc.finish().unwrap();
+            let mut out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                gz.len()
+            )
+            .into_bytes();
+            out.extend_from_slice(&gz);
+            return out;
+        }
+        // Oversized 500 error body
+        let err_body = "E".repeat(64 * 1024);
+        format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+            err_body.len(),
+            err_body
+        )
+        .into_bytes()
+    })
+    .await;
+
+    let transport = HttpTransport::new(HttpTransportOptions {
+        api_url: Some(server_url),
+        max_response_bytes: 1024,
+        ..Default::default()
+    })
+    .unwrap();
+
+    // 1. 302 redirect is NOT followed and returns 302 error.
+    let err = transport
+        .request(Endpoint::Info, &json!({ "type": "redirectTest" }), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        HyperliquidError::HttpRequest {
+            status: Some(302),
+            ..
+        }
+    ));
+    assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Oversized 2xx JSON body is rejected.
+    let err = transport
+        .request(Endpoint::Info, &json!({ "type": "oversizedRaw" }), None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds maximum allowed size"));
+
+    // 3. Transparent gzip bomb expanding beyond max_response_bytes is rejected.
+    let err = transport
+        .request(Endpoint::Info, &json!({ "type": "gzipBomb" }), None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds maximum allowed size"));
+
+    // 4. Oversized error body is truncated safely without failing to surface 500.
+    let err = transport
+        .request(Endpoint::Info, &json!({ "type": "oversizedErr" }), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        HyperliquidError::HttpRequest {
+            status: Some(500),
+            ..
+        }
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// 4. MultiWebSocketTransport watermark poisoning protection
+// ---------------------------------------------------------------------------
+
+struct MockSubUpstream {
+    listeners: Mutex<Vec<SubscriptionListener>>,
+}
+
+impl MockSubUpstream {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            listeners: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn emit(&self, val: Value) {
+        let ls = self.listeners.lock().clone();
+        for l in ls {
+            l(val.clone());
+        }
+    }
+}
+
+#[async_trait]
+impl SubscriptionTransport for MockSubUpstream {
+    fn is_testnet(&self) -> bool {
+        false
+    }
+
+    async fn subscribe(
+        &self,
+        _channel: &str,
+        _payload: Value,
+        listener: SubscriptionListener,
+        _options: SubscribeOptions,
+    ) -> Result<Subscription> {
+        self.listeners.lock().push(listener);
+        Ok(Subscription::from_sync(|| {}))
+    }
+}
+
+#[tokio::test]
+async fn multi_ws_rejects_future_and_invalid_watermark_poisoning() {
+    let rt = Arc::new(FakeRuntime::default());
+    let now = rt.now_ms();
+    let healthy = MockSubUpstream::new();
+    let malicious = MockSubUpstream::new();
+
+    let multi = MultiWebSocketTransport::new(
+        vec![
+            MultiWebSocketUpstream::new("healthy", healthy.clone()),
+            MultiWebSocketUpstream::new("malicious", malicious.clone()),
+        ],
+        MultiWebSocketTransportOptions {
+            runtime: Some(rt.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let delivered = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let d = Arc::clone(&delivered);
+    let sub = multi
+        .subscribe(
+            "l2Book",
+            json!({"type": "l2Book", "coin": "BTC"}),
+            Arc::new(move |v| d.lock().push(v)),
+            SubscribeOptions::default(),
+        )
+        .await
+        .unwrap();
+    tokio::task::yield_now().await;
+
+    healthy.emit(json!({"coin": "BTC", "time": now}));
+    // Malicious upstream tries to poison the shared monotonic watermark with absurd future / invalid timestamps.
+    malicious.emit(json!({"coin": "BTC", "time": now + 60_000}));
+    malicious.emit(json!({"coin": "BTC", "time": -1}));
+    malicious.emit(json!({"coin": "BTC", "time": 123.45}));
+    malicious.emit(json!({"coin": "BTC", "time": "999999999999999"}));
+    malicious.emit(json!({"coin": "BTC", "time": 9_007_199_254_740_991u64}));
+
+    // Healthy upstream continues delivering normal updates right after!
+    healthy.emit(json!({"coin": "BTC", "time": now + 100}));
+
+    let frames = delivered.lock();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["time"], json!(now));
+    assert_eq!(frames[1]["time"], json!(now + 100));
+    drop(frames);
+    sub.unsubscribe().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// 5. submit_prepared is_testnet parity check
+// ---------------------------------------------------------------------------
+
+struct CountingTransport {
+    is_testnet: bool,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl RequestTransport for CountingTransport {
+    fn is_testnet(&self) -> bool {
+        self.is_testnet
+    }
+
+    async fn request(
+        &self,
+        _endpoint: Endpoint,
+        _payload: &Value,
+        _cancel: Option<CancellationToken>,
+    ) -> Result<Value> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({ "status": "ok", "response": { "type": "default" } }))
+    }
+}
+
+#[tokio::test]
+async fn submit_prepared_enforces_network_parity() {
+    let wallet = Arc::new(PrivateKeyWallet::from_hex(ANVIL_KEY_0).unwrap());
+    let mainnet_t = Arc::new(CountingTransport {
+        is_testnet: false,
+        calls: AtomicUsize::new(0),
+    });
+    let testnet_t = Arc::new(CountingTransport {
+        is_testnet: true,
+        calls: AtomicUsize::new(0),
+    });
+
+    let mainnet_client = ExchangeClient::new(ExchangeConfig::new(
+        mainnet_t.clone(),
+        ExchangeSigner::Single(wallet.clone()),
+    ))
+    .unwrap();
+    let testnet_client = ExchangeClient::new(ExchangeConfig::new(
+        testnet_t.clone(),
+        ExchangeSigner::Single(wallet),
+    ))
+    .unwrap();
+
+    // Mainnet prepared -> rejected on testnet client without ever touching transport.
+    let prepared_main = mainnet_client
+        .prepare_request(|c| async move { c.claim_rewards().await })
+        .await
+        .unwrap();
+    let err = testnet_client
+        .submit_prepared(&prepared_main, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("network mismatch"));
+    assert_eq!(testnet_t.calls.load(Ordering::SeqCst), 0);
+
+    // Testnet prepared -> rejected on mainnet client without ever touching transport.
+    let prepared_test = testnet_client
+        .prepare_request(|c| async move { c.claim_rewards().await })
+        .await
+        .unwrap();
+    let err = mainnet_client
+        .submit_prepared(&prepared_test, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("network mismatch"));
+    assert_eq!(mainnet_t.calls.load(Ordering::SeqCst), 0);
+
+    // Same-network submission succeeds.
+    mainnet_client
+        .submit_prepared(&prepared_main, None)
+        .await
+        .unwrap();
+    assert_eq!(mainnet_t.calls.load(Ordering::SeqCst), 1);
+}
+
+// ---------------------------------------------------------------------------
+// 6. NonceManager concurrent stale-prune race & count accounting
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nonce_manager_stays_monotonic_and_never_underflows_under_concurrent_pruning() {
+    let rt = Arc::new(FakeRuntime::default());
+    let mgr = Arc::new(NonceManager::with_config(4, rt.clone()));
+
+    // First verify deterministic eviction monotonicity across wall-clock regression.
+    let n1 = mgr.get_nonce("key_a");
+    for i in 0..6 {
+        let _ = mgr.get_nonce(&format!("filler_{i}"));
+    }
+    rt.advance_ms(2_000.0);
+    // Triggers stale prune evicting key_a (prune_now = t0 + 2000 > n1 = t0).
+    let _ = mgr.get_nonce("trigger");
+    assert!(mgr.prune_scans() >= 1);
+    // Even if wall clock steps backwards below n1, re-inserting key_a must exceed n1!
+    rt.set_wall_ms(n1 as i64 - 500);
+    let n2 = mgr.get_nonce("key_a");
+    assert!(n2 > n1, "nonce regressed across prune: {n2} <= {n1}");
+
+    // Multi-threaded concurrent churn + pruning stress test.
+    let rt_mt = Arc::new(FakeRuntime::default());
+    let mgr_mt = Arc::new(NonceManager::with_config(8, rt_mt.clone()));
+    let threads = 6usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+
+    for tid in 0..threads {
+        let mgr_c = Arc::clone(&mgr_mt);
+        let rt_c = Arc::clone(&rt_mt);
+        let bar = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            bar.wait();
+            let mut last_for_self = 0u64;
+            for step in 0..400usize {
+                if tid == 0 && step % 10 == 0 {
+                    rt_c.advance_ms(1_500.0);
+                }
+                let own_key = format!("worker_{tid}");
+                let n = mgr_c.get_nonce(&own_key);
+                assert!(
+                    n > last_for_self,
+                    "thread {tid} observed nonce regression: {n} <= {last_for_self}"
+                );
+                last_for_self = n;
+                // Also churn ephemeral keys to constantly trigger pruning.
+                let _ = mgr_c.get_nonce(&format!("ephem_{tid}_{}", step % 32));
+                // Count must never underflow near usize::MAX.
+                assert!(mgr_c.len() < 100_000, "count underflowed: {}", mgr_c.len());
+            }
+        }));
+    }
+
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert!(mgr_mt.prune_scans() > 0);
+    assert!(mgr_mt.len() < 100_000);
+}
+
+// ---------------------------------------------------------------------------
+// 7. WebSocketTransport sink write timeout does not wedge close()/reconnect()
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn websocket_transport_does_not_wedge_on_stalled_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Server accepts WS handshake then stops reading completely (half-open blackhole).
+    let server = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let _ws = tokio_tungstenite::accept_async(stream).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+
+    let ws = WebSocketTransport::new(WebSocketTransportOptions {
+        url: Some(format!("ws://{addr}/ws")),
+        timeout_ms: Some(1_000),
+        keep_alive: WebSocketKeepAliveOptions {
+            interval_ms: 80,
+            timeout_ms: 120,
+        },
+        ..Default::default()
+    })
+    .unwrap();
+
+    ws.ready(None).await.unwrap();
+    // close() must finish quickly even while keep-alive/sink writes are active against a blackholed peer.
+    tokio::time::timeout(Duration::from_secs(2), ws.close())
+        .await
+        .expect("WebSocketTransport::close wedged on stalled peer");
+
+    server.abort();
+}

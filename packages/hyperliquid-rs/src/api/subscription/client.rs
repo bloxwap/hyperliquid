@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 
-/// Maximum decompressed JSON frame size (64 MiB safety cap against malformed/bomb payloads).
-const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum decompressed JSON frame size (16 MiB safety cap against malformed/bomb payloads).
+const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 /// Threshold above which thread-local inflate scratch is shrunk back down after a frame.
 const MAX_RETAINED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
 
@@ -85,47 +85,38 @@ fn with_decompressed_bytes<R>(b64: &str, f: impl FnOnce(&[u8]) -> Result<R>) -> 
             decompressor,
         } = &mut *scratch;
 
+        let mut chunk_buf = [0u8; 16 * 1024];
         let inflate_result = loop {
-            if out_buf.len() >= MAX_DECOMPRESSED_BYTES {
-                break Err(HyperliquidError::transport(
-                    "Decompressed payload exceeds safety limit",
-                ));
-            }
-            if out_buf.capacity() - out_buf.len() < 1024 {
-                let grow = out_buf.len().clamp(4096, 1024 * 1024);
-                out_buf.reserve(grow);
-            }
             let before_in = decompressor.total_in();
             let before_out = decompressor.total_out();
             let input = &b64_buf[before_in as usize..];
-            match decompressor.decompress_vec(input, out_buf, FlushDecompress::None) {
-                Ok(Status::StreamEnd) => break Ok(()),
-                Ok(Status::Ok) => {
-                    if decompressor.total_in() == before_in
-                        && decompressor.total_out() == before_out
-                    {
-                        if out_buf.capacity() - out_buf.len() < 1024 {
-                            let grow = out_buf.len().clamp(4096, 1024 * 1024);
-                            out_buf.reserve(grow);
-                            continue;
+            match decompressor.decompress(input, &mut chunk_buf, FlushDecompress::None) {
+                Ok(status) => {
+                    let produced = (decompressor.total_out() - before_out) as usize;
+                    if produced > 0 {
+                        if out_buf.len().saturating_add(produced) > MAX_DECOMPRESSED_BYTES {
+                            break Err(HyperliquidError::transport(
+                                "Decompressed payload exceeds safety limit",
+                            ));
                         }
-                        break Err(HyperliquidError::transport(
-                            "Invalid raw deflate stream: truncated input",
-                        ));
+                        out_buf.extend_from_slice(&chunk_buf[..produced]);
                     }
-                }
-                Ok(Status::BufError) => {
-                    if decompressor.total_in() == before_in
-                        && decompressor.total_out() == before_out
-                    {
-                        if out_buf.capacity() - out_buf.len() < 1024 {
-                            let grow = out_buf.len().clamp(4096, 1024 * 1024);
-                            out_buf.reserve(grow);
-                            continue;
+                    match status {
+                        Status::StreamEnd => break Ok(()),
+                        Status::Ok => {
+                            if decompressor.total_in() == before_in && produced == 0 {
+                                break Err(HyperliquidError::transport(
+                                    "Invalid raw deflate stream: truncated input",
+                                ));
+                            }
                         }
-                        break Err(HyperliquidError::transport(
-                            "Invalid raw deflate stream: unexpected EOF",
-                        ));
+                        Status::BufError => {
+                            if decompressor.total_in() == before_in && produced == 0 {
+                                break Err(HyperliquidError::transport(
+                                    "Invalid raw deflate stream: unexpected EOF",
+                                ));
+                            }
+                        }
                     }
                 }
                 Err(e) => {

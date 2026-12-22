@@ -1,4 +1,5 @@
 ---
+
 title: Error handling
 description: Handle validation, signing, API, and transport errors with typed SDK error classes.
 ---
@@ -55,10 +56,15 @@ every problem.
 import { ValidationError } from "@bloxwap/hyperliquid";
 
 try {
-  await client.order({ orders: [/* ... */], grouping: "na" });
+  await client.order({
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  });
 } catch (error) {
   if (error instanceof ValidationError) {
-    console.error(error.message);      // human-readable summary
+    console.error(error.message); // human-readable summary
     console.error(error.cause.issues); // path + expected + received per issue
   }
 }
@@ -98,7 +104,12 @@ Thrown when Hyperliquid's API processed the request and returned an error respon
 import { ApiRequestError } from "@bloxwap/hyperliquid";
 
 try {
-  await client.order({ orders: [/* ... */], grouping: "na" });
+  await client.order({
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  });
 } catch (error) {
   if (error instanceof ApiRequestError) {
     console.error(error.message); // server-owned text
@@ -118,11 +129,16 @@ reading the chain id. The underlying wallet's own error (from viem or a custom a
 import { AbstractWalletError } from "@bloxwap/hyperliquid";
 
 try {
-  await client.order({ orders: [/* ... */], grouping: "na" });
+  await client.order({
+    orders: [
+      /* ... */
+    ],
+    grouping: "na",
+  });
 } catch (error) {
   if (error instanceof AbstractWalletError) {
     console.error(error.message); // SDK-constructed summary
-    console.error(error.cause);   // original wallet error
+    console.error(error.cause); // original wallet error
   }
 }
 ```
@@ -184,7 +200,7 @@ try {
 } catch (error) {
   if (error instanceof HttpRequestError) {
     if (error.response) {
-      console.error(error.status);                // HTTP status
+      console.error(error.status); // HTTP status
       console.error(await error.response.text()); // response body
     } else {
       console.error(error.cause); // network-level reason
@@ -235,7 +251,7 @@ try {
 } catch (error) {
   if (error instanceof WebSocketRequestError) {
     console.error(error.message); // SDK-constructed summary
-    console.error(error.cause);   // underlying reason, if any
+    console.error(error.cause); // underlying reason, if any
   }
 }
 ```

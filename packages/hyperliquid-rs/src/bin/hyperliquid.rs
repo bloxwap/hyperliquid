@@ -1,5 +1,7 @@
 //! Native Rust CLI and local HTTP/WebSocket RPC proxy/echo binary for Hyperliquid (`bloxwap-hyperliquid`).
 
+#![forbid(unsafe_code)]
+
 use clap::{Args, Parser, Subcommand};
 use futures_util::{SinkExt, StreamExt};
 use hyperliquid::api::info::{
@@ -32,16 +34,21 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use std::net::SocketAddr;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RPC_CONNECTIONS: usize = 256;
+const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 1024 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Native Rust Hyperliquid SDK CLI & local HTTP/WS RPC proxy.
@@ -1057,9 +1064,9 @@ async fn run_rpc(global: &GlobalArgs, args: RpcArgs) -> Result<()> {
         "network": if state.is_testnet { "testnet" } else { "mainnet" },
         "routes": ["GET /health", "POST /info", "POST /explorer", "GET /ws"],
         "upstream": {
-            "apiUrl": api_url,
-            "rpcUrl": rpc_url,
-            "wsUrl": ws_url,
+            "apiUrl": redact_url(&api_url),
+            "rpcUrl": redact_url(&rpc_url),
+            "wsUrl": redact_url(&ws_url),
         }
     });
     print_json(&banner, global.pretty)?;
@@ -1068,12 +1075,127 @@ async fn run_rpc(global: &GlobalArgs, args: RpcArgs) -> Result<()> {
     serve_rpc_listener(listener, state, shutdown, true).await
 }
 
+/// Strip userinfo, query parameters, and fragments from a URL before exposing it in
+/// health checks, banners, or error messages.
+fn redact_url(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        Err(_) => "<redacted>".to_owned(),
+    }
+}
+
+/// Sanitize upstream URL credentials out of error strings before sending to callers.
+fn sanitize_upstream_error(err_text: &str, urls: &[&str]) -> String {
+    let mut out = err_text.to_owned();
+    for raw in urls {
+        if !raw.is_empty() && out.contains(raw) {
+            out = out.replace(raw, &redact_url(raw));
+        }
+    }
+    out
+}
+
+/// Validate the HTTP `Host` header against the bound socket address to block DNS rebinding.
+fn is_allowed_host(host_header: &str, local_addr: SocketAddr) -> bool {
+    let trimmed = host_header.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let port = local_addr.port();
+    let (host, header_port) = if let Some(rest) = trimmed.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((ipv6, suffix)) => {
+                if suffix.is_empty() {
+                    (format!("[{ipv6}]"), None)
+                } else if let Some(p) = suffix.strip_prefix(':') {
+                    match p.parse::<u16>() {
+                        Ok(n) => (format!("[{ipv6}]"), Some(n)),
+                        Err(_) => return false,
+                    }
+                } else {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+        match p.parse::<u16>() {
+            Ok(n) => (h.to_ascii_lowercase(), Some(n)),
+            Err(_) => return false,
+        }
+    } else {
+        (trimmed.to_ascii_lowercase(), None)
+    };
+
+    if let Some(hp) = header_port {
+        if hp != port {
+            return false;
+        }
+    } else if port != 80 {
+        return false;
+    }
+
+    let bound_ip = local_addr.ip();
+    if bound_ip.is_loopback() || bound_ip.is_unspecified() {
+        matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+    } else {
+        let expected = match bound_ip {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        host == expected
+    }
+}
+
+/// Validate optional `Origin` header on HTTP requests (cross-origin browser requests are rejected).
+fn is_allowed_http_origin(origin: &str, local_addr: SocketAddr) -> bool {
+    let Ok(parsed) = url::Url::parse(origin.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let origin_port = parsed.port_or_known_default();
+    if origin_port != Some(local_addr.port()) {
+        return false;
+    }
+    let host_port = format!("{host}:{}", local_addr.port());
+    is_allowed_host(&host_port, local_addr)
+}
+
+fn is_json_content_type(ct: Option<&str>) -> bool {
+    let Some(raw) = ct else {
+        return false;
+    };
+    raw.split(';')
+        .next()
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+}
+
+fn rpc_ws_config() -> WebSocketConfig {
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(MAX_WS_MESSAGE_BYTES);
+    cfg.max_frame_size = Some(MAX_WS_FRAME_BYTES);
+    cfg
+}
+
 async fn serve_rpc_listener(
     listener: TcpListener,
     state: Arc<RpcServerState>,
     shutdown: CancellationToken,
     listen_ctrl_c: bool,
 ) -> Result<()> {
+    let local_addr = listener.local_addr()?;
+    let conn_limit = Arc::new(Semaphore::new(MAX_RPC_CONNECTIONS));
     loop {
         tokio::select! {
             biased;
@@ -1089,18 +1211,33 @@ async fn serve_rpc_listener(
                 break;
             }
             accept_res = listener.accept() => {
-                let (stream, _peer) = match accept_res {
+                let (mut stream, _peer) = match accept_res {
                     Ok(pair) => pair,
                     Err(err) => {
                         eprintln!("warning: rpc accept error: {err}");
                         continue;
                     }
                 };
+                let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() else {
+                    let _ = send_http_json(
+                        &mut stream,
+                        503,
+                        "Service Unavailable",
+                        &json!({ "error": "RPC connection limit reached" }),
+                        state.pretty,
+                    )
+                    .await;
+                    continue;
+                };
                 let _ = stream.set_nodelay(true);
+                let effective_addr = stream.local_addr().unwrap_or(local_addr);
                 let conn_state = Arc::clone(&state);
                 let conn_shutdown = shutdown.clone();
                 tokio::spawn(async move {
-                    if let Err(err) = handle_rpc_connection(stream, conn_state, conn_shutdown).await {
+                    let _permit = permit;
+                    if let Err(err) =
+                        handle_rpc_connection(stream, effective_addr, conn_state, conn_shutdown).await
+                    {
                         eprintln!("warning: rpc connection error: {err}");
                     }
                 });
@@ -1112,13 +1249,15 @@ async fn serve_rpc_listener(
 
 async fn handle_rpc_connection(
     mut stream: TcpStream,
+    local_addr: SocketAddr,
     state: Arc<RpcServerState>,
     shutdown: CancellationToken,
 ) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + HTTP_READ_TIMEOUT;
     let mut raw = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
     let header_end = loop {
-        let read_res = tokio::time::timeout(HTTP_READ_TIMEOUT, stream.read(&mut chunk)).await;
+        let read_res = tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await;
         let n = match read_res {
             Ok(Ok(0)) => return Ok(()),
             Ok(Ok(n)) => n,
@@ -1152,7 +1291,7 @@ async fn handle_rpc_connection(
         }
     };
 
-    let (method, path, content_length, is_ws_upgrade, is_chunked) = {
+    let (method, path, content_length, is_ws_upgrade, is_chunked, host, origin, content_type) = {
         let head_str = match std::str::from_utf8(&raw[..header_end]) {
             Ok(s) => s,
             Err(_) => {
@@ -1190,6 +1329,9 @@ async fn handle_rpc_connection(
         let mut content_length: usize = 0;
         let mut is_ws_upgrade = false;
         let mut is_chunked = false;
+        let mut host: Option<String> = None;
+        let mut origin: Option<String> = None;
+        let mut content_type: Option<String> = None;
         for line in lines {
             if line.is_empty() {
                 break;
@@ -1220,14 +1362,78 @@ async fn handle_rpc_connection(
                     "transfer-encoding" if val.to_ascii_lowercase().contains("chunked") => {
                         is_chunked = true;
                     }
+                    "host" => {
+                        if host.is_some() {
+                            let _ = send_http_json(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({ "error": "Duplicate Host header" }),
+                                state.pretty,
+                            )
+                            .await;
+                            return Ok(());
+                        }
+                        host = Some(val.to_owned());
+                    }
+                    "origin" => {
+                        origin = Some(val.to_owned());
+                    }
+                    "content-type" => {
+                        content_type = Some(val.to_owned());
+                    }
                     _ => {}
                 }
             }
         }
-        (method, path, content_length, is_ws_upgrade, is_chunked)
+        (
+            method,
+            path,
+            content_length,
+            is_ws_upgrade,
+            is_chunked,
+            host,
+            origin,
+            content_type,
+        )
     };
 
+    // Enforce Host header validation to prevent DNS rebinding against localhost proxy.
+    let Some(host_val) = host.as_deref() else {
+        let _ = send_http_json(
+            &mut stream,
+            400,
+            "Bad Request",
+            &json!({ "error": "Missing Host header" }),
+            state.pretty,
+        )
+        .await;
+        return Ok(());
+    };
+    if !is_allowed_host(host_val, local_addr) {
+        let _ = send_http_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "Disallowed Host header" }),
+            state.pretty,
+        )
+        .await;
+        return Ok(());
+    }
+
     if method == "GET" && is_ws_upgrade {
+        if origin.is_some() {
+            let _ = send_http_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({ "error": "Browser Origin header is rejected on WebSocket /ws" }),
+                state.pretty,
+            )
+            .await;
+            return Ok(());
+        }
         if path != "/ws" && path != "/" {
             let _ = send_http_json(
                 &mut stream,
@@ -1241,6 +1447,20 @@ async fn handle_rpc_connection(
         }
         let prefixed = PrefixedStream::new(raw, stream);
         return handle_ws_session(prefixed, state, shutdown).await;
+    }
+
+    if let Some(ref origin_val) = origin {
+        if !is_allowed_http_origin(origin_val, local_addr) {
+            let _ = send_http_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({ "error": "Cross-origin requests are forbidden" }),
+                state.pretty,
+            )
+            .await;
+            return Ok(());
+        }
     }
 
     if is_chunked {
@@ -1272,7 +1492,7 @@ async fn handle_rpc_connection(
         let remaining = content_length - body.len();
         let to_read = remaining.min(chunk.len());
         let read_res =
-            tokio::time::timeout(HTTP_READ_TIMEOUT, stream.read(&mut chunk[..to_read])).await;
+            tokio::time::timeout_at(deadline, stream.read(&mut chunk[..to_read])).await;
         match read_res {
             Ok(Ok(0)) => {
                 let _ = send_http_json(
@@ -1308,13 +1528,23 @@ async fn handle_rpc_connection(
                 "ok": true,
                 "mode": if state.echo { "echo" } else { "proxy" },
                 "network": if state.is_testnet { "testnet" } else { "mainnet" },
-                "apiUrl": state.api_url,
-                "rpcUrl": state.rpc_url,
-                "wsUrl": state.ws_url,
+                "apiUrl": redact_url(&state.api_url),
+                "rpcUrl": redact_url(&state.rpc_url),
+                "wsUrl": redact_url(&state.ws_url),
             });
             send_http_json(&mut stream, 200, "OK", &payload, state.pretty).await
         }
         ("POST", "/info") => {
+            if !is_json_content_type(content_type.as_deref()) {
+                return send_http_json(
+                    &mut stream,
+                    415,
+                    "Unsupported Media Type",
+                    &json!({ "error": "Content-Type must be application/json" }),
+                    state.pretty,
+                )
+                .await;
+            }
             let req_json: Value = match serde_json::from_slice(&body) {
                 Ok(v) => v,
                 Err(err) => {
@@ -1328,6 +1558,16 @@ async fn handle_rpc_connection(
                     .await;
                 }
             };
+            if req_json.get("type").and_then(Value::as_str) == Some("fileSnapshot") {
+                return send_http_json(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "error": "RPC type \"fileSnapshot\" is blocked" }),
+                    state.pretty,
+                )
+                .await;
+            }
             if state.echo {
                 let echoed = json!({
                     "echo": true,
@@ -1349,11 +1589,15 @@ async fn handle_rpc_connection(
             match info.request_raw(&req_json, None).await {
                 Ok(resp) => send_http_json(&mut stream, 200, "OK", &resp, state.pretty).await,
                 Err(err) => {
+                    let safe_err = sanitize_upstream_error(
+                        &err.to_string(),
+                        &[&state.api_url, &state.rpc_url, &state.ws_url],
+                    );
                     send_http_json(
                         &mut stream,
                         502,
                         "Bad Gateway",
-                        &json!({ "error": err.to_string() }),
+                        &json!({ "error": safe_err }),
                         state.pretty,
                     )
                     .await
@@ -1361,6 +1605,16 @@ async fn handle_rpc_connection(
             }
         }
         ("POST", "/explorer") => {
+            if !is_json_content_type(content_type.as_deref()) {
+                return send_http_json(
+                    &mut stream,
+                    415,
+                    "Unsupported Media Type",
+                    &json!({ "error": "Content-Type must be application/json" }),
+                    state.pretty,
+                )
+                .await;
+            }
             let req_json: Value = match serde_json::from_slice(&body) {
                 Ok(v) => v,
                 Err(err) => {
@@ -1395,11 +1649,15 @@ async fn handle_rpc_connection(
             match http.request(Endpoint::Explorer, &req_json, None).await {
                 Ok(resp) => send_http_json(&mut stream, 200, "OK", &resp, state.pretty).await,
                 Err(err) => {
+                    let safe_err = sanitize_upstream_error(
+                        &err.to_string(),
+                        &[&state.api_url, &state.rpc_url, &state.ws_url],
+                    );
                     send_http_json(
                         &mut stream,
                         502,
                         "Bad Gateway",
-                        &json!({ "error": err.to_string() }),
+                        &json!({ "error": safe_err }),
                         state.pretty,
                     )
                     .await
@@ -1445,7 +1703,8 @@ async fn handle_ws_session(
     state: Arc<RpcServerState>,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    let mut client_ws = tokio_tungstenite::accept_async(stream)
+    let ws_cfg = rpc_ws_config();
+    let mut client_ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_cfg))
         .await
         .map_err(|err| HyperliquidError::transport(format!("WebSocket handshake failed: {err}")))?;
 
@@ -1492,19 +1751,28 @@ async fn handle_ws_session(
     }
 
     let dial_timeout = Duration::from_millis(state.timeout_ms.unwrap_or(10_000));
-    let upstream_res =
-        tokio::time::timeout(dial_timeout, tokio_tungstenite::connect_async(&state.ws_url)).await;
+    let upstream_res = tokio::time::timeout(
+        dial_timeout,
+        tokio_tungstenite::connect_async_with_config(&state.ws_url, Some(ws_cfg), false),
+    )
+    .await;
     let upstream_ws = match upstream_res {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(err)) => {
-            let _ = client_ws
-                .send(Message::Close(Some(CloseFrame {
+            let safe_err = sanitize_upstream_error(
+                &err.to_string(),
+                &[&state.api_url, &state.rpc_url, &state.ws_url],
+            );
+            let _ = tokio::time::timeout(
+                WS_WRITE_TIMEOUT,
+                client_ws.send(Message::Close(Some(CloseFrame {
                     code: CloseCode::Error,
-                    reason: format!("upstream dial error: {err}").into(),
-                })))
-                .await;
+                    reason: "upstream dial error".into(),
+                }))),
+            )
+            .await;
             return Err(HyperliquidError::transport(format!(
-                "Upstream WebSocket dial failed: {err}"
+                "Upstream WebSocket dial failed: {safe_err}"
             )));
         }
         Err(_) => {
@@ -1539,27 +1807,27 @@ async fn handle_ws_session(
             }
             from_client = client_source.next() => match from_client {
                 Some(Ok(Message::Text(t))) => {
-                    if upstream_sink.send(Message::Text(t)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, upstream_sink.send(Message::Text(t))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Binary(b))) => {
-                    if upstream_sink.send(Message::Binary(b)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, upstream_sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Ping(p))) => {
-                    if upstream_sink.send(Message::Ping(p)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, upstream_sink.send(Message::Ping(p))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Pong(p))) => {
-                    if upstream_sink.send(Message::Pong(p)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, upstream_sink.send(Message::Pong(p))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Close(frame))) => {
-                    let _ = upstream_sink.send(Message::Close(frame)).await;
+                    let _ = tokio::time::timeout(WS_WRITE_TIMEOUT, upstream_sink.send(Message::Close(frame))).await;
                     break;
                 }
                 Some(Ok(Message::Frame(_))) => {}
@@ -1567,27 +1835,27 @@ async fn handle_ws_session(
             },
             from_upstream = upstream_source.next() => match from_upstream {
                 Some(Ok(Message::Text(t))) => {
-                    if client_sink.send(Message::Text(t)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, client_sink.send(Message::Text(t))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Binary(b))) => {
-                    if client_sink.send(Message::Binary(b)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, client_sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Ping(p))) => {
-                    if client_sink.send(Message::Ping(p)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, client_sink.send(Message::Ping(p))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Pong(p))) => {
-                    if client_sink.send(Message::Pong(p)).await.is_err() {
+                    if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, client_sink.send(Message::Pong(p))).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Some(Ok(Message::Close(frame))) => {
-                    let _ = client_sink.send(Message::Close(frame)).await;
+                    let _ = tokio::time::timeout(WS_WRITE_TIMEOUT, client_sink.send(Message::Close(frame))).await;
                     break;
                 }
                 Some(Ok(Message::Frame(_))) => {}
@@ -1749,6 +2017,118 @@ mod tests {
         assert_eq!(echoed_json["data"]["type"], "allMids");
 
         let _ = ws.close(None).await;
+        shutdown.cancel();
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn rpc_proxy_enforces_host_origin_content_type_filesnapshot_and_url_redaction() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shutdown = CancellationToken::new();
+
+        let state = Arc::new(RpcServerState {
+            echo: true,
+            pretty: false,
+            is_testnet: true,
+            api_url: "https://user:secretpass@private.rpc.example/hl?api_key=TOPSECRET".to_owned(),
+            rpc_url: "https://token@explorer.example/rpc?key=SECRET2".to_owned(),
+            ws_url: "wss://user:pw@ws.example/ws?auth=SECRET3".to_owned(),
+            timeout_ms: Some(5000),
+            http_transport: None,
+            info_client: None,
+        });
+
+        let server_shutdown = shutdown.clone();
+        let server_task = tokio::spawn(async move {
+            let _ = serve_rpc_listener(listener, state, server_shutdown, false).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. /health redacts userinfo and query strings.
+        let health: Value = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let health_str = health.to_string();
+        assert!(!health_str.contains("secretpass"));
+        assert!(!health_str.contains("TOPSECRET"));
+        assert!(!health_str.contains("SECRET2"));
+        assert!(!health_str.contains("SECRET3"));
+        assert_eq!(health["apiUrl"], "https://private.rpc.example/hl");
+        assert_eq!(health["rpcUrl"], "https://explorer.example/rpc");
+        assert_eq!(health["wsUrl"], "wss://ws.example/ws");
+
+        // 2. DNS rebinding Host header is rejected with 403.
+        let mut raw_stream = TcpStream::connect(addr).await.unwrap();
+        raw_stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: evil.example:8787\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        raw_stream.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {resp}");
+
+        // 3. Cross-origin Origin header on HTTP /health is rejected with 403.
+        let status = client
+            .get(format!("http://{addr}/health"))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status.as_u16(), 403);
+
+        // 4. Browser Origin header on WebSocket /ws upgrade (CSWSH) is rejected with 403.
+        let mut ws_stream = TcpStream::connect(addr).await.unwrap();
+        let ws_nonce = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"sample-ws-nonce!",
+        );
+        let ws_req = format!(
+            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_nonce}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://evil.example\r\n\r\n"
+        );
+        ws_stream.write_all(ws_req.as_bytes()).await.unwrap();
+        let mut ws_resp = String::new();
+        ws_stream.read_to_string(&mut ws_resp).await.unwrap();
+        assert!(ws_resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {ws_resp}");
+
+        // 5. Simple text/plain POST CSRF on /info and /explorer is rejected with 415.
+        let status = client
+            .post(format!("http://{addr}/info"))
+            .header("Content-Type", "text/plain")
+            .body(r#"{"type":"allMids"}"#)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status.as_u16(), 415);
+
+        let status = client
+            .post(format!("http://{addr}/explorer"))
+            .header("Content-Type", "text/plain")
+            .body(r#"{"type":"blockDetails","height":1}"#)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status.as_u16(), 415);
+
+        // 6. fileSnapshot RPC on POST /info is blocked with 403.
+        let status = client
+            .post(format!("http://{addr}/info"))
+            .json(&json!({ "type": "fileSnapshot", "outPath": "/tmp/pwn" }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status.as_u16(), 403);
+
         shutdown.cancel();
         let _ = server_task.await;
     }

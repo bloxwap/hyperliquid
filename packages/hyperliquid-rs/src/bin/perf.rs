@@ -12,7 +12,6 @@
 //! ```
 
 use async_trait::async_trait;
-use chrono::{SecondsFormat, Utc};
 use clap::Parser;
 use futures_util::future::join_all;
 use futures_util::task::noop_waker_ref;
@@ -613,7 +612,7 @@ fn collect_meta(label: &str) -> PerfMeta {
         runtime: detect_runtime(),
         cpu: detect_cpu(),
         os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        date: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        date: hyperliquid::utils::time::now_rfc3339_millis(),
         suite_fingerprint: suite_fingerprint(),
         label: label_opt,
     }
