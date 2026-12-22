@@ -45,7 +45,17 @@ const fills = await client.userFillsByTimeAll({
 
 // Bound the number of requests with `maxPages` (default 100, must be a positive integer)
 const funding = await client.fundingHistoryAll({ coin: "ETH", startTime: 0 }, { maxPages: 10 });
+
+// Fetch a long funding range with up to 4 overlapping requests (default 1: one page after another)
+const year = await client.fundingHistoryAll(
+  { coin: "ETH", startTime: Date.now() - 1000 * 60 * 60 * 24 * 365 },
+  { concurrency: 4 },
+);
 ```
+
+`concurrency` is available on `fundingHistoryAll` only and returns the same records as the serial walk. It spends the
+rate-limit weight in a shorter burst and may send up to `2 * maxPages - 1` requests. A gap longer than about 500 records
+costs about `concurrency` extra requests, and the records after it are read serially.
 
 Helpers exist for `userFillsByTime`, `userTwapSliceFillsByTime`, `fundingHistory`, `userNonFundingLedgerUpdates`, and
 `candleSnapshot`. Server-side availability windows still apply and are not pagination caps: only the 10000 most recent
