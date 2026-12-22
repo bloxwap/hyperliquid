@@ -41,7 +41,7 @@ import {
   SIGN_DIGEST_PARSED,
   type Signature,
 } from "./_abstractWallet.ts";
-import { acceptTinySecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
+import { acceptTinySecp256k1, importSecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
 
 /** Guards the one-time fallback warning so a burst of factory calls logs exactly once. */
 let fallbackWarningShown = false;
@@ -70,7 +70,7 @@ function importTinySecp256k1(): Promise<unknown> {
  * mocking is not an option. Production calls always take the default real import.
  */
 export async function loadTinySecp256k1(
-  importEcc: () => Promise<unknown> = importTinySecp256k1,
+  importEcc: () => Promise<unknown> = () => importSecp256k1(importTinySecp256k1),
 ): Promise<TinySecp256k1 | undefined> {
   try {
     return acceptTinySecp256k1(await importEcc());

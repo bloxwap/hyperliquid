@@ -1,0 +1,44 @@
+/** The embedded libsecp256k1 signer must match `tiny-secp256k1` byte for byte, and fall back when unusable. */
+import { describe, expect, test } from "bun:test";
+import * as tiny from "tiny-secp256k1";
+import { loadEmbeddedSecp256k1 } from "../../src/signing/_secp256k1Embedded.ts";
+import { importSecp256k1 } from "../../src/signing/_secp256k1SelfCheck.ts";
+
+const ORDER = Uint8Array.from(Buffer.from("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", "hex"));
+
+describe("embedded secp256k1", () => {
+  test("signatures, recovery ids and public keys match tiny-secp256k1", async () => {
+    const ecc = await loadEmbeddedSecp256k1();
+    const edge = [new Uint8Array(32), new Uint8Array(32).fill(0xff), ORDER];
+    for (let i = 0; i < 1000; i++) {
+      const digest = edge[i] ?? crypto.getRandomValues(new Uint8Array(32));
+      const key = crypto.getRandomValues(new Uint8Array(32));
+      key[0]! &= 0x7f;
+      expect(ecc.signRecoverable(digest, key)).toEqual(tiny.signRecoverable(digest, key));
+      expect(ecc.pointFromScalar(key, false)).toEqual(tiny.pointFromScalar(key, false));
+    }
+  });
+
+  test("keys outside the scalar range are rejected", async () => {
+    const ecc = await loadEmbeddedSecp256k1();
+    const one = new Uint8Array(32);
+    one[31] = 1;
+    const last = ORDER.slice();
+    last[31]! -= 1;
+    expect([one, last].map((key) => ecc.isPrivate(key))).toEqual([true, true]);
+    expect([new Uint8Array(32), ORDER, new Uint8Array(31)].map((key) => ecc.isPrivate(key))).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(ecc.pointFromScalar(ORDER, false)).toBeNull();
+    expect(ecc.signRecoverable(one, ORDER).recoveryId).toBe(-1);
+  });
+
+  test("falls back to tiny-secp256k1 when the embedded module throws or is wrong", async () => {
+    const importTiny = () => Promise.resolve("tiny");
+    expect(await importSecp256k1(importTiny, () => Promise.reject(new Error("no wasm")))).toBe("tiny");
+    expect(await importSecp256k1(importTiny, () => Promise.resolve({}))).toBe("tiny");
+    expect(await importSecp256k1(importTiny)).not.toBe("tiny");
+  });
+});

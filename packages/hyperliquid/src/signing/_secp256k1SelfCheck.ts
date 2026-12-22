@@ -72,3 +72,22 @@ export function acceptTinySecp256k1(value: unknown): TinySecp256k1 | undefined {
   if (!hasTinySecp256k1Shape(value)) return undefined;
   return tinySecp256k1SelfCheck(value) ? value : undefined;
 }
+
+/**
+ * Loads the embedded signer ({@linkcode loadEmbeddedSecp256k1}), or whatever `importTiny` resolves to
+ * when the runtime cannot run it or it fails the self-check. The import is dynamic so that the
+ * module's bytes are only parsed by processes that sign with a raw key.
+ */
+export async function importSecp256k1(
+  importTiny: () => Promise<unknown>,
+  importEmbedded: () => Promise<unknown> = async () =>
+    (await import("./_secp256k1Embedded.ts")).loadEmbeddedSecp256k1(),
+): Promise<unknown> {
+  try {
+    const embedded = acceptTinySecp256k1(await importEmbedded());
+    if (embedded !== undefined) return embedded;
+  } catch {
+    // No WebAssembly, no SIMD, or a CSP without `wasm-unsafe-eval`.
+  }
+  return importTiny();
+}
