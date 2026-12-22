@@ -86,7 +86,11 @@ import {
   type FundingHistoryParameters,
   type FundingHistoryResponse,
 } from "./_methods/fundingHistory.ts";
-import { fundingHistoryAll, type FundingHistoryAllParameters } from "./_methods/fundingHistoryAll.ts";
+import {
+  fundingHistoryAll,
+  type FundingHistoryAllOptions,
+  type FundingHistoryAllParameters,
+} from "./_methods/fundingHistoryAll.ts";
 import { fundingHistoryPages, type FundingHistoryPagesParameters } from "./_methods/fundingHistoryPages.ts";
 import {
   gossipPriorityAuctionStatus,
@@ -893,8 +897,11 @@ export class InfoClient<C extends InfoConfig = InfoConfig> {
    * fetched, or when a page contributes nothing new, so a misbehaving server causes neither
    * duplicates nor an infinite loop.
    *
+   * Set `options.concurrency` above 1 to fetch a long range with overlapping requests. The records
+   * returned are the same.
+   *
    * @param params Parameters specific to the API request.
-   * @param options Pagination options (see {@linkcode PaginationOptions}).
+   * @param options Pagination options (see {@linkcode FundingHistoryAllOptions}).
    * @param signalOrOptions {@link https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal | AbortSignal} to cancel
    * the request, or an {@linkcode InfoRequestOptions} object.
    * @return Array of historical funding rate records for an asset.
@@ -919,7 +926,7 @@ export class InfoClient<C extends InfoConfig = InfoConfig> {
    */
   fundingHistoryAll(
     params: FundingHistoryAllParameters,
-    options?: PaginationOptions,
+    options?: FundingHistoryAllOptions,
     signalOrOptions?: AbortSignal | InfoRequestOptions,
   ): Promise<FundingHistoryResponse> {
     return fundingHistoryAll(this.config, params, options, signalOrOptions);
