@@ -74,12 +74,23 @@ export function acceptTinySecp256k1(value: unknown): TinySecp256k1 | undefined {
 }
 
 /**
+ * Opaque specifier for the optional `tiny-secp256k1` import. A string literal here is statically
+ * reachable from `ExchangeClient` and makes bundlers pull in that package's `secp256k1.wasm`.
+ */
+const TINY_SECP256K1_SPEC = "tiny-secp256k1";
+
+/** The real `tiny-secp256k1` import. */
+function importTinySecp256k1(): Promise<unknown> {
+  return import(/* @vite-ignore */ /* webpackIgnore: true */ TINY_SECP256K1_SPEC);
+}
+
+/**
  * Loads the embedded signer ({@linkcode loadEmbeddedSecp256k1}), or whatever `importTiny` resolves to
  * when the runtime cannot run it or it fails the self-check. The import is dynamic so that the
  * module's bytes are only parsed by processes that sign with a raw key.
  */
 export async function importSecp256k1(
-  importTiny: () => Promise<unknown>,
+  importTiny: () => Promise<unknown> = importTinySecp256k1,
   importEmbedded: () => Promise<unknown> = async () =>
     (await import("./_secp256k1Embedded.ts")).loadEmbeddedSecp256k1(),
 ): Promise<unknown> {

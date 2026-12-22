@@ -40,5 +40,7 @@ describe("embedded secp256k1", () => {
     expect(await importSecp256k1(importTiny, () => Promise.reject(new Error("no wasm")))).toBe("tiny");
     expect(await importSecp256k1(importTiny, () => Promise.resolve({}))).toBe("tiny");
     expect(await importSecp256k1(importTiny)).not.toBe("tiny");
+    const real = await importSecp256k1(undefined, () => Promise.reject(new Error("no wasm")));
+    expect((real as typeof tiny).signRecoverable).toBe(tiny.signRecoverable);
   });
 });
