@@ -7,7 +7,8 @@
  * loop as an async generator: it re-requests the boundary timestamp and discards the records it
  * has already yielded, so a page capped in the middle of a same-millisecond cluster neither skips
  * the cluster's remainder nor duplicates the overlap. {@linkcode collectPages} buffers such a
- * stream into one array.
+ * stream into one array. {@linkcode collectPagesConcurrently} produces the same array from requests
+ * that overlap on the wire.
  *
  * @module
  */
@@ -140,4 +141,181 @@ export async function collectPages<T>(pages: AsyncIterable<T[]>): Promise<T[]> {
     }
   }
   return all;
+}
+
+/** One slice of a time range, prefetched by {@linkcode collectPagesConcurrently}. */
+interface PrefetchWindow<T> {
+  /** First millisecond of the window (inclusive). */
+  start: number;
+  /** Last millisecond of the window (inclusive); `Infinity` when the range has no end. */
+  end: number;
+  /** Records received so far, oldest first. */
+  items: T[];
+  /** Whether `items` is everything the window holds, rather than a prefix of it. */
+  complete: boolean;
+}
+
+/**
+ * Splits `start..end` into at most `maxWindows` disjoint windows, each expected to hold one record
+ * fewer than `pageLimit` at the median record spacing of `firstPage`.
+ *
+ * Windows are cut half a spacing away from the expected record times, so timestamps that jitter
+ * by a few milliseconds do not push a window over the page limit. Only the part of the range up
+ * to the local clock is split: the last window runs to `end`, so a wrong clock costs requests, not
+ * records. When `maxWindows` is too small to reach `end`, the rest of the range is left out.
+ */
+function planWindows<T>(
+  firstPage: T[],
+  start: number,
+  end: number,
+  pageLimit: number,
+  timeOf: (item: T) => number,
+  maxWindows: number,
+): PrefetchWindow<T>[] {
+  const gaps: number[] = [];
+  for (let i = 1; i < firstPage.length; i++) gaps.push(timeOf(firstPage[i]) - timeOf(firstPage[i - 1]));
+  gaps.sort((a, b) => a - b);
+  const spacing = gaps[gaps.length >> 1];
+  if (!(spacing > 0)) return []; // no usable spacing (mostly duplicate timestamps): do not guess
+
+  const windows: PrefetchWindow<T>[] = [];
+  const splitEnd = Math.min(end, Date.now());
+  let windowStart = start;
+  // The first window also holds the re-requested boundary record.
+  let windowEnd = start + Math.floor((pageLimit - 1.5) * spacing);
+  while (windows.length < maxWindows) {
+    const last = !(windowEnd < splitEnd);
+    windows.push({ start: windowStart, end: last ? end : windowEnd, items: [], complete: false });
+    if (last) break;
+    windowStart = windowEnd + 1;
+    windowEnd += (pageLimit - 1) * spacing;
+  }
+  return windows;
+}
+
+/**
+ * Collects a time-ranged endpoint into one array like {@linkcode fetchPages} piped through
+ * {@linkcode collectPages}, with up to `concurrency` requests in flight.
+ *
+ * The first page is fetched alone and gives the record spacing. The rest of the range is split
+ * into disjoint windows that should each fit one response; a window that comes back full is walked
+ * further on its own, so a change in spacing loses nothing. An empty window stops the prefetch,
+ * which keeps the requests wasted on a gap to about `concurrency`. The result is then assembled by
+ * running {@linkcode fetchPages} over the prefetched records, requesting only what they do not
+ * cover. Boundary deduplication, the `maxPages` truncation point and the stop conditions are
+ * therefore those of the serial walk, not a second implementation of them.
+ *
+ * `maxPages` bounds the pages of that serial walk, and the prefetch separately to `maxPages - 1`
+ * requests, so at most `2 * maxPages - 1` requests are sent.
+ *
+ * The first failed request rejects the call and aborts the requests still in flight.
+ *
+ * @param fetchPage Issues one request and resolves with its page, oldest record first. An
+ *   `undefined` end time stands for the end of the whole range.
+ * @param startTime Start time of the whole range (in ms since epoch).
+ * @param endTime End time of the whole range (in ms since epoch), `Infinity` when it has none.
+ * @param pageLimit The endpoint's per-response cap; a page with fewer elements ends the range.
+ * @param timeOf Reads an element's timestamp (in ms since epoch).
+ * @param keyOf Reads an element's identity, unique within one millisecond.
+ * @param maxPages Page bound, see {@linkcode PaginationOptions.maxPages}.
+ * @param concurrency Maximum number of requests in flight.
+ * @param signal Signal of the caller, forwarded to every request.
+ * @return The records the serial walk would return, in the same order.
+ */
+export async function collectPagesConcurrently<T>(
+  fetchPage: (startTime: number, endTime: number | undefined, signal: AbortSignal | undefined) => Promise<T[]>,
+  startTime: number,
+  endTime: number,
+  pageLimit: number,
+  timeOf: (item: T) => number,
+  keyOf: (item: T) => string,
+  maxPages: number,
+  concurrency: number,
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const firstPage = await fetchPage(startTime, undefined, signal);
+  if (firstPage.length < pageLimit) return firstPage;
+
+  const boundary = timeOf(firstPage[firstPage.length - 1]);
+  const windows = planWindows(firstPage, boundary, endTime, pageLimit, timeOf, maxPages - 1);
+  /** Prefetch requests left for walking full windows, once every window has its first request. */
+  let spare = maxPages - 1 - windows.length;
+  let nextWindow = 0;
+
+  // Linked by hand: `AbortSignal.any` rejects signals from a polyfill or another realm.
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort(signal?.reason);
+  if (signal?.aborted) onAbort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const prefetch = async (): Promise<void> => {
+    while (nextWindow < windows.length && !controller.signal.aborted) {
+      const window = windows[nextWindow++];
+      let received = 0;
+      const pages = fetchPages(
+        async (start) => {
+          const page = await fetchPage(start, window.end === endTime ? undefined : window.end, controller.signal);
+          // A no-op unless the server ignores the requested bounds.
+          const inside = page.filter((item) => !(timeOf(item) < start || timeOf(item) > window.end));
+          received = inside.length;
+          return inside;
+        },
+        window.start,
+        pageLimit,
+        timeOf,
+        keyOf,
+        { maxPages },
+      );
+      for await (const page of pages) {
+        for (const item of page) window.items.push(item);
+        if (received < pageLimit) continue; // short page: the walk ends by itself
+        if (spare === 0 || controller.signal.aborted) break;
+        spare--;
+      }
+      window.complete = received < pageLimit;
+      // A gap longer than a window, or the end of the history: the serial walk crosses either with
+      // one request, so stop spending one per window on it.
+      if (window.items.length === 0) nextWindow = windows.length;
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, windows.length) }, prefetch));
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+
+  /** The page the server would return for `start`, or `undefined` when not all of it was prefetched. */
+  const prefetchedPage = (start: number): T[] | undefined => {
+    const page: T[] = [];
+    for (const window of windows) {
+      if (window.end < start) continue;
+      for (const item of window.items) {
+        if (timeOf(item) < start) continue;
+        page.push(item);
+        if (page.length === pageLimit) return page;
+      }
+      if (!window.complete) return undefined;
+    }
+    return windows.at(-1)?.end === endTime ? page : undefined;
+  };
+
+  let pending: T[] | undefined = firstPage;
+  return collectPages(
+    fetchPages(
+      async (start) => {
+        const page = pending ?? prefetchedPage(start) ?? (await fetchPage(start, undefined, signal));
+        pending = undefined;
+        return page;
+      },
+      startTime,
+      pageLimit,
+      timeOf,
+      keyOf,
+      { maxPages },
+    ),
+  );
 }

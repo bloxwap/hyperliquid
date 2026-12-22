@@ -343,6 +343,15 @@ describe("createFastLocalWallet() fallback", () => {
   });
 });
 
+/** `tiny-secp256k1` whose `pointFromScalar` works for the self-check, then returns `point`. */
+function derivesOnce<T extends { pointFromScalar: (d: Uint8Array, compressed?: boolean) => Uint8Array | null }>(
+  real: T,
+  point: Uint8Array | null,
+): T {
+  let calls = 0;
+  return { ...real, pointFromScalar: (d, compressed) => (calls++ === 0 ? real.pointFromScalar(d, compressed) : point) };
+}
+
 // --- WASM module validation -----------------------------------------------------
 
 describe("createFastLocalWallet() WASM module validation", () => {
@@ -351,23 +360,11 @@ describe("createFastLocalWallet() WASM module validation", () => {
     // correctly and then fails `pointFromScalar` is a bad key/derivation, not a bad backend, so
     // it still throws instead of falling back.
     const real = await import("tiny-secp256k1");
-    _setEccLoaderForTests(() =>
-      Promise.resolve({
-        isPrivate: () => true,
-        pointFromScalar: () => null,
-        signRecoverable: real.signRecoverable,
-      }),
-    );
+    _setEccLoaderForTests(() => Promise.resolve(derivesOnce(real, null)));
     await expect(createFastLocalWallet(PRIVATE_KEYS[0])).rejects.toThrow("Failed to derive the public key");
 
     // A malformed (wrong-length) point hits the same guard.
-    _setEccLoaderForTests(() =>
-      Promise.resolve({
-        isPrivate: () => true,
-        pointFromScalar: () => new Uint8Array(33),
-        signRecoverable: real.signRecoverable,
-      }),
-    );
+    _setEccLoaderForTests(() => Promise.resolve(derivesOnce(real, new Uint8Array(33))));
     await expect(createFastLocalWallet(PRIVATE_KEYS[0])).rejects.toThrow("Failed to derive the public key");
   });
 });

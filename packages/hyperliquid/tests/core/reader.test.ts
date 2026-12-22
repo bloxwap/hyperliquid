@@ -75,6 +75,58 @@ test("positional removals, exact decimal price replacement, missing counts, corr
   expect(() => applyL2Diff(base, { ...diff(200), l: [[{ p: "105", s: "2" }], []] })).toThrow();
 });
 
+test("a validated base gives the same result and errors as a caller's own book", () => {
+  const own = book(100);
+  const validated = applyL2Diff(own, { ...diff(150), r: [[], []], l: [[], []] });
+  const { levels } = validated;
+  const change = (l: [string, string][], r: number[] = []) => ({
+    ...diff(200),
+    r: [[], r] as [number[], number[]],
+    l: [[], l.map(([p, s]) => ({ p, s }))] as ReturnType<typeof diff>["l"],
+  });
+  // Best, middle, last, and an equal price in another spelling, where the final entry wins.
+  const added = change([
+    ["103", "1"],
+    ["101", "2"],
+    ["102.50", "3"],
+    ["102.0", "4"],
+    ["102.00", "5"],
+  ]);
+  const next = applyL2Diff(validated, added);
+  expect(next.levels[1].map(({ px, sz }) => [px, sz])).toEqual([
+    ["101", "2"],
+    ["102.00", "5"],
+    ["102.50", "3"],
+    ["103", "1"],
+  ]);
+  expect(next).toEqual(applyL2Diff(own, added));
+  expect(next.levels[0]).not.toBe(levels[0]);
+  expect(next.levels[0][1]).toBe(levels[0][1]);
+  expect(Object.isFrozen(next.levels[1][0])).toBe(true);
+  expect(validated.levels[1]).toHaveLength(1);
+  // Neither order nor uniqueness is required of a caller's own base.
+  const shuffled = { ...own, levels: [[level("98"), level("100"), level("98.0", "7")], [level("102")]] as const };
+  expect(applyL2Diff(shuffled, change([])).levels[0].map(({ px, sz }) => [px, sz])).toEqual([
+    ["100", "2"],
+    ["98.0", "7"],
+  ]);
+  const deep = Array.from({ length: 20 }, (_, i): [string, string] => [`${200 + i}`, "1"]);
+  for (const base of [own, validated]) {
+    for (const [update, message] of [
+      [change([["1e3", "1"]]), "Invalid book decimal"],
+      [change([["103", "-1"]]), "Invalid book decimal"],
+      [change([["103", "0"]]), "Invalid book order"],
+      [change([["0", "1"]]), "Invalid book order"],
+      [change([["100", "1"]]), "Crossed book"],
+      [change(deep), "Unexpected depth"],
+      [change([], [1]), "Missing previous level"],
+      [{ ...change([]), t: 200.5 }, "Invalid book"],
+    ] as const)
+      expect(() => applyL2Diff(base, update)).toThrow(new Error(message));
+    expect(applyL2Diff(base, change(deep, [0])).levels[1]).toHaveLength(20);
+  }
+});
+
 test("reader maintains separate depth chains, merges compressed patches and retires only its own subscriptions", async () => {
   const transport = new Socket(),
     backup = new Socket();
@@ -136,6 +188,56 @@ test("account snapshots, status changes, and bounded fill deduplication", async 
   expect(reader.fills(user)?.data).toHaveLength(2);
   await reader.close();
   await expect(CoreReader.create({ transport, users: [], orderUpdates: true })).rejects.toThrow();
+});
+
+test("fill history replaces in place, evicts the oldest, and never changes a value already read", async () => {
+  const transport = new Socket();
+  const change = (detail: string) =>
+    transport.events.dispatchEvent(new CustomEvent("connectionstatechange", { detail }));
+  let now = 1000;
+  const reader = await CoreReader.create({ transport, users: [user], prices: false, runtime: { now: () => now } });
+  const fill = (tid: number, px = "1") => ({ coin: "ETH", tid, oid: 2, time: 78, px });
+  const send = (fills: ReturnType<typeof fill>[], isSnapshot?: true) =>
+    transport.send("userFills", { user, isSnapshot, fills });
+  const ids = () => reader.fills(user)?.data.map((f) => f.tid);
+  expect(reader.fills(user)).toBeUndefined();
+  send(
+    Array.from({ length: 2001 }, (_, i) => fill(i)),
+    true,
+  );
+  now = 2000;
+  const first = reader.fills(user)!;
+  expect(first.receivedAt).toBe(1000);
+  expect(Object.keys(first)).toEqual(["source", "data", "time", "receivedAt"]);
+  expect(reader.fills(user)).toBe(first);
+  expect([first, first.data, first.data[0]].every(Object.isFrozen)).toBe(true);
+  expect([first.data.length, first.data[0].tid]).toEqual([2000, 1]);
+  // Without a read in between: a replaced fill keeps its place, so it is still the next to go.
+  send([fill(1, "9"), fill(2, "9")]);
+  send([fill(2001)]);
+  const second = reader.fills(user)!;
+  expect([second.data.length, second.data[0].tid, second.data[0].px, second.data[1999].tid]).toEqual([
+    2000,
+    2,
+    "9",
+    2001,
+  ]);
+  expect(second.data[1]).toBe(first.data[2]);
+  expect([first.data.length, first.data[0].tid, first.data[0].px, first.data[1999].tid]).toEqual([2000, 1, "1", 2000]);
+  // An evicted fill is new again.
+  send([fill(1)]);
+  expect(ids()?.at(-1)).toBe(1);
+  send([fill(5)], true);
+  send([fill(6)]);
+  expect(ids()).toEqual([5, 6]);
+  change("reconnecting");
+  expect(reader.fills(user)).toBeUndefined();
+  change("connected");
+  await Bun.sleep(1);
+  send([fill(7)]);
+  expect(ids()).toEqual([7]);
+  await reader.close();
+  expect(reader.fills(user)).toBeUndefined();
 });
 
 test("fallback and stream compete on source time without rebasing L2 on a newer HTTP snapshot", async () => {

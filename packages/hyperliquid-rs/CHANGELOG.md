@@ -2,6 +2,14 @@
 
 All notable changes to `bloxwap-hyperliquid` (Rust SDK) are documented in this file.
 
+## 0.15.0 - 2026-12-22
+
+### Changed
+
+- The `hyperliquid` binary and its `clap` dependency are behind the `cli` feature, which is enabled by default.
+  Library-only users can drop them with `default-features = false`.
+- `tokio` is built with only the features the SDK uses instead of `full`.
+
 ## 0.14.0 - 2026-12-15
 
 Initial release of the native Rust Hyperliquid SDK (`bloxwap-hyperliquid`, imported as `hyperliquid`) with full feature

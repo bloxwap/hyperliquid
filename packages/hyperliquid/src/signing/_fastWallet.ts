@@ -41,22 +41,10 @@ import {
   SIGN_DIGEST_PARSED,
   type Signature,
 } from "./_abstractWallet.ts";
-import { acceptTinySecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
+import { acceptTinySecp256k1, importSecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
 
 /** Guards the one-time fallback warning so a burst of factory calls logs exactly once. */
 let fallbackWarningShown = false;
-
-/**
- * Opaque specifier for the optional `tiny-secp256k1` import. A string literal here is statically
- * reachable from `ExchangeClient` and makes esbuild pull in `secp256k1.wasm`. See the module
- * docstring.
- */
-const TINY_SECP256K1_SPEC = "tiny-secp256k1";
-
-/** The real `tiny-secp256k1` import; production calls always take this one. */
-function importTinySecp256k1(): Promise<unknown> {
-  return import(/* @vite-ignore */ /* webpackIgnore: true */ TINY_SECP256K1_SPEC);
-}
 
 /**
  * Dynamically imports `tiny-secp256k1` and accepts it only after the shared known-answer
@@ -70,7 +58,7 @@ function importTinySecp256k1(): Promise<unknown> {
  * mocking is not an option. Production calls always take the default real import.
  */
 export async function loadTinySecp256k1(
-  importEcc: () => Promise<unknown> = importTinySecp256k1,
+  importEcc: () => Promise<unknown> = () => importSecp256k1(),
 ): Promise<TinySecp256k1 | undefined> {
   try {
     return acceptTinySecp256k1(await importEcc());

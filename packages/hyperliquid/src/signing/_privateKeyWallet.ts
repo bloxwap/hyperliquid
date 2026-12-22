@@ -43,7 +43,7 @@ import {
   type TypedDataArgs,
 } from "./_abstractWallet.ts";
 import { keccak256 } from "./_keccak.ts";
-import { acceptTinySecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
+import { acceptTinySecp256k1, importSecp256k1, type TinySecp256k1 } from "./_secp256k1SelfCheck.ts";
 
 /** The subset of the `@noble/curves` secp256k1 API the pure-JS backend relies on. */
 interface NobleSecp256k1 {
@@ -86,19 +86,13 @@ export function isPrivateKeyString(value: unknown): value is `0x${string}` {
 // WASM backend (tiny-secp256k1)
 // ============================================================
 
-/**
- * Opaque specifier for the optional `tiny-secp256k1` import — see the module docstring for why
- * the specifier must not be a string literal reachable from `ExchangeClient`.
- */
-const TINY_SECP256K1_SPEC = "tiny-secp256k1";
-
-/** The real `tiny-secp256k1` import; production calls always take this one. */
-function importTinySecp256k1(): Promise<unknown> {
-  return import(/* @vite-ignore */ /* webpackIgnore: true */ TINY_SECP256K1_SPEC);
+/** The production loader: the embedded signer, then `tiny-secp256k1`. */
+function importWasmBackend(): Promise<unknown> {
+  return importSecp256k1();
 }
 
 /** The loader the WASM backend uses; replaced only by tests through {@linkcode _setPrivateKeyBackendLoaderForTests}. */
-let eccLoader: () => Promise<unknown> = importTinySecp256k1;
+let eccLoader: () => Promise<unknown> = importWasmBackend;
 /** One validated WASM backend per loader so constructing multiple wallets skips repeated KAT checks. */
 let validatedEccLoader: (() => Promise<unknown>) | undefined;
 let validatedEccPromise: Promise<TinySecp256k1 | undefined> | undefined;
@@ -122,7 +116,7 @@ const ECC_RETRY_BACKOFF_MS = 5_000;
  * initialized wallet keeps its settled backend. Not re-exported from `mod.ts`.
  */
 export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unknown>) | undefined): void {
-  eccLoader = loader ?? importTinySecp256k1;
+  eccLoader = loader ?? importWasmBackend;
   validatedEccLoader = undefined;
   validatedEccPromise = undefined;
   eccRetryAfter = 0;
