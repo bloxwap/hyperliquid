@@ -77,6 +77,8 @@ interface Feed {
   change: EventListener;
   abort: AbortController;
 }
+/** Retained fills by identity, oldest first. */
+type FillHistory = Map<string, UserFillsEvent["fills"][number]>;
 function immutable<T>(value: T): T {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
     for (const field of Object.values(value)) immutable(field);
@@ -388,17 +390,24 @@ export class CoreReader {
             opts,
           ),
         );
+      // Owned by this feed generation, so a reset or restart begins with an empty history.
+      const history: FillHistory = new Map();
       subscribe(
         client.userFills(
           { user },
           (e) => {
-            if (e.user.toLowerCase() !== user) return;
-            const previous = state.get(`fills:${user}`)?.data as UserFillsEvent["fills"] | undefined;
-            const list = [...(!e.isSnapshot && previous ? previous : []), ...structuredClone(e.fills)];
-            const unique = new Map(
-              list.map((fill) => [JSON.stringify([fill.coin, fill.time, fill.tid, fill.oid]), fill]),
+            if (e.user.toLowerCase() !== user || !live()) return;
+            const added = [...structuredClone(e.fills)].map(
+              (fill) => [JSON.stringify([fill.coin, fill.time, fill.tid, fill.oid]), immutable(fill)] as const,
             );
-            put(`fills:${user}`, [...unique.values()].slice(-2000));
+            if (e.isSnapshot) history.clear();
+            for (const [key, fill] of added) history.set(key, fill);
+            for (const key of history.keys()) {
+              if (history.size <= 2000) break;
+              history.delete(key);
+            }
+            // The array is built by the first read. See fills().
+            state.set(`fills:${user}`, { source: source.name, data: history, receivedAt: this.clock.now() });
           },
           opts,
         ),
@@ -462,7 +471,14 @@ export class CoreReader {
     return this.latest<OpenOrdersResponse>(`orders:${user.toLowerCase()}`);
   }
   fills(user: string): CoreValue<UserFillsEvent["fills"]> | undefined {
-    return this.latest<UserFillsEvent["fills"]>(`fills:${user.toLowerCase()}`);
+    const key = `fills:${user.toLowerCase()}`;
+    const value = this.latest<UserFillsEvent["fills"] | FillHistory>(key);
+    if (!(value?.data instanceof Map)) return value as CoreValue<UserFillsEvent["fills"]> | undefined;
+    const { source, data, receivedAt } = value;
+    const published = Object.freeze({ source, data: Object.freeze([...data.values()]), time: undefined, receivedAt });
+    // Repeated reads return the same value until the next event.
+    this.feeds.find((feed) => feed.state.get(key) === value)!.state.set(key, published);
+    return published as CoreValue<UserFillsEvent["fills"]>;
   }
 
   book(coin: string): BookValue | undefined;
