@@ -212,6 +212,10 @@ async function bundleSources(root: RootManifest): Promise<number> {
         `export { ${aliases.map(({ value, alias }) => `${value} as ${alias}`).join(", ")} } from ${JSON.stringify(file)};\n`,
     );
   }
+  // Loaded only through a dynamic import, which `splitting: false` would otherwise inline as 225 KB
+  // of base64 into every narrow entry that reaches the raw-key wallet.
+  const embeddedSigner = join(ROOT_DIR, "src/signing/_secp256k1Embedded.ts");
+  aggregators.set("secp256k1", `export { loadEmbeddedSecp256k1 } from ${JSON.stringify(embeddedSigner)};\n`);
   const primary: string[] = [];
   const narrow: string[] = [];
   const coreProxyWrites: Promise<void>[] = [];
@@ -255,6 +259,7 @@ async function bundleSources(root: RootManifest): Promise<number> {
     setup(builder): void {
       builder.onResolve({ filter: /^\./ }, (args) => {
         const resolved = resolve(args.resolveDir, args.path);
+        if (resolved === embeddedSigner) return { path: join(DIST_DIR, "_core/secp256k1.js"), external: true };
         return coreFiles.has(resolved)
           ? { path: resolved, namespace: "sdk-core-proxy", sideEffects: false }
           : undefined;
@@ -311,7 +316,7 @@ async function bundleSources(root: RootManifest): Promise<number> {
     outputFiles.map(async (file) => {
       const absolute = resolve(ROOT_DIR, file);
       const code = await Bun.file(absolute).text();
-      const portable = code.replace(/(?:\bfrom\s*|\bimport\s*)"([^"\n]+)"/g, (match, specifier: string) => {
+      const portable = code.replace(/(?:\bfrom\s*|\bimport\s*\(?\s*)"([^"\n]+)"/g, (match, specifier: string) => {
         if (!specifier.startsWith(`${DIST_DIR}/_core/`)) return match;
         const relative = pathRelative(dirname(absolute), specifier);
         return match.replace(
