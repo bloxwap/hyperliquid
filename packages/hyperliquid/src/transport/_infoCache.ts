@@ -230,7 +230,7 @@ export class InfoCacheTransport<E extends "info" | "exchange" | "explorer" = "in
       typeof ttl !== "number" ||
       Number.isNaN(ttl) ||
       ttl < 0 ||
-      Object.values(ttlByType).some((t) => typeof t !== "number" || Number.isNaN(t) || t < 0)
+      Object.values(ttlByType).some((t) => t !== undefined && (typeof t !== "number" || Number.isNaN(t) || t < 0))
     ) {
       throw new RangeError("InfoCacheTransport: ttl values must be non-negative numbers");
     }
@@ -270,7 +270,8 @@ export class InfoCacheTransport<E extends "info" | "exchange" | "explorer" = "in
       return this.inner.request<T>(endpoint, payload, signal);
     }
 
-    const key = stableKey(payload as Record<string, unknown>);
+    const key = tryStableKey(payload as Record<string, unknown>);
+    if (key === undefined) return this.inner.request<T>(endpoint, payload, signal);
     const now = this._runtime.monotonicNow();
     const hit = this._entries.get(key);
     if (hit !== undefined && hit.expiresAt > now) return hit.promise as Promise<T>;
@@ -324,7 +325,8 @@ export class InfoCacheTransport<E extends "info" | "exchange" | "explorer" = "in
     // An already-aborted caller neither starts nor joins a request.
     if (signal?.aborted) return Promise.reject(signal.reason);
 
-    const key = stableKey(payload);
+    const key = tryStableKey(payload);
+    if (key === undefined) return this.inner.request<T>(endpoint, payload, signal);
     let entry = this._inFlight.get(key);
     if (entry === undefined) {
       const controller = new AbortController();
@@ -458,9 +460,10 @@ const CACHEABLE_TYPES: ReadonlySet<string> = new Set([
  * Deep-freezes `value` in place and returns it.
  *
  * One walk per shared response, not per caller: cache hits hand back the stored promise.
- * Getters are not invoked. Typed-array views are frozen as objects but their indexed bytes are
- * not walked (info payloads are JSON). Cycles terminate. A frozen value is still walked so a
- * shallow freeze cannot leave a nested `universe` mutable — that array's order is the asset id.
+ * Getters are not invoked. ArrayBuffer views (TypedArrays / DataView) are skipped because
+ * ECMAScript forbids freezing TypedArrays with elements (and info payloads are JSON). Cycles
+ * terminate. A frozen value is still walked so a shallow freeze cannot leave a nested `universe`
+ * mutable — that array's order is the asset id.
  */
 function freezeResponse<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
@@ -470,7 +473,7 @@ function freezeResponse<T>(value: T): T {
   while (current !== undefined) {
     if (!seen.has(current)) {
       seen.add(current);
-      // ArrayBuffer views expose one own property per byte; info JSON never is one.
+      // TypedArrays with elements throw TypeError on Object.freeze; skip ArrayBuffer views.
       if (!ArrayBuffer.isView(current)) {
         const isArr = Array.isArray(current);
         const ownKeys = Reflect.ownKeys(current);
@@ -481,8 +484,8 @@ function freezeResponse<T>(value: T): T {
           const child = desc !== undefined && "value" in desc ? desc.value : undefined;
           if (child !== null && typeof child === "object") stack.push(child);
         }
+        if (!Object.isFrozen(current)) Object.freeze(current);
       }
-      if (!Object.isFrozen(current)) Object.freeze(current);
     }
     current = stack.pop();
   }
@@ -496,14 +499,31 @@ function cacheableType(payload: unknown): InfoCacheableRequestType | undefined {
   return typeof type === "string" && CACHEABLE_TYPES.has(type) ? (type as InfoCacheableRequestType) : undefined;
 }
 
+/** Computes a deterministic cache key, or `undefined` if the payload is cyclic or unserializable. */
+function tryStableKey(payload: Record<string, unknown>): string | undefined {
+  try {
+    return stableKey(payload, undefined);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Encodes a child value, lazily initializing the ancestor cycle-set only when descending into objects. */
+function stableChildKey(parent: object, child: unknown, active: Set<object> | undefined): string {
+  if (typeof child !== "object" || child === null) return JSON.stringify(child) ?? "null";
+  return stableKey(child, active ?? new Set<object>([parent]));
+}
+
 /**
  * Cache key for a payload: a JSON form with object keys sorted at every depth, so two payloads
  * that differ only in key insertion order (`{ id, dex }` vs `{ dex, id }`) share one entry.
  * Payloads reaching this wrapper are small plain-data records validated by the request schemas.
  */
-function stableKey(value: unknown): string {
-  if (typeof value === "object" && value !== null) {
-    if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
+function stableKey(value: object, active?: Set<object>): string {
+  if (active?.has(value)) throw new TypeError("Circular cache key");
+  if (active !== undefined) active.add(value);
+  try {
+    if (Array.isArray(value)) return `[${value.map((item) => stableChildKey(value, item, active)).join(",")}]`;
     const record = value as Record<string, unknown>;
     // Fast path for 0-, 1-, and 2-key info requests (`meta`, `spotMeta`, `marginTable`, `l2Book`, …)
     // without allocating and sorting an `Object.keys` array on every cache hit.
@@ -521,11 +541,11 @@ function stableKey(value: unknown): string {
       count++;
     }
     if (count === 0) return "{}";
-    if (count === 1) return `{${JSON.stringify(k0)}:${stableKey(record[k0!])}}`;
+    if (count === 1) return `{${JSON.stringify(k0)}:${stableChildKey(record, record[k0!], active)}}`;
     if (count === 2) {
       const a = k0! < k1! ? k0! : k1!;
       const b = k0! < k1! ? k1! : k0!;
-      return `{${JSON.stringify(a)}:${stableKey(record[a])},${JSON.stringify(b)}:${stableKey(record[b])}}`;
+      return `{${JSON.stringify(a)}:${stableChildKey(record, record[a], active)},${JSON.stringify(b)}:${stableChildKey(record, record[b], active)}}`;
     }
     // Built in one pass rather than via a parts array and `join`: this runs on every cached and
     // coalesced request, including cache hits.
@@ -533,9 +553,10 @@ function stableKey(value: unknown): string {
     for (const name of Object.keys(record).sort()) {
       const field = record[name];
       if (field === undefined) continue; // mirrors JSON.stringify dropping undefined object values
-      key += `${key.length === 1 ? "" : ","}${JSON.stringify(name)}:${stableKey(field)}`;
+      key += `${key.length === 1 ? "" : ","}${JSON.stringify(name)}:${stableChildKey(record, field, active)}`;
     }
     return `${key}}`;
+  } finally {
+    active?.delete(value);
   }
-  return JSON.stringify(value) ?? "null";
 }

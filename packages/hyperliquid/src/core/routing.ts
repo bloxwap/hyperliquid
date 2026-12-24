@@ -91,10 +91,14 @@ export class FreshInfoTransport implements IRequestTransport<"info"> {
   }
   async request<T>(endpoint: "info", payload: unknown, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
-    const query = payload as { type: string; coin?: string; dex?: string; user?: string };
+    const query = payload as { type?: unknown; coin?: unknown; dex?: unknown; user?: unknown } | null;
     if (endpoint !== "info" || typeof query?.type !== "string") throw new TypeError("Expected an info read");
-    const route = JSON.stringify([query.type, query.coin, query.dex]);
-    const key = JSON.stringify([route, query.user?.toLowerCase()]);
+    const type = query.type;
+    const coin = typeof query.coin === "string" ? query.coin : undefined;
+    const dex = typeof query.dex === "string" ? query.dex : undefined;
+    const user = typeof query.user === "string" ? query.user.toLowerCase() : undefined;
+    const route = JSON.stringify([type, coin, dex]);
+    const key = JSON.stringify([route, user]);
     let entries = this.routes.get(route);
     if (!entries) {
       if (this.routes.size >= 1024) this.routes.delete(this.routes.keys().next().value!);
@@ -102,7 +106,7 @@ export class FreshInfoTransport implements IRequestTransport<"info"> {
       this.routes.set(route, entries);
     }
     const candidates = this.providers
-      .filter((p) => !p.infoTypes || p.infoTypes.includes(query.type))
+      .filter((p) => !p.infoTypes || p.infoTypes.includes(type))
       .map((provider) => {
         const stats = entries.get(provider.name) ?? new Route();
         entries.set(provider.name, stats);
@@ -121,7 +125,7 @@ export class FreshInfoTransport implements IRequestTransport<"info"> {
       this.lastProbe = now;
       candidates.splice(1, 0, ...candidates.splice(1 + (this.cursor++ % (candidates.length - 1)), 1));
     }
-    const versioned = ["l2Book", "clearinghouseState", "exchangeStatus"].includes(query.type);
+    const versioned = ["l2Book", "clearinghouseState", "exchangeStatus"].includes(type);
     return new Promise<T>((resolve, reject) => {
       const controller = new AbortController();
       let settled = false,
@@ -176,7 +180,7 @@ export class FreshInfoTransport implements IRequestTransport<"info"> {
           const rtt = this.clock.monotonicNow() - start;
           stats.rtt.add(rtt);
           const time = versioned ? (result as { time?: number } | null)?.time : undefined;
-          const nullBook = query.type === "l2Book" && result === null && !this.latest.has(key);
+          const nullBook = type === "l2Book" && result === null && !this.latest.has(key);
           if (versioned && !nullBook) {
             const age = this.clock.now() - (time ?? NaN);
             if (Number.isFinite(age)) stats.age.add(age);
@@ -185,7 +189,7 @@ export class FreshInfoTransport implements IRequestTransport<"info"> {
               age > maxAgeMs ||
               age < -1000 ||
               time! < (this.latest.get(key) ?? 0) ||
-              (query.type === "l2Book" && (result as { coin?: string }).coin !== query.coin)
+              (type === "l2Book" && (result as { coin?: string }).coin !== coin)
             ) {
               stats.stale++;
               throw new TransportError("Unusable provider timestamp or market");

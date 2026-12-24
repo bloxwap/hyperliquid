@@ -85,6 +85,31 @@ describe("Security: _decompress raw-DEFLATE bomb & async base64 race", () => {
       _setForceStreamDecompressForTests(false);
     }
   });
+
+  test("rejects non-safe-integer maxBytes on sync/stream paths and rejects invalid base64 padding without Buffer", async () => {
+    const validB64 = compressBase64(JSON.stringify({ ok: true }));
+    for (const badMax of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => decompressJsonSync(validB64, badMax)).toThrow(RangeError);
+    }
+    _setForceStreamDecompressForTests(true);
+    try {
+      for (const badMax of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+        await expect(decompressJson(validB64, badMax)).rejects.toThrow(RangeError);
+      }
+
+      const origBuffer = (globalThis as { Buffer?: unknown }).Buffer;
+      try {
+        (globalThis as { Buffer?: unknown }).Buffer = undefined;
+        for (const badB64 of ["====", "A=AA", "AA=A", "=AAA"]) {
+          await expect(decompressJson(badB64)).rejects.toThrow("Invalid base64");
+        }
+      } finally {
+        (globalThis as { Buffer?: unknown }).Buffer = origBuffer;
+      }
+    } finally {
+      _setForceStreamDecompressForTests(false);
+    }
+  });
 });
 
 // =============================================================================

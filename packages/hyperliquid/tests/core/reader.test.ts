@@ -9,6 +9,7 @@ import {
   type IRequestTransport,
   TransportError,
 } from "@bloxwap/hyperliquid";
+import { project } from "../../src/core/book.ts";
 
 class Socket implements ISubscriptionTransport {
   events = new EventTarget();
@@ -629,5 +630,49 @@ test("unversioned market failover switches complete views only on channel stalls
   backup.send("fastAssetCtxs", zip({ BTC: { markPx: "10" } }));
   expect(reader.prices("BTC")?.source).toBe("backup");
   expect(reader.midPrice("BTC")).toBe("6");
+  await reader.close();
+});
+
+test("project rejects mismatched coin and invalid side deltas", () => {
+  const base = book(100);
+  expect(() => project(base, [{ coin: "ETH", side: "B", px: "100", sizeDelta: "2" }])).toThrow(
+    "Mismatched pending level coin",
+  );
+  expect(() => project(base, [{ coin: "BTC", side: "INVALID" as "B", px: "100", sizeDelta: "2" }])).toThrow(
+    "Invalid pending level side",
+  );
+});
+
+test("CoreReader listeners ignore null, primitive, and malformed wire events without throwing TypeError", async () => {
+  const transport = new Socket();
+  const reader = await CoreReader.create({
+    transport,
+    markets: ["BTC"],
+    users: [user],
+    orderUpdates: true,
+    prices: false,
+  });
+
+  // Seed initial openOrders so orderUpdates exercises its inner loop guard too.
+  transport.send("openOrders", { dex: "", user, orders: [] });
+
+  const badPayloads: unknown[] = [
+    null,
+    undefined,
+    123,
+    "str",
+    [],
+    {},
+    { dex: "", user: 123, clearinghouseState: null, orders: null },
+    { dex: "", user, clearinghouseState: null, orders: null },
+    { user, fills: null },
+    { user, fills: [null] },
+    [null, { order: null, status: "open" }],
+  ];
+  for (const channel of ["bbo", "clearinghouseState", "openOrders", "orderUpdates", "userFills"]) {
+    for (const payload of badPayloads) {
+      expect(() => transport.send(channel, payload)).not.toThrow();
+    }
+  }
   await reader.close();
 });

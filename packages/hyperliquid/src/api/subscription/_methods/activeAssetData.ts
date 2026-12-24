@@ -80,7 +80,7 @@ export function activeAssetData(
     payload,
     // Retain the user guard for custom transports without compound routing.
     (e) => {
-      if (e.detail.user === payload.user) listener(e.detail);
+      if (e.detail?.user === payload.user) listener(e.detail);
     },
     options,
   );

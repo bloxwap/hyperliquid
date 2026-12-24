@@ -9,7 +9,8 @@ import {
   GossipPriorityMonitor,
   type CoreBook,
 } from "@bloxwap/hyperliquid/core";
-import type { IRequestTransport } from "@bloxwap/hyperliquid/transport";
+import { type IRequestTransport, TransportError } from "@bloxwap/hyperliquid/transport";
+import { Samples } from "../../src/core/metrics.ts";
 function mock(fn: (type: string, signal?: AbortSignal) => unknown): IRequestTransport<"info"> {
   return {
     isTestnet: false,
@@ -301,4 +302,77 @@ test("a delayed hedge releases the hung primary as soon as a fresh backup wins",
   const response = await transport.request<CoreBook>("info", query);
   expect(response.coin).toBe("BTC");
   expect(aborted).toBe(true);
+});
+
+test("regionalBooks rejects truncated, sparse, and NaN-timestamp binary frames with TransportError", async () => {
+  const wrapFrame = (payload: Uint8Array): Response => {
+    const out = new Uint8Array(2 + payload.length);
+    new DataView(out.buffer).setUint16(0, payload.length);
+    out.set(payload, 2);
+    return new Response(out, { headers: { "content-type": "application/vnd.hypercore.book-v1" } });
+  };
+
+  // Truncated 20-byte frame (18-byte header + 1-byte slot + 1 trailing byte < 4 bytes for u32 n)
+  const truncated = new Uint8Array(20);
+  const v1 = new DataView(truncated.buffer);
+  v1.setFloat64(0, 0);
+  v1.setFloat64(8, 1000);
+  truncated[16] = 1;
+  truncated[17] = 0;
+  truncated[18] = 0;
+  await expect(Array.fromAsync(regionalBooks("BTC", wrapFrame(truncated)))).rejects.toThrow(TransportError);
+
+  // Sparse 18-byte frame (declares bids size = 1 with 0 level entries)
+  const sparse = new Uint8Array(18);
+  const v2 = new DataView(sparse.buffer);
+  v2.setFloat64(0, 0);
+  v2.setFloat64(8, 1000);
+  sparse[16] = 1;
+  sparse[17] = 0;
+  await expect(Array.fromAsync(regionalBooks("BTC", wrapFrame(sparse)))).rejects.toThrow(TransportError);
+
+  // NaN-timestamp frame
+  const nanTime = new Uint8Array(18);
+  const v3 = new DataView(nanTime.buffer);
+  v3.setFloat64(0, 0);
+  v3.setFloat64(8, Number.NaN);
+  await expect(Array.fromAsync(regionalBooks("BTC", wrapFrame(nanTime)))).rejects.toThrow(TransportError);
+});
+
+test("NodeBookFeed rejects null and malformed NDJSON frames with TransportError", async () => {
+  const malformed = [
+    "null\n",
+    '{"height":1,"coin":"BTC","time":1000}\n',
+    '{"height":1,"coin":"BTC","time":1000,"levels":[null,[]]}\n',
+    '{"height":1,"coin":"BTC","time":1000,"levels":[[null],[]]}\n',
+  ];
+  for (const line of malformed) {
+    const feed = new NodeBookFeed();
+    await expect(
+      feed.consume(
+        (async function* () {
+          yield line;
+        })(),
+      ),
+    ).rejects.toThrow(TransportError);
+  }
+});
+
+test("FreshInfoTransport tolerates non-string user/coin/dex fields and Samples ignores non-finite values", async () => {
+  const transport = new FreshInfoTransport([{ name: "p1", transport: mock(() => ({ time: 1000 })) }], {
+    runtime: { now: () => 1000 },
+  });
+  expect(await transport.request("info", { type: "clearinghouseState", user: 12345 })).toEqual({ time: 1000 });
+  const cyclicDex: Record<string, unknown> = {};
+  cyclicDex.self = cyclicDex;
+  expect(await transport.request("info", { type: "meta", coin: 1n, dex: cyclicDex })).toEqual({ time: 1000 });
+
+  const samples = new Samples();
+  samples.add(10);
+  samples.add(Number.NaN);
+  samples.add(Number.POSITIVE_INFINITY);
+  samples.add(Number.NEGATIVE_INFINITY);
+  samples.add(5);
+  samples.add(20);
+  expect(samples.summary()).toEqual({ count: 3, p50: 10, p95: 20, p99: 20 });
 });

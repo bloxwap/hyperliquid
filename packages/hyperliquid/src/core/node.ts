@@ -48,15 +48,26 @@ export class NodeBookFeed {
   constructor(private readonly onBook?: (frame: NodeBookFrame) => void) {}
   ingest(frame: NodeBookFrame): void {
     try {
-      const prior = this.books.get(frame.coin);
       if (
-        !Number.isSafeInteger(frame.height) ||
-        frame.height < 0 ||
+        typeof frame !== "object" ||
+        frame === null ||
         typeof frame.coin !== "string" ||
         !frame.coin ||
-        (prior && (frame.height !== prior.height + 1 || frame.time < prior.book.time)) ||
-        frame.levels.some((side) => side.some((level) => !Number.isSafeInteger(level.n) || level.n < 1))
+        !Number.isSafeInteger(frame.height) ||
+        frame.height < 0 ||
+        !Array.isArray(frame.levels) ||
+        frame.levels.length !== 2 ||
+        frame.levels.some(
+          (side) =>
+            !Array.isArray(side) ||
+            side.some(
+              (level) => typeof level !== "object" || level === null || !Number.isSafeInteger(level.n) || level.n < 1,
+            ),
+        )
       )
+        throw new TransportError("Invalid or discontinuous node stream");
+      const prior = this.books.get(frame.coin);
+      if (prior && (frame.height !== prior.height + 1 || frame.time < prior.book.time))
         throw new TransportError("Invalid or discontinuous node stream");
       this.books.set(frame.coin, { height: frame.height, book: snapshot(frame) });
     } catch (error) {

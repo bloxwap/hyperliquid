@@ -233,7 +233,7 @@ impl EvalContext {
 
         if self.versioned && !null_book {
             let now = self.runtime.now_ms();
-            let age = time.map(|t| (now - t) as f64);
+            let age = time.map(|t| (i128::from(now) - i128::from(t)) as f64);
             let coin_mismatch = self.req_type == "l2Book"
                 && value.get("coin").and_then(Value::as_str) != self.req_coin.as_deref();
 
@@ -379,7 +379,7 @@ impl FreshInfoTransport {
         if let Some(t) = time {
             let mut inner = self.inner.lock();
             let wm = inner.latest.get(key).copied().unwrap_or(0);
-            if t < wm || (self.runtime.now_ms() - t) > max_age_ms as i64 {
+            if t < wm || (i128::from(self.runtime.now_ms()) - i128::from(t)) > i128::from(max_age_ms) {
                 return Err(HyperliquidError::transport("Selected response expired"));
             }
             inner.record_watermark(key, t);

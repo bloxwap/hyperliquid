@@ -58,18 +58,14 @@ function expectedBase64Bytes(data: string): number {
  * unhandled rejection on the write side of the stream.
  */
 function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
-  // Length must be a non-zero multiple of 4 (standard base64 with padding).
-  if (data.length === 0 || data.length % 4 !== 0) {
+  // Length must be a non-zero multiple of 4 and use valid standard base64 alphabet + trailing padding.
+  if (data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
     throw new Error("Invalid base64");
   }
 
   // `Buffer` is a global on Node and Bun; avoid a bare identifier so browser/RN type-check stays clean.
   const Buf = (globalThis as { Buffer?: { from(data: string, enc: string): Uint8Array } }).Buffer;
   if (Buf !== undefined) {
-    // Reject non-alphabet input before the lenient Buffer decoder can accept it.
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
-      throw new Error("Invalid base64");
-    }
     // Own the bytes in a fresh `Uint8Array` so the result is `ArrayBuffer`-backed (not
     // `ArrayBufferLike` / SharedArrayBuffer) and is accepted by `DecompressionStream.write`
     // without a cast. The copy is dwarfed by inflate; Buffer's base64 decode is still far faster
@@ -80,7 +76,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
     return out;
   }
 
-  // Table path (no Buffer): alphabet is validated via the LUT so invalid characters throw here.
+  // Table path (no Buffer): alphabet and trailing padding are already validated above.
   // Allocates an owned Uint8Array so concurrent async DecompressionStream calls never race on shared state.
   const outLen = expectedBase64Bytes(data);
   const out: Uint8Array<ArrayBuffer> = new Uint8Array(outLen);
@@ -88,13 +84,10 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
 
   let o = 0;
   for (let i = 0; i < data.length; i += 4) {
-    const a = lut[data.charCodeAt(i)!] ?? 255;
-    const b = lut[data.charCodeAt(i + 1)!] ?? 255;
-    const c = lut[data.charCodeAt(i + 2)!] ?? 255;
-    const d = lut[data.charCodeAt(i + 3)!] ?? 255;
-    // Codes outside ASCII or outside the alphabet leave 255 in the LUT (and non-ASCII
-    // `charCodeAt` yields `undefined` → 255 via `??` above).
-    if (a === 255 || b === 255 || c === 255 || d === 255) throw new Error("Invalid base64");
+    const a = lut[data.charCodeAt(i)];
+    const b = lut[data.charCodeAt(i + 1)];
+    const c = lut[data.charCodeAt(i + 2)];
+    const d = lut[data.charCodeAt(i + 3)];
     const triple = (a << 18) | (b << 12) | (c << 6) | d;
     if (o < outLen) out[o++] = (triple >> 16) & 0xff;
     if (o < outLen) out[o++] = (triple >> 8) & 0xff;
@@ -150,11 +143,18 @@ export function canDecompressSync(): boolean {
   return INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests;
 }
 
+function assertValidMaxBytes(maxBytes: number): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError("maxBytes must be a non-negative safe integer");
+  }
+}
+
 /**
  * Native decode of a base64 + raw DEFLATE payload. Only valid when {@linkcode canDecompressSync}
  * is `true`; callers check that first.
  */
 export function decompressJsonSync<T>(data: string, maxBytes: number = MAX_DECOMPRESSED_BYTES): T {
+  assertValidMaxBytes(maxBytes);
   const inflateToText = INFLATE_RAW_SYNC as (data: Uint8Array, maxBytes?: number) => string;
   const Buf = (globalThis as { Buffer?: { from(data: string, enc: string): Uint8Array } }).Buffer;
   if (Buf === undefined) {
@@ -170,6 +170,7 @@ export function decompressJsonSync<T>(data: string, maxBytes: number = MAX_DECOM
 /** Decode a base64 + raw DEFLATE (RFC 1951) payload into parsed JSON with strict output cap. */
 export async function decompressJson<T>(data: string, maxBytes: number = MAX_DECOMPRESSED_BYTES): Promise<T> {
   if (INFLATE_RAW_SYNC !== undefined && !forceStreamDecompressForTests) return decompressJsonSync<T>(data, maxBytes);
+  assertValidMaxBytes(maxBytes);
 
   const bytes = decodeBase64(data);
   const stream = new DecompressionStream("deflate-raw");
@@ -188,7 +189,7 @@ export async function decompressJson<T>(data: string, maxBytes: number = MAX_DEC
     const result = await reader.read();
     if (result.done) break;
     const chunk = result.value;
-    if (total + chunk.length > maxBytes) {
+    if (!(total + chunk.length <= maxBytes)) {
       await Promise.allSettled([reader.cancel()]);
       throw new Error("Decompressed payload exceeds safety limit");
     }

@@ -282,7 +282,7 @@ impl DecimalParts {
             if keep == 0 && self.digits.as_str() > "5" {
                 self.digits.clear();
                 self.digits.push('1');
-                self.exp = 1 - dp;
+                self.exp = 1i64.saturating_sub(dp);
             } else {
                 self.digits.clear();
             }
@@ -316,7 +316,7 @@ impl DecimalParts {
             if self.digits.as_str() > "5" {
                 self.digits.clear();
                 self.digits.push('1');
-                self.exp += 1;
+                self.exp = self.exp.saturating_add(1);
             } else {
                 self.digits.clear();
             }
@@ -348,7 +348,7 @@ impl DecimalParts {
             if idx == 0 {
                 self.digits.clear();
                 self.digits.push('1');
-                self.exp += 1;
+                self.exp = self.exp.saturating_add(1);
             } else {
                 let target = bytes[idx - 1];
                 if (b'0'..=b'8').contains(&target) {

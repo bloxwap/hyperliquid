@@ -532,3 +532,106 @@ async fn websocket_transport_does_not_wedge_on_stalled_peer() {
 
     server.abort();
 }
+
+// ---------------------------------------------------------------------------
+// 8. Fuzz regressions: SymbolConverter/DecimalParts/time/FakeRuntime/format overflow safety
+// ---------------------------------------------------------------------------
+
+#[test]
+fn symbol_converter_skips_overflowing_spot_and_outcome_asset_ids_without_panicking() {
+    let empty_meta = json!({ "universe": [] });
+    let empty_spot = json!({ "tokens": [], "universe": [] });
+
+    let spot = json!({
+        "tokens": [
+            { "index": 0, "name": "USDC", "szDecimals": 2 },
+            { "index": 1, "name": "HYPE", "szDecimals": 2 }
+        ],
+        "universe": [
+            { "index": u64::MAX, "name": "@overflow", "tokens": [1, 0] },
+            { "index": 1, "name": "@1", "tokens": [1, 0] }
+        ]
+    });
+    let sc_spot = SymbolConverter::from_raw_metadata(&empty_meta, &spot, None, None).unwrap();
+    assert_eq!(sc_spot.get_asset_id("HYPE/USDC"), Some(10_001));
+
+    let outcome = json!({
+        "outcomes": [
+            {
+                "outcome": u64::MAX / 10,
+                "name": "OverflowAdd",
+                "description": "plain",
+                "sideSpecs": [{ "name": "Yes" }]
+            },
+            {
+                "outcome": u64::MAX,
+                "name": "OverflowMul",
+                "description": "plain",
+                "sideSpecs": [{ "name": "Yes" }]
+            },
+            {
+                "outcome": 42,
+                "name": "Valid",
+                "description": "plain",
+                "sideSpecs": [{ "name": "Yes" }]
+            }
+        ],
+        "questions": []
+    });
+    let sc_out =
+        SymbolConverter::from_raw_metadata(&empty_meta, &empty_spot, Some(&outcome), None).unwrap();
+    assert_eq!(sc_out.get_asset_id("overflowadd-yes"), None);
+    assert_eq!(sc_out.get_asset_id("overflowmul-yes"), None);
+    assert_eq!(sc_out.get_asset_id("valid-yes"), Some(100_000_420));
+}
+
+#[test]
+fn decimal_parts_half_even_rounding_saturates_extreme_exponents_without_panicking() {
+    let mut d1 = DecimalParts::new(1, "6".to_owned(), i64::MAX).unwrap();
+    d1.to_decimal_places_half_even(-i64::MAX);
+    assert!(matches!(d1.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    let mut d2 = DecimalParts::new(1, "99".to_owned(), i64::MAX).unwrap();
+    d2.to_significant_digits_half_even(1);
+    assert!(matches!(d2.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    let mut d3 = DecimalParts::new(1, "6".to_owned(), i64::MAX).unwrap();
+    d3.to_significant_digits_half_even(0);
+    assert!(matches!(d3.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    // Plain integer fast path enforces MAX_FIXED_EXPONENT identically to the slow path.
+    let huge_int = format!("1{}", "0".repeat(1_500));
+    assert!(matches!(
+        format_price(&huge_int, 0, MarketType::Perp),
+        Err(HyperliquidError::Format(_))
+    ));
+    assert!(matches!(
+        format_size(&huge_int, 0),
+        Err(HyperliquidError::Format(_))
+    ));
+}
+
+#[test]
+fn time_calendar_helpers_and_fake_runtime_do_not_overflow_at_i64_extremes() {
+    use hyperliquid::utils::time::{civil_from_days, days_from_civil, weekday_from_days};
+
+    assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
+    assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
+
+    let (max_y, max_m, max_d) = civil_from_days(i64::MAX);
+    assert!(max_y > 0 && (1..=12).contains(&max_m) && (1..=31).contains(&max_d));
+    assert_eq!(days_from_civil(max_y, max_m, max_d), Some(i64::MAX));
+
+    let (min_y, min_m, min_d) = civil_from_days(i64::MIN);
+    assert!(min_y < 0 && (1..=12).contains(&min_m) && (1..=31).contains(&min_d));
+    assert_eq!(days_from_civil(min_y, min_m, min_d), Some(i64::MIN));
+
+    assert!(weekday_from_days(i64::MAX) < 7);
+    assert!(weekday_from_days(i64::MIN) < 7);
+
+    let rt = FakeRuntime::new(i64::MAX);
+    rt.advance_ms(100.0);
+    assert_eq!(rt.now_ms(), i64::MAX);
+    rt.advance_ms(f64::NAN);
+    assert!(rt.monotonic_ms().is_finite());
+}

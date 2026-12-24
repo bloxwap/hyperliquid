@@ -34,7 +34,8 @@ function decode(coin: string, bytes: Uint8Array, prior?: CoreBook): CoreBook {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const base = view.getFloat64(0),
     time = view.getFloat64(8);
-  if (base !== (prior?.time ?? 0) || time <= base) throw new TransportError("Regional stream discontinuity");
+  if (!Number.isSafeInteger(time) || base !== (prior?.time ?? 0) || time <= base)
+    throw new TransportError("Regional stream discontinuity");
   const levels: [CoreLevel[], CoreLevel[]] = [[], []];
   for (const side of [0, 1]) {
     const size = bytes[16 + side];
@@ -55,11 +56,17 @@ function decode(coin: string, bytes: Uint8Array, prior?: CoreBook): CoreBook {
     const side = slot < 20 ? 0 : 1,
       index = slot % 20;
     if (slot >= 40 || index >= levels[side].length) throw new TransportError("Invalid level index");
+    if (pos + 4 > bytes.length) throw new TransportError("Truncated regional level");
     const n = view.getUint32(pos);
     pos += 4;
     const px = read(),
       sz = read();
     levels[side][index] = n ? { px, sz, n } : { px, sz };
+  }
+  for (const side of [0, 1]) {
+    for (let i = 0; i < levels[side].length; i++) {
+      if (levels[side][i] === undefined) throw new TransportError("Incomplete regional snapshot");
+    }
   }
   return snapshot({ coin, time, levels });
 }

@@ -454,7 +454,9 @@ export class SymbolConverter {
 
     // Expiry "YYYYMMDD-HHMM" becomes the slug date "mon-dd-HHMM"
     const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    const date = `${months[Number(expiry.slice(4, 6)) - 1]}-${expiry.slice(6, 8)}-${expiry.slice(9, 13)}`;
+    const month = expiry.length >= 13 ? months[Number(expiry.slice(4, 6)) - 1] : undefined;
+    if (!month) return null;
+    const date = `${month}-${expiry.slice(6, 8)}-${expiry.slice(9, 13)}`;
 
     if (assetClass === "priceBinary") {
       const { targetPrice } = fields;

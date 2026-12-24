@@ -201,6 +201,28 @@ export class HedgedTransport implements IRequestTransport<RequestEndpoint> {
     this._ewmaAlpha = options?.ewmaAlpha ?? 0.25;
     this._failureThreshold = options?.failureThreshold ?? 3;
     this._cooldownMs = options?.cooldownMs ?? 5_000;
+    if (
+      (typeof this._hedgeDelayMs === "number" && (!Number.isFinite(this._hedgeDelayMs) || this._hedgeDelayMs < 0)) ||
+      !Number.isFinite(this._initialHedgeDelayMs) ||
+      this._initialHedgeDelayMs < 0 ||
+      !Number.isFinite(this._minHedgeDelayMs) ||
+      this._minHedgeDelayMs < 0 ||
+      !Number.isFinite(this._maxHedgeDelayMs) ||
+      this._maxHedgeDelayMs < 0 ||
+      !Number.isFinite(this._hedgeFactor) ||
+      this._hedgeFactor <= 0 ||
+      !Number.isSafeInteger(this._maxHedges) ||
+      this._maxHedges < 0 ||
+      !Number.isFinite(this._ewmaAlpha) ||
+      this._ewmaAlpha <= 0 ||
+      this._ewmaAlpha > 1 ||
+      !Number.isSafeInteger(this._failureThreshold) ||
+      this._failureThreshold < 1 ||
+      !Number.isFinite(this._cooldownMs) ||
+      this._cooldownMs < 0
+    ) {
+      throw new RangeError("HedgedTransport: invalid numeric option");
+    }
   }
 
   /** Returns a point-in-time health and latency snapshot for every configured upstream. */

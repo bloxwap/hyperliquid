@@ -233,7 +233,9 @@ function adjust(value: ValueType): ValueType {
       }
       if (!changed) return value;
     }
-    const result: Record<string, ValueType> = {};
+    // Null-prototype map ensures an own enumerable `"__proto__"` key (e.g. from `JSON.parse`)
+    // is defined as an own data property rather than invoking `Object.prototype.__proto__`'s setter.
+    const result: Record<string, ValueType> = Object.create(null);
     for (const key of Object.keys(value)) {
       const entry = value[key];
       if (entry !== undefined) result[key] = adjust(entry);

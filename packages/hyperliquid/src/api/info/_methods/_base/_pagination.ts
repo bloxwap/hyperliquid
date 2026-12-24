@@ -89,11 +89,11 @@ export async function* fetchPages<T>(
     let pageMax = -Infinity;
     for (const item of items) {
       const time = timeOf(item);
-      if (time > pageMax) pageMax = time;
+      if (Number.isFinite(time) && time > pageMax) pageMax = time;
     }
-    // The page does not even reach what is already yielded: a repeat from a server ignoring
-    // `startTime`. Drop it (yielding would duplicate it) and stop instead of re-requesting forever.
-    if (pageMax < watermark) return;
+    // The page has no finite timestamps or does not reach what is already yielded: a malformed page
+    // or a repeat from a server ignoring `startTime`. Drop it and stop instead of looping until maxPages.
+    if (!Number.isFinite(pageMax) || pageMax < watermark) return;
     const advancing = pageMax > watermark;
     const fresh: T[] = [];
     // Count overlap within this response without consuming the cumulative history. A later
@@ -101,7 +101,7 @@ export async function* fetchPages<T>(
     const boundaryOccurrences = new Map<string, number>();
     for (const item of items) {
       const time = timeOf(item);
-      if (time < watermark) continue; // stale repeat from a server ignoring startTime
+      if (!Number.isFinite(time) || time < watermark) continue; // malformed or stale repeat
       if (time === watermark) {
         const key = keyOf(item);
         const occurrence = (boundaryOccurrences.get(key) ?? 0) + 1;
@@ -176,19 +176,22 @@ function planWindows<T>(
   for (let i = 1; i < firstPage.length; i++) gaps.push(timeOf(firstPage[i]) - timeOf(firstPage[i - 1]));
   gaps.sort((a, b) => a - b);
   const spacing = gaps[gaps.length >> 1];
-  if (!(spacing > 0)) return []; // no usable spacing (mostly duplicate timestamps): do not guess
+  const firstSpan = Math.floor((pageLimit - 1.5) * spacing);
+  const step = Math.floor((pageLimit - 1) * spacing);
+  // Bail out when spacing is unusable or windows would collapse/invert (e.g. pageLimit <= 1).
+  if (!(spacing > 0) || !Number.isFinite(spacing) || !(firstSpan >= 0) || !(step >= 1)) return [];
 
   const windows: PrefetchWindow<T>[] = [];
   const splitEnd = Math.min(end, Date.now());
   let windowStart = start;
   // The first window also holds the re-requested boundary record.
-  let windowEnd = start + Math.floor((pageLimit - 1.5) * spacing);
+  let windowEnd = start + firstSpan;
   while (windows.length < maxWindows) {
     const last = !(windowEnd < splitEnd);
     windows.push({ start: windowStart, end: last ? end : windowEnd, items: [], complete: false });
     if (last) break;
     windowStart = windowEnd + 1;
-    windowEnd += (pageLimit - 1) * spacing;
+    windowEnd += step;
   }
   return windows;
 }

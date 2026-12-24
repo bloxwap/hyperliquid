@@ -273,7 +273,7 @@ export class CoreReader {
         client.bbo(
           { coin },
           (event) => {
-            if (!live() || event.coin !== coin) return;
+            if (!live() || !event || typeof event !== "object" || event.coin !== coin) return;
             this.race.record(source.name, JSON.stringify(["bbo", coin, event.time, event.bbo]), event.time);
             put(`bbo:${coin}`, structuredClone(event), event.time);
           },
@@ -352,7 +352,14 @@ export class CoreReader {
         client.clearinghouseState(
           { user },
           (e) => {
-            if (e.user.toLowerCase() === user)
+            if (
+              e &&
+              typeof e === "object" &&
+              typeof e.user === "string" &&
+              e.user.toLowerCase() === user &&
+              e.clearinghouseState &&
+              typeof e.clearinghouseState === "object"
+            )
               put(`account:${user}`, structuredClone(e.clearinghouseState), e.clearinghouseState.time);
           },
           opts,
@@ -362,7 +369,14 @@ export class CoreReader {
         client.openOrders(
           { user },
           (e) => {
-            if (e.user.toLowerCase() === user) put(`orders:${user}`, structuredClone(e.orders));
+            if (
+              e &&
+              typeof e === "object" &&
+              typeof e.user === "string" &&
+              e.user.toLowerCase() === user &&
+              Array.isArray(e.orders)
+            )
+              put(`orders:${user}`, structuredClone(e.orders));
           },
           opts,
         ),
@@ -373,11 +387,14 @@ export class CoreReader {
             { user },
             (updates) => {
               const prior = state.get(`orders:${user}`)?.data as OpenOrdersResponse | undefined;
-              if (!prior) return;
+              if (!prior || !Array.isArray(updates)) return;
               const map = new Map(prior.map((order) => [order.oid, order]));
-              for (const { order, status } of updates) {
+              for (const item of updates) {
+                if (!item || typeof item !== "object" || !item.order || typeof item.order !== "object") continue;
+                const { order, status } = item;
                 if (
                   status === "open" &&
+                  typeof order.coin === "string" &&
                   !order.coin.includes(":") &&
                   !order.coin.startsWith("@") &&
                   !order.coin.includes("/")
@@ -396,10 +413,18 @@ export class CoreReader {
         client.userFills(
           { user },
           (e) => {
-            if (e.user.toLowerCase() !== user || !live()) return;
-            const added = [...structuredClone(e.fills)].map(
-              (fill) => [JSON.stringify([fill.coin, fill.time, fill.tid, fill.oid]), immutable(fill)] as const,
-            );
+            if (
+              !live() ||
+              !e ||
+              typeof e !== "object" ||
+              typeof e.user !== "string" ||
+              e.user.toLowerCase() !== user ||
+              !Array.isArray(e.fills)
+            )
+              return;
+            const added = structuredClone(e.fills)
+              .filter((fill): fill is UserFillsEvent["fills"][number] => !!fill && typeof fill === "object")
+              .map((fill) => [JSON.stringify([fill.coin, fill.time, fill.tid, fill.oid]), immutable(fill)] as const);
             if (e.isSnapshot) history.clear();
             for (const [key, fill] of added) history.set(key, fill);
             for (const key of history.keys()) {

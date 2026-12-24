@@ -3,7 +3,7 @@
 
 use crate::errors::{HyperliquidError, Result};
 use crate::utils::decimal::{
-    non_finite_label, strip_trailing_zeros_in_place, to_decimal, DecimalParts,
+    non_finite_label, strip_trailing_zeros_in_place, to_decimal, DecimalParts, MAX_FIXED_EXPONENT,
 };
 use std::fmt::Write as _;
 
@@ -128,7 +128,7 @@ pub fn exact_decimal_parts(x: f64) -> DecimalParts {
 fn plain_decimal_point(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let len = bytes.len();
-    if len == 0 {
+    if len == 0 || len > MAX_FIXED_EXPONENT as usize {
         return None;
     }
     let mut dot = len;

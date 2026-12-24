@@ -2002,3 +2002,120 @@ async fn bounded_rings_fifo_eviction_and_codec_error_bounds() {
         .to_string()
         .contains("frame size"));
 }
+
+#[tokio::test]
+async fn fuzz_regressions_relay_metrics_book_node_and_routing_boundaries() {
+    // 1. RegionalBookRelay: extreme timestamps never panic; max_age_ms = u64::MAX does not sign-wrap.
+    let rt = Arc::new(FakeRuntime::new(10_000));
+    let relay = RegionalBookRelay::with_runtime(["BTC"], Some(u64::MAX), rt.clone());
+    assert_eq!(
+        relay
+            .try_publish(CoreBook {
+                coin: "BTC".to_owned(),
+                time: 1u64 << 63,
+                levels: [vec![], vec![]],
+            })
+            .unwrap(),
+        false
+    );
+    assert_eq!(
+        relay
+            .try_publish(CoreBook {
+                coin: "BTC".to_owned(),
+                time: u64::MAX,
+                levels: [vec![], vec![]],
+            })
+            .unwrap(),
+        false
+    );
+    assert_eq!(
+        relay
+            .try_publish(CoreBook {
+                coin: "BTC".to_owned(),
+                time: 10_000,
+                levels: [vec![], vec![]],
+            })
+            .unwrap(),
+        true
+    );
+    assert!(relay.subscribe("BTC").is_ok());
+    assert!(relay
+        .subscribe_when_ready("BTC", Some(50), None)
+        .await
+        .is_ok());
+    relay.close();
+
+    // 2. HyperCoreNodeTransport and FreshInfoTransport handle max_age_ms = u64::MAX cleanly.
+    let node_transport = HyperCoreNodeTransport::new(HyperCoreNodeOptions {
+        node: Some(MockRequestTransport::sync(|payload| {
+            if payload.get("type").and_then(Value::as_str) == Some("exchangeStatus") {
+                Ok(json!({ "time": 10_000 }))
+            } else {
+                Ok(json!({ "ok": true }))
+            }
+        })),
+        max_age_ms: Some(u64::MAX),
+        runtime: Some(rt.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        node_transport
+            .request(Endpoint::Info, &json!({ "type": "meta" }), None)
+            .await
+            .unwrap(),
+        json!({ "ok": true })
+    );
+
+    let fresh = FreshInfoTransport::new(
+        vec![ReadProvider::new(
+            "p1",
+            MockRequestTransport::sync(|_| Ok(json!({ "time": 10_000 }))),
+        )],
+        FreshInfoOptions {
+            max_age_ms: u64::MAX,
+            runtime: Some(rt.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fresh
+            .request(Endpoint::Info, &json!({ "type": "exchangeStatus" }), None)
+            .await
+            .unwrap(),
+        json!({ "time": 10_000 })
+    );
+
+    // 3. EventRace::record handles i64::MIN/i64::MAX source_time_ms without overflow, and Samples ignores NaN/Inf.
+    let race = EventRace::new(Some(rt.clone()));
+    race.record("feed-a", "evt-min", Some(i64::MIN));
+    race.record("feed-a", "evt-max", Some(i64::MAX));
+    assert_eq!(race.stats()[0].wins, 2);
+
+    let mut samples = Samples::new();
+    samples.add(10.0);
+    samples.add(f64::NAN);
+    samples.add(f64::INFINITY);
+    samples.add(f64::NEG_INFINITY);
+    samples.add(5.0);
+    samples.add(20.0);
+    let summary = samples.summary();
+    assert_eq!(summary.count, 3);
+    assert_eq!(summary.p50, Some(10.0));
+    assert_eq!(summary.p95, Some(20.0));
+    assert_eq!(summary.p99, Some(20.0));
+
+    // 4. core::book::project rejects mismatched coin deltas.
+    let base = sample_book(1000, "100");
+    let wrong_coin = project(
+        &base,
+        &[PendingLevel {
+            coin: "ETH".to_owned(),
+            side: "B".to_owned(),
+            px: "100".to_owned(),
+            size_delta: "2".to_owned(),
+        }],
+    );
+    assert!(matches!(wrong_coin, Err(HyperliquidError::Validation(_))));
+}

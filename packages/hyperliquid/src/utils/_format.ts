@@ -12,6 +12,7 @@ import {
   type DecimalParts,
   FormatError,
   isInteger,
+  MAX_FIXED_EXPONENT,
   stripTrailingZeros,
   toDecimal,
   toDecimalPlaces,
@@ -81,7 +82,7 @@ function exactDecimalParts(x: number): DecimalParts {
  */
 function plainDecimalPoint(str: string): number {
   const len = str.length;
-  if (len === 0) return -1;
+  if (len === 0 || len > MAX_FIXED_EXPONENT) return -1;
   let dot = len;
   for (let i = 0; i < len; i++) {
     const c = str.charCodeAt(i);
@@ -95,6 +96,13 @@ function plainDecimalPoint(str: string): number {
   // A leading "0" is only plain as the whole integer part ("0" or "0.x"), never as padding ("007").
   if (str.charCodeAt(0) === 48 && dot > 1) return -1;
   return dot;
+}
+
+/** Reject negative, fractional, or non-finite `szDecimals` before computing decimal bounds. */
+function assertValidSzDecimals(szDecimals: number): void {
+  if (!Number.isSafeInteger(szDecimals) || szDecimals < 0) {
+    throw new FormatError(`Invalid szDecimals: ${String(szDecimals)} must be a non-negative integer`);
+  }
 }
 
 /**
@@ -135,12 +143,13 @@ function truncatedEnd(str: string, dot: number, decimals: number): number {
  * ```
  */
 export function formatPrice(price: string | number, szDecimals: number, type: "perp" | "spot" = "perp"): string {
+  assertValidSzDecimals(szDecimals);
   const maxDecimals = Math.max((type === "perp" ? 6 : 8) - szDecimals, 0);
 
   // Fast path for plain decimals: the same truncations, done on the string. Byte-identical to the
   // exact path below, pinned differentially in tests/utils/format.test.ts.
   const str = typeof price === "number" ? String(price) : price;
-  const dot = Number.isInteger(szDecimals) ? plainDecimalPoint(str) : -1;
+  const dot = plainDecimalPoint(str);
   if (dot >= 0) {
     const end = truncatedEnd(str, dot, maxDecimals);
     const zeroInteger = dot === 1 && str.charCodeAt(0) === 48;
@@ -204,10 +213,11 @@ export function formatPrice(price: string | number, szDecimals: number, type: "p
  * ```
  */
 export function formatSize(size: string | number, szDecimals: number): string {
+  assertValidSzDecimals(szDecimals);
   // Fast path for plain decimals: truncation is string slicing. Byte-identical to the exact path
   // below, pinned differentially in tests/utils/format.test.ts.
   const str = typeof size === "number" ? String(size) : size;
-  const dot = Number.isInteger(szDecimals) && szDecimals >= 0 ? plainDecimalPoint(str) : -1;
+  const dot = plainDecimalPoint(str);
   if (dot >= 0) {
     const end = truncatedEnd(str, dot, szDecimals);
     if (end > dot + 1) return end === str.length ? str : str.slice(0, end);

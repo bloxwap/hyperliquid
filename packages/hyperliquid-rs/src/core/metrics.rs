@@ -41,8 +41,11 @@ impl Samples {
         }
     }
 
-    /// Record one sample value (milliseconds).
+    /// Record one sample value (milliseconds). Non-finite values are ignored.
     pub fn add(&mut self, ms: f64) {
+        if !ms.is_finite() {
+            return;
+        }
         let idx = self.count % 256;
         self.count += 1;
         if self.values.len() < 256 {
@@ -184,7 +187,7 @@ impl EventRace {
         }
         stats.lag.add(now - first);
         if let (Some(w), Some(st)) = (wall, source_time_ms) {
-            stats.age.add((w - st) as f64);
+            stats.age.add((i128::from(w) - i128::from(st)) as f64);
         }
     }
 
@@ -307,7 +310,7 @@ impl GossipPriorityMonitor {
             .samples
             .entry(slot)
             .or_default()
-            .add((received - block_time_ms) as f64);
+            .add((i128::from(received) - i128::from(block_time_ms)) as f64);
     }
 
     /// Return current auction epochs and per-slot delivery age / median savings statistics.

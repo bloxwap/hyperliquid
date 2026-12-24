@@ -141,6 +141,12 @@ export class MultiWebSocketTransport implements ISubscriptionTransport {
     this._stallTimeoutMs = options?.stallTimeoutMs === undefined ? 3_000 : options.stallTimeoutMs;
     this._dedupCacheSize = options?.dedupCacheSize ?? 2_048;
     this._dedup = options?.dedup;
+    if (!Number.isSafeInteger(this._dedupCacheSize) || this._dedupCacheSize < 1 || this._dedupCacheSize > 0xffffffff) {
+      throw new RangeError("MultiWebSocketTransport: dedupCacheSize must be a positive 32-bit integer");
+    }
+    if (this._stallTimeoutMs !== null && (!Number.isFinite(this._stallTimeoutMs) || this._stallTimeoutMs < 0)) {
+      throw new RangeError("MultiWebSocketTransport: stallTimeoutMs must be null or a non-negative finite number");
+    }
   }
 
   /** Returns a point-in-time delivery, deduplication, and cutover snapshot for every upstream. */

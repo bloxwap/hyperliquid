@@ -351,6 +351,32 @@ describe("SymbolConverter outcome markets", () => {
       assertEquals(converter.getAssetId("fallback"), undefined);
       assertEquals(converter.getAssetId("recurring-fallback"), undefined);
     });
+
+    test("malformed recurring expiry months or truncated expiries are skipped cleanly", async () => {
+      const malformed = await SymbolConverter.create({
+        transport: createOutcomeTransport({
+          outcomes: [
+            {
+              outcome: 1,
+              name: "BadMonth",
+              description: "class:priceBinary|underlying:BTC|expiry:20269908-0600|targetPrice:100",
+              sideSpecs: [{ name: "Yes" }],
+              quoteToken: "USDC",
+            },
+            {
+              outcome: 2,
+              name: "ShortExpiry",
+              description: "class:priceBinary|underlying:BTC|expiry:20260608|targetPrice:100",
+              sideSpecs: [{ name: "Yes" }],
+              quoteToken: "USDC",
+            },
+          ],
+          questions: [],
+        }),
+      });
+      assertEquals(malformed.getAssetId("btc-above-100-yes-undefined-08-0600"), undefined);
+      assertEquals(malformed.getAssetId("btc-above-100-yes-jun-08-"), undefined);
+    });
   });
 
   test("getSzDecimals()", () => {

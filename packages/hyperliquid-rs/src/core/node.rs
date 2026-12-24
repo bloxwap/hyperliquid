@@ -337,8 +337,8 @@ impl HyperCoreNodeTransport {
         if time < 0 || (time as u64) > MAX_SAFE_INT {
             return false;
         }
-        let age = self.runtime.now_ms() - time;
-        age >= -1000 && age <= self.max_age_ms as i64
+        let age = i128::from(self.runtime.now_ms()) - i128::from(time);
+        age >= -1000 && age <= i128::from(self.max_age_ms)
     }
 
     async fn try_local(

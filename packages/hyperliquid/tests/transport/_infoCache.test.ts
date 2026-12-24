@@ -514,4 +514,35 @@ describe("InfoCacheTransport coalescing", () => {
       "coalesce must be",
     );
   });
+
+  test("handles TypedArray responses, cyclic/BigInt payloads, nested/diamond keys, and undefined ttlByType entries", async () => {
+    // 1. TypedArray responses do not crash freezeResponse()
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const typedMock = new MockTransport(() => ({ bytes }));
+    const typedCache = new InfoCacheTransport(typedMock, { ttlByType: { meta: undefined } });
+    const res = (await typedCache.request("info", { type: "meta" })) as { bytes: Uint8Array };
+    assertEquals(res.bytes, bytes);
+    assert(Object.isFrozen(res));
+    await typedCache.request("info", { type: "meta" });
+    assertEquals(typedMock.calls.length, 1);
+
+    // 2. Cyclic and BigInt payloads fall through cleanly without synchronous throws on both cache and coalesce paths
+    const passthrough = new MockTransport(() => ({ ok: true }));
+    const cache = new InfoCacheTransport(passthrough, { coalesce: true });
+    const cyclicCacheable: Record<string, unknown> = { type: "meta" };
+    cyclicCacheable.self = cyclicCacheable;
+    assertEquals(await cache.request("info", cyclicCacheable), { ok: true });
+    assertEquals(await cache.request("info", { type: "meta", n: 1n }), { ok: true });
+
+    const cyclicCoalesced: Record<string, unknown> = { type: "l2Book" };
+    cyclicCoalesced.self = cyclicCoalesced;
+    assertEquals(await cache.request("info", cyclicCoalesced), { ok: true });
+    assertEquals(await cache.request("info", { type: "l2Book", n: 1n }), { ok: true });
+
+    // 3. Shared/diamond objects and arrays still produce valid cache keys
+    const shared = { a: 1 };
+    await cache.request("info", { type: "meta", x: shared, y: [shared, null] });
+    await cache.request("info", { y: [shared, null], x: shared, type: "meta" });
+    assertEquals(passthrough.calls.length, 5);
+  });
 });

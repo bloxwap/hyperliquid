@@ -114,16 +114,25 @@ export function redactSignature<T>(payload: T): T {
     // --- Next child ----------------------------------------------------------
     const key: string | number = frame.isArray ? frame.index : frame.keys![frame.index];
     frame.index++;
-    const child: unknown = frame.isArray
-      ? (frame.node as readonly unknown[])[key as number]
-      : (frame.node as Record<string, unknown>)[key as string];
 
-    // Signature keys are replaced inline, never traversed.
+    // Signature keys are replaced inline without invoking getters or traversing children.
     if (!frame.isArray && key === "signature") {
       assign(frame, key, REDACTED_SIGNATURE);
       frame.changed = true;
       continue;
     }
+
+    let child: unknown;
+    try {
+      child = frame.isArray
+        ? (frame.node as readonly unknown[])[key as number]
+        : (frame.node as Record<string, unknown>)[key as string];
+    } catch {
+      assign(frame, key, UNSERIALIZABLE_VALUE);
+      frame.changed = true;
+      continue;
+    }
+
     if (!frame.isArray && key === "signatures") {
       assign(frame, key, Array.isArray(child) ? child.map(() => REDACTED_SIGNATURE) : REDACTED_SIGNATURE);
       frame.changed = true;
@@ -153,7 +162,14 @@ export function redactSignature<T>(payload: T): T {
     // `toJSON` decides the serialized form, so its output is what gets walked.
     let node = child as Record<string, unknown> | readonly unknown[];
     const pathNodes: object[] = [child];
-    const toJSON = (child as { toJSON?: unknown }).toJSON;
+    let toJSON: unknown;
+    try {
+      toJSON = (child as { toJSON?: unknown }).toJSON;
+    } catch {
+      assign(frame, key, UNSERIALIZABLE_VALUE);
+      frame.changed = true;
+      continue;
+    }
     if (typeof toJSON === "function") {
       // Adding the owner before invoking terminates a `toJSON` graph that mentions itself.
       path.add(child);
@@ -181,12 +197,22 @@ export function redactSignature<T>(payload: T): T {
     }
 
     // Descend.
+    let isArray: boolean;
+    let keys: readonly string[] | null;
+    try {
+      isArray = Array.isArray(node);
+      keys = isArray ? null : Object.keys(node as Record<string, unknown>);
+    } catch {
+      assign(frame, key, UNSERIALIZABLE_VALUE);
+      frame.changed = true;
+      path.delete(child);
+      continue;
+    }
     path.add(node);
-    const isArray = Array.isArray(node);
     stack.push({
       node,
       isArray,
-      keys: isArray ? null : Object.keys(node as Record<string, unknown>),
+      keys,
       index: 0,
       copy: isArray ? [] : {},
       changed: false,

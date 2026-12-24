@@ -119,6 +119,10 @@ export interface PendingLevel {
 }
 
 export function project(book: CoreBook, changes: readonly PendingLevel[]): CoreBook {
+  for (const delta of changes) {
+    if (delta.coin !== book.coin) throw new Error("Mismatched pending level coin");
+    if (delta.side !== "A" && delta.side !== "B") throw new Error("Invalid pending level side");
+  }
   const side = (index: 0 | 1): CoreLevel[] => {
     const levels = new Map(book.levels[index].map((level) => [units(level.px), level]));
     for (const delta of changes) {

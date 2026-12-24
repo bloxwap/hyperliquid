@@ -20,12 +20,10 @@
  *    (actionBytes ‖ nonce ‖ vault marker+address ‖ expiry marker+value) across vault/expiry
  *    modifiers, including an action whose getter re-enters the hash.
  *
- * Known, deliberate limitation (documented in `_msgpack.ts`): a plain object holding an own
- * enumerable `__proto__` data property AND a sibling that forces `adjust` to rebuild (without an
- * `undefined` at that same level) loses the key under the legacy rebuild's assignment semantics
- * but keeps it under the fused encoder. That shape cannot arise from real actions, and the legacy
- * behavior there already diverges from the exchange's own msgpack, so it is excluded from the
- * corpus. The `__proto__` fixtures below cover every case where the legacy behavior is defined.
+ * Own enumerable `__proto__` data properties are preserved uniformly across both paths (with or
+ * without sibling `undefined` fields, wide integers, or exotic containers): `adjust` rebuilds
+ * into a null-prototype map so assigning `"__proto__"` defines an own property without invoking
+ * `Object.prototype.__proto__`'s setter.
  * @module
  */
 
@@ -84,7 +82,7 @@ function legacyAdjust(value: ValueType | Adjusted): ValueType {
       }
       if (!changed) return value;
     }
-    const result: Record<string, ValueType> = {};
+    const result: Record<string, ValueType> = Object.create(null);
     for (const key of Object.keys(value)) {
       const entry = value[key];
       if (entry !== undefined) result[key] = legacyAdjust(entry);
@@ -382,9 +380,11 @@ const CORPUS: readonly unknown[] = [
   Object.freeze([Object.freeze({ a: 0, o: 4294967296 })]),
   // Integer-like keys: `Object.keys` orders them numerically in both passes.
   { "2": "b", "1": "a", "10": "c", wide: 2 ** 53 - 1 },
-  // Own `__proto__` data properties where the legacy behavior is defined (see module doc).
+  // Own `__proto__` data properties across plain, rebuild, wide-int, and object-valued shapes.
   JSON.parse('{"__proto__": 5}'),
   Object.assign(JSON.parse('{"__proto__": 5}'), { drop: undefined }),
+  JSON.parse('{"__proto__":null,"n":4294967296}'),
+  Object.assign(JSON.parse('{"__proto__":{"a":1}}'), { u: undefined }),
   // Map-header size boundaries.
   ...MAP_BOUNDARIES,
   BIG_MAP_WITH_DROP,
@@ -592,6 +592,23 @@ describe("MsgpackWriter.valueL1() fused adjust+encode", () => {
       action.after = 7;
       expect(fusedEncode(action)).toEqual(legacyEncode(action));
     }
+  });
+
+  test("preadjustL1Action matches raw hashing without prototype mutation on own __proto__ keys", () => {
+    const withWideInt = JSON.parse('{"__proto__":null,"n":4294967296}') as Record<string, unknown>;
+    expect(createL1ActionHash({ action: preadjustL1Action(withWideInt) as Record<string, unknown>, nonce: 1000 })).toBe(
+      createL1ActionHash({ action: withWideInt, nonce: 1000 }),
+    );
+
+    const withObjectProtoAndUndefined = Object.assign(JSON.parse('{"__proto__":{"a":1}}') as Record<string, unknown>, {
+      u: undefined,
+    });
+    expect(
+      createL1ActionHash({
+        action: preadjustL1Action(withObjectProtoAndUndefined) as Record<string, unknown>,
+        nonce: 1000,
+      }),
+    ).toBe(createL1ActionHash({ action: withObjectProtoAndUndefined, nonce: 1000 }));
   });
 
   test("matches legacy adjust()+encode() across the fixed corpus", () => {

@@ -312,7 +312,7 @@ export class OrderBatcher {
       const statuses = envelope?.response?.data?.statuses;
       if (
         envelope?.status !== "ok" ||
-        envelope.response.type !== "order" ||
+        envelope.response?.type !== "order" ||
         !Array.isArray(statuses) ||
         statuses.length !== entries.length ||
         !statuses.every(isOrderOutcome)

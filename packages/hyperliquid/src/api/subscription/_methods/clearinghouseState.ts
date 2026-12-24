@@ -94,7 +94,7 @@ export function clearinghouseState(
     payload,
     // Retain the DEX guard for custom transports without compound routing.
     (e) => {
-      if (e.detail.dex === payload.dex) listener(e.detail);
+      if (e.detail?.dex === payload.dex) listener(e.detail);
     },
     options,
   );

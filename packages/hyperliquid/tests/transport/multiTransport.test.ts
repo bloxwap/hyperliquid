@@ -574,6 +574,34 @@ describe("HedgedTransport", () => {
     acRace.abort(new Error("abort race"));
     await expect(pAbortRace).rejects.toThrow("Request aborted");
   });
+
+  test("rejects invalid numeric options eagerly in constructor", () => {
+    const ok = makeRequestTransport(async () => ({ ok: true }));
+    const invalidOptions = [
+      { maxHedges: -1 },
+      { maxHedges: Number.NaN },
+      { maxHedges: 1.5 },
+      { ewmaAlpha: Number.NaN },
+      { ewmaAlpha: 0 },
+      { ewmaAlpha: -0.1 },
+      { ewmaAlpha: 1.5 },
+      { hedgeDelayMs: Number.NaN },
+      { hedgeDelayMs: -1 },
+      { hedgeDelayMs: Number.POSITIVE_INFINITY },
+      { initialHedgeDelayMs: -1 },
+      { minHedgeDelayMs: Number.NaN },
+      { maxHedgeDelayMs: Number.POSITIVE_INFINITY },
+      { hedgeFactor: 0 },
+      { hedgeFactor: Number.NaN },
+      { failureThreshold: 0 },
+      { failureThreshold: 1.5 },
+      { cooldownMs: -1 },
+      { cooldownMs: Number.NaN },
+    ];
+    for (const opts of invalidOptions) {
+      expect(() => new HedgedTransport([ok], opts)).toThrow(RangeError);
+    }
+  });
 });
 
 // =============================================================================
@@ -768,5 +796,15 @@ describe("MultiWebSocketTransport", () => {
     b.subs[1]!.confirm();
     const handle = await pOneSurvives;
     await handle.unsubscribe();
+  });
+
+  test("rejects invalid dedupCacheSize and stallTimeoutMs eagerly in constructor", () => {
+    const a = makeSubTransport(true);
+    for (const dedupCacheSize of [-1, 0, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32]) {
+      expect(() => new MultiWebSocketTransport([a.transport], { dedupCacheSize })).toThrow(RangeError);
+    }
+    for (const stallTimeoutMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new MultiWebSocketTransport([a.transport], { stallTimeoutMs })).toThrow(RangeError);
+    }
   });
 });

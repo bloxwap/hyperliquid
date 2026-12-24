@@ -104,6 +104,7 @@ test("mixed batch errors preserve each success and return typed error outcomes",
 
 for (const failure of [
   { status: "err", response: "batch rejected" },
+  { status: "ok", response: null },
   { status: "ok", response: { type: "order", data: { statuses: [] } } },
   { status: "ok", response: { type: "order", data: { statuses: [null, {}] } } },
 ])
@@ -113,8 +114,8 @@ for (const failure of [
     const first = batcher.enqueue(input).catch((e: unknown) => e);
     const second = batcher.enqueue(input).catch((e: unknown) => e);
     await batcher.flush();
-    expect(await first).toBeInstanceOf(Error);
-    expect(await second).toBeInstanceOf(Error);
+    expect(await first).toBeInstanceOf(ApiRequestError);
+    expect(await second).toBeInstanceOf(ApiRequestError);
     expect(batcher.pending).toBe(0);
   });
 

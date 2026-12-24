@@ -632,33 +632,18 @@ export class MsgpackWriter {
    * Fused map encoding for plain objects (the hot path — nearly every node of an action).
    * Iterates own enumerable keys directly via `for..in` without allocating an `Object.keys` array,
    * reserving 1 header byte for fixmaps (`< 16` entries, covering every standard Hyperliquid action
-   * struct) and backpatching in place. Drops `undefined` properties inline; if an own `__proto__`
-   * key preceded the first `undefined`, rewinds to {@linkcode MsgpackWriter.mapL1Counted} so the
-   * bytes remain identical to `adjust`'s rebuild semantics.
+   * struct) and backpatching in place. Drops `undefined` properties inline while preserving all
+   * own enumerable keys (including `"__proto__"`, matching `adjust`'s null-prototype rebuild).
    */
   private mapL1(value: { readonly [key: string]: L1Value }): void {
     this.ensure(1);
     const headerAt = this.offset;
     this.offset = headerAt + 1;
     let count = 0;
-    let omitted = false;
-    let hasProto = false;
     for (const key in value) {
       if (!Object.hasOwn(value, key)) continue;
       const entry = value[key];
-      if (entry === undefined) {
-        omitted = true;
-        if (hasProto) {
-          this.offset = headerAt;
-          this.mapL1Counted(value, Object.keys(value));
-          return;
-        }
-        continue;
-      }
-      if (key === "__proto__") {
-        if (omitted) continue;
-        hasProto = true;
-      }
+      if (entry === undefined) continue;
       this.string(key);
       this.valueL1(entry);
       count++;
@@ -704,16 +689,13 @@ export class MsgpackWriter {
 
   /**
    * Counting counterpart of {@linkcode MsgpackWriter.mapL1}: the exact entry count is settled before the
-   * header is written. Mirrors `adjust`'s rebuild, which drops `undefined` values and also own
-   * `__proto__` data properties — assigning one onto the rebuilt plain object invokes the prototype
-   * setter instead of creating an own property, so the two-pass encoder never emits it from a rebuild.
-   * (A plain object that needs NO rebuild keeps an own `__proto__` key through `adjust`'s fast path, and
-   * so does the optimistic path above.)
+   * header is written. Mirrors `adjust`'s null-prototype rebuild, which drops `undefined` values while
+   * preserving every own enumerable key (including `"__proto__"`).
    */
   private mapL1Counted(value: { readonly [key: string]: L1Value }, keys: readonly string[]): void {
     let count = 0;
     for (const key of keys) {
-      if (key !== "__proto__" && value[key] !== undefined) count++;
+      if (value[key] !== undefined) count++;
     }
     if (count < 16) {
       this.byte(0x80 | count);
@@ -730,7 +712,6 @@ export class MsgpackWriter {
       this.offset += 5;
     }
     for (const key of keys) {
-      if (key === "__proto__") continue;
       const entry = value[key];
       if (entry === undefined) continue;
       this.string(key);
