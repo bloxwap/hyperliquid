@@ -1,6 +1,6 @@
 /** Canonical action ownership and signing metadata. @module */
 import { HyperliquidError } from "../_base.ts";
-import { registerImmutableL1Action } from "../signing/_l1Cache.ts";
+import { registerImmutableL1Action } from "../signing/_l1Registry.ts";
 import { registerImmutableWireAction } from "../transport/_wire.ts";
 
 declare const responseType: unique symbol;

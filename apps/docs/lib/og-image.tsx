@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { readOgFont } from "@bloxwap/hig/og-fonts/node";
 import { tokens } from "@bloxwap/hig/tokens";
 import { ImageResponse } from "next/og";
+import sharp from "sharp";
 import { socialImageSize } from "./social";
 
 // The glass artwork and wordmark are baked once. Each route supplies its own copy at build time.
@@ -29,7 +30,7 @@ export async function createSocialImage(options: {
   description: string;
   category: string;
   home?: boolean;
-}): Promise<ImageResponse> {
+}): Promise<Response> {
   const [bold, black, image] = await assets;
   const title = options.home ? "Hyperliquid SDK" : clamp(options.title, 66);
   const split = title.indexOf(" SDK");
@@ -40,7 +41,7 @@ export async function createSocialImage(options: {
     Math.max(42, Math.floor(1040 / longest)),
   );
   const description = clamp(options.description, 130);
-  return new ImageResponse(
+  const rendered = new ImageResponse(
     <div
       style={{
         display: "flex",
@@ -111,4 +112,14 @@ export async function createSocialImage(options: {
       ],
     },
   );
+  const raw = Buffer.from(await rendered.arrayBuffer());
+  // The full-bleed JPEG background makes every pixel opaque; drop the unused alpha channel and
+  // re-encode losslessly (palette: false preserves 100% bit-identical RGB pixels).
+  const optimized = await sharp(raw)
+    .removeAlpha()
+    .png({ compressionLevel: 9, adaptiveFiltering: true, palette: false })
+    .toBuffer();
+  return new Response(new Uint8Array(optimized), {
+    headers: { "content-type": "image/png" },
+  });
 }

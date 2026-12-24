@@ -1,9 +1,7 @@
 /** Serialization reuse for SDK-owned immutable L1 actions. @module */
-import { type L1Value, MsgpackWriter } from "./_msgpack.ts";
 import { createKeccakPrefix } from "./_keccak.ts";
-
-/** Weak ownership keeps both the payload and its encoded bytes collectable. */
-const actions = new WeakMap<object, { bytes?: Uint8Array; hashTail?: (tail: Uint8Array) => Uint8Array }>();
+import { immutableL1Actions } from "./_l1Registry.ts";
+import { type L1Value, MsgpackWriter } from "./_msgpack.ts";
 
 /** Below two Keccak blocks, restoring state costs more than rehashing with WASM. */
 const CHECKPOINT_MIN_BYTES = 272;
@@ -11,15 +9,6 @@ const CHECKPOINT_MIN_BYTES = 272;
 /** Reused writer for one-shot L1 action serialization (e.g. multi-sig encoding an action once). */
 const ENCODE_WRITER = new MsgpackWriter();
 let ENCODE_WRITER_BUSY = false;
-
-/**
- * Register only a recursively copied/frozen plain payload owned by an SDK builder.
- * A shallow Object.freeze on a caller's object does not establish this invariant.
- * No serialization is paid until the action is actually signed.
- */
-export function registerImmutableL1Action(action: Readonly<Record<string, unknown>>): void {
-  actions.set(action, {});
-}
 
 /**
  * Write an action at the beginning of a reset writer, or return a prefix hasher and leave
@@ -36,7 +25,7 @@ export function writeL1Action(
   writer: MsgpackWriter,
   action: Record<string, unknown> | unknown[],
 ): ((tail: Uint8Array) => Uint8Array) | undefined {
-  const entry = actions.get(action);
+  const entry = immutableL1Actions.get(action);
   if (entry?.bytes !== undefined) {
     if (entry.bytes.length >= CHECKPOINT_MIN_BYTES) {
       return (entry.hashTail ??= createKeccakPrefix(entry.bytes));
@@ -57,7 +46,7 @@ export function writeL1Action(
  * into both the inner `[multiSigUser, outerSigner, action]` hash and the outer wrapper hash.
  */
 export function encodeL1ActionBytes(action: Record<string, unknown> | unknown[]): Uint8Array {
-  const entry = actions.get(action);
+  const entry = immutableL1Actions.get(action);
   if (entry?.bytes !== undefined) return entry.bytes;
   const nested = ENCODE_WRITER_BUSY;
   const writer = nested ? new MsgpackWriter() : ENCODE_WRITER;

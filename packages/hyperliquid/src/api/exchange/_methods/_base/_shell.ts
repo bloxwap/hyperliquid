@@ -4,8 +4,8 @@
  */
 
 import { HyperliquidError } from "../../../../_base.ts";
-import { getWalletAddressSync } from "../../../../signing/_abstractWallet.ts";
-import { getWalletAddress, type Signature } from "../../../../signing/mod.ts";
+import { getWalletAddressSync, type Signature } from "../../../../signing/_abstractWallet.ts";
+import { getWalletAddress } from "../../../../signing/_privateKeyWallet.ts";
 import { race } from "../../../../transport/_abort.ts";
 import { registerExchangeWireRequest } from "../../../../transport/_wire.ts";
 import type { ExchangeConfig } from "./_config.ts";

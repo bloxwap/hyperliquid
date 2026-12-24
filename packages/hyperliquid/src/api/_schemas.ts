@@ -204,8 +204,20 @@ function isLowerHex(value: unknown, exactLength?: number): boolean {
   return true;
 }
 
+/** Schema type for {@linkcode UnsignedDecimal}. Named as an interface so declaration emit stays compact. */
+export interface UnsignedDecimalSchema
+  extends v.SchemaWithPipe<
+    readonly [
+      StringOrNumberSchema,
+      v.ToStringAction<string | number, undefined>,
+      v.StringSchema<undefined>,
+      v.TransformAction<string, string>,
+      v.RegexAction<string, undefined>,
+    ]
+  > {}
+
 /** Unsigned decimal number as a string (e.g., "123.45"). */
-export const UnsignedDecimal = /* @__PURE__ */ (() => {
+export const UnsignedDecimal: UnsignedDecimalSchema = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
@@ -220,8 +232,20 @@ export const UnsignedDecimal = /* @__PURE__ */ (() => {
 })();
 export type UnsignedDecimal = v.InferOutput<typeof UnsignedDecimal>;
 
+/** Schema type for {@linkcode Decimal}. Named as an interface so declaration emit stays compact. */
+export interface DecimalSchema
+  extends v.SchemaWithPipe<
+    readonly [
+      StringOrNumberSchema,
+      v.ToStringAction<string | number, undefined>,
+      v.StringSchema<undefined>,
+      v.TransformAction<string, string>,
+      v.RegexAction<string, undefined>,
+    ]
+  > {}
+
 /** Decimal number as a string, can be negative (e.g., "-123.45"). */
-export const Decimal = /* @__PURE__ */ (() => {
+export const Decimal: DecimalSchema = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
@@ -247,8 +271,20 @@ const noRadixPrefix = /* @__PURE__ */ v.check(
   "Expected a decimal integer, not a hex, binary, or octal string",
 );
 
+/** Schema type for {@linkcode Integer}. Named as an interface so declaration emit stays compact. */
+export interface IntegerSchema
+  extends v.SchemaWithPipe<
+    readonly [
+      StringOrNumberSchema,
+      v.CheckAction<string | number, "Expected a decimal integer, not a hex, binary, or octal string">,
+      v.ToNumberAction<string | number, undefined>,
+      v.NumberSchema<undefined>,
+      v.SafeIntegerAction<number, undefined>,
+    ]
+  > {}
+
 /** Safe integer number (>= Number.MIN_SAFE_INTEGER & <= Number.MAX_SAFE_INTEGER). */
-export const Integer = /* @__PURE__ */ (() => {
+export const Integer: IntegerSchema = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
@@ -263,8 +299,21 @@ export const Integer = /* @__PURE__ */ (() => {
 })();
 export type Integer = v.InferOutput<typeof Integer>;
 
+/** Schema type for {@linkcode UnsignedInteger}. Named as an interface so declaration emit stays compact. */
+export interface UnsignedIntegerSchema
+  extends v.SchemaWithPipe<
+    readonly [
+      StringOrNumberSchema,
+      v.CheckAction<string | number, "Expected a decimal integer, not a hex, binary, or octal string">,
+      v.ToNumberAction<string | number, undefined>,
+      v.NumberSchema<undefined>,
+      v.SafeIntegerAction<number, undefined>,
+      v.MinValueAction<number, 0, undefined>,
+    ]
+  > {}
+
 /** Unsigned safe integer number (>= 0 & <= Number.MAX_SAFE_INTEGER). */
-export const UnsignedInteger = /* @__PURE__ */ (() => {
+export const UnsignedInteger: UnsignedIntegerSchema = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       stringOrNumber(),
@@ -355,8 +404,14 @@ function expandExponentNotation(value: string): string {
 // Hex
 // ============================================================
 
+/** Schema type for {@linkcode Hex}. Named as an interface so declaration emit stays compact. */
+export interface HexSchema
+  extends v.SchemaWithPipe<
+    readonly [v.StringSchema<undefined>, v.RegexAction<string, undefined>, v.TransformAction<string, `0x${string}`>]
+  > {}
+
 /** Hexadecimal string starting with "0x". */
-export const Hex = /* @__PURE__ */ (() => {
+export const Hex: HexSchema = /* @__PURE__ */ (() => {
   return withFastRun(
     v.pipe(
       v.string(),
@@ -368,14 +423,22 @@ export const Hex = /* @__PURE__ */ (() => {
 })();
 export type Hex = v.InferOutput<typeof Hex>;
 
+/** Schema type for {@linkcode Address}. Named as an interface so declaration emit stays compact. */
+export interface AddressSchema
+  extends v.SchemaWithPipe<readonly [HexSchema, v.LengthAction<`0x${string}`, 42, undefined>]> {}
+
 /** Ethereum address (42 characters hex string). */
-export const Address = /* @__PURE__ */ (() => {
+export const Address: AddressSchema = /* @__PURE__ */ (() => {
   return withFastRun(v.pipe(Hex, v.length(42)), (value): boolean => isLowerHex(value, 42));
 })();
 export type Address = v.InferOutput<typeof Address>;
 
+/** Schema type for {@linkcode Cloid}. Named as an interface so declaration emit stays compact. */
+export interface CloidSchema
+  extends v.SchemaWithPipe<readonly [HexSchema, v.LengthAction<`0x${string}`, 34, undefined>]> {}
+
 /** Client order ID (34 characters hex string). */
-export const Cloid = /* @__PURE__ */ (() => {
+export const Cloid: CloidSchema = /* @__PURE__ */ (() => {
   return withFastRun(v.pipe(Hex, v.length(34)), (value): boolean => isLowerHex(value, 34));
 })();
 export type Cloid = v.InferOutput<typeof Cloid>;
@@ -417,8 +480,14 @@ export function cloidFromInt(n: bigint | number): Cloid {
 // Other
 // ============================================================
 
+/** Schema type for {@linkcode Percent}. Named as an interface so declaration emit stays compact. */
+export interface PercentSchema
+  extends v.SchemaWithPipe<
+    readonly [v.StringSchema<undefined>, v.RegexAction<string, undefined>, v.TransformAction<string, `${string}%`>]
+  > {}
+
 /** Percentage string (e.g., "50%"). */
-export const Percent = /* @__PURE__ */ (() => {
+export const Percent: PercentSchema = /* @__PURE__ */ (() => {
   return v.pipe(
     v.string(),
     v.regex(/^[0-9]+(\.[0-9]+)?%$/),
