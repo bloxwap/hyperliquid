@@ -23,7 +23,8 @@ jobs:
       pull-requests: read
 
     steps:
-      # Skip doc-only PRs without a checkout or install; docs.yml checks Markdown.
+      # Skip doc-only and Rust-only PRs without a checkout or install; docs.yml checks Markdown
+      # and tests_rust.yml checks Rust. Workflow YAML changes still run check:biome here.
       # Non-PR events (push to main, workflow_dispatch) always run every check.
       - name: Detect code changes
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -41,6 +42,15 @@ jobs:
               - '!.github/pull_request_template.md'
               - '!CODEOWNERS'
               - '!.github/CODEOWNERS'
+              - '!Cargo.toml'
+              - '!Cargo.lock'
+              - '!packages/hyperliquid-rs/**/*.rs'
+              - '!packages/hyperliquid-rs/Cargo.toml'
+              - '!packages/hyperliquid-rs/LICENSE'
+              - '!packages/core-book/**/*.rs'
+              - '!packages/core-book/Cargo.toml'
+              - '!packages/core-book/Cargo.lock'
+              - '!packages/core-book/.gitignore'
 
       # Job-level env cannot use the runner context on these Mac minis.
       - name: Point TMPDIR at runner temp
@@ -73,7 +83,10 @@ jobs:
 
       - name: Install dependencies
         if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
-        run: bun install --frozen-lockfile
+        run: |
+          cache_dir="$HOME/.cache/bloxwap-bun/${RUNNER_NAME:-default}"
+          mkdir -p "$cache_dir"
+          BUN_INSTALL_CACHE_DIR="$cache_dir" bun install --frozen-lockfile
 
       # Single checkout, single install: run quality checks, offline SDK tests, and SDK build in parallel.
       # Coverage LCOV is generated only on pushes to main so PR runs stay fast.
@@ -93,8 +106,7 @@ jobs:
             "$@" >"$log_dir/$name.log" 2>&1
           }
 
-          run_track check-format bun run check:format & p_format=$!
-          run_track check-lint bun run check:lint & p_lint=$!
+          run_track check-biome bun run check:biome & p_biome=$!
           run_track check-docs bun run check:docs & p_docs=$!
           run_track check-types bun run check:types & p_types=$!
           run_track check-jsdoc bun run check:jsdoc & p_jsdoc=$!
@@ -131,8 +143,7 @@ jobs:
             fi
           }
 
-          collect check-format "$p_format"
-          collect check-lint "$p_lint"
+          collect check-biome "$p_biome"
           collect check-docs "$p_docs"
           collect check-types "$p_types"
           collect check-jsdoc "$p_jsdoc"

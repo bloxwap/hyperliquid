@@ -9,14 +9,34 @@ VERSION=v11.3.1
 EXPECTED_SHA256=ffb2b821551076b69d3267508b2d5dc10925c821c436521f2216f5ead62cb138
 DEST="$RUNNER_TEMP/codecov"
 BIN="$DEST/codecov"
+CACHE_DIR="${RUNNER_TOOL_CACHE:-$HOME/.cache/bloxwap-tools}/codecov/${VERSION}/${EXPECTED_SHA256}"
+CACHED_BIN="$CACHE_DIR/codecovcli_macos"
 
 mkdir -p "$DEST"
-curl --proto '=https' --tlsv1.2 -fsSL   "https://github.com/codecov/codecov-cli/releases/download/${VERSION}/codecovcli_macos"   -o "$BIN"
-actual=$(shasum -a 256 "$BIN")
-actual=${actual%% *}
+if [ -f "$CACHED_BIN" ]; then
+  cp "$CACHED_BIN" "$BIN" 2>/dev/null || true
+fi
+actual=""
+if [ -f "$BIN" ]; then
+  actual=$(shasum -a 256 "$BIN")
+  actual=${actual%% *}
+fi
 if [ "$actual" != "$EXPECTED_SHA256" ]; then
-  echo "codecov CLI checksum mismatch: got $actual want $EXPECTED_SHA256" >&2
-  exit 1
+  curl --proto '=https' --tlsv1.2 -fsSL \
+    "https://github.com/codecov/codecov-cli/releases/download/${VERSION}/codecovcli_macos" \
+    -o "$BIN"
+  actual=$(shasum -a 256 "$BIN")
+  actual=${actual%% *}
+  if [ "$actual" != "$EXPECTED_SHA256" ]; then
+    echo "codecov CLI checksum mismatch: got $actual want $EXPECTED_SHA256" >&2
+    exit 1
+  fi
+  if mkdir -p "$CACHE_DIR" 2>/dev/null; then
+    tmp_bin="$CACHE_DIR/codecovcli_macos.$$"
+    if cp "$BIN" "$tmp_bin" 2>/dev/null; then
+      mv -f "$tmp_bin" "$CACHED_BIN" 2>/dev/null || rm -f "$tmp_bin"
+    fi
+  fi
 fi
 chmod +x "$BIN"
 

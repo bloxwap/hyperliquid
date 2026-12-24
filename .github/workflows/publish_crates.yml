@@ -37,6 +37,9 @@ jobs:
     # Runs cleanly in an isolated target directory without shared PR caches or sccache.
     runs-on: [self-hosted, macOS, ARM64, rust-native]
     timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     permissions:
       contents: read
     steps:
@@ -83,6 +86,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: crates-release
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     permissions:
       contents: read
     steps:

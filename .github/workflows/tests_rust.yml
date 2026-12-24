@@ -49,29 +49,64 @@ jobs:
             echo "Rust toolchain is missing on pre-provisioned rust-native runner" >&2
             exit 1
           fi
-          rustup component add clippy
+          if ! cargo clippy --version >/dev/null 2>&1; then
+            rustup component add clippy
+          fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           if [ -d /opt/homebrew/bin ]; then echo "/opt/homebrew/bin" >> "$GITHUB_PATH"; fi
-          mkdir -p "$HOME/.cache/bloxwap-cargo/hyperliquid"
-          echo "CARGO_TARGET_DIR=$HOME/.cache/bloxwap-cargo/hyperliquid" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null 2>&1; then
-            echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
-          fi
+          mkdir -p \
+            "$HOME/.cache/bloxwap-cargo/hyperliquid" \
+            "$HOME/.cache/bloxwap-cargo/hyperliquid-clippy" \
+            "$HOME/.cache/bloxwap-cargo/hyperliquid-package" \
+            "$HOME/.cache/bloxwap-cargo/hyperliquid-core-book"
+          {
+            echo "CARGO_TARGET_DIR=$HOME/.cache/bloxwap-cargo/hyperliquid"
+            echo "CARGO_INCREMENTAL=0"
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            if command -v sccache >/dev/null 2>&1; then
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+            fi
+          } >> "$GITHUB_ENV"
           rustc --version
           cargo --version
 
-      - name: Run Rust workspace tests
-        run: cargo test --workspace --locked
-
-      - name: Run Rust clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -A clippy::result_large_err -A clippy::type_complexity
-
-      - name: Verify crates.io package archive and standalone core-book build in parallel
+      - name: Run Rust tests, clippy, package verification, and core-book build in parallel
+        shell: bash
         run: |
-          set -euo pipefail
-          cargo package --locked -p bloxwap-hyperliquid & p1=$!
-          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-core-book" cargo build --release --locked --manifest-path packages/core-book/Cargo.toml & p2=$!
+          set -uo pipefail
           rc=0
-          wait "$p1" || rc=1
-          wait "$p2" || rc=1
+          log_dir="$RUNNER_TEMP/rust-ci-logs"
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
+
+          cargo test --workspace --locked >"$log_dir/cargo-test.log" 2>&1 & p_test=$!
+          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-clippy" \
+            cargo clippy --workspace --all-targets --all-features --locked -- -A clippy::result_large_err -A clippy::type_complexity \
+            >"$log_dir/cargo-clippy.log" 2>&1 & p_clippy=$!
+          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-package" \
+            cargo package --locked -p bloxwap-hyperliquid \
+            >"$log_dir/cargo-package.log" 2>&1 & p_pkg=$!
+          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-core-book" \
+            cargo build --release --locked --manifest-path packages/core-book/Cargo.toml \
+            >"$log_dir/core-book.log" 2>&1 & p_book=$!
+
+          collect() {
+            local name="$1"
+            local pid="$2"
+            if wait "$pid"; then
+              echo "::group::$name (passed)"
+              cat "$log_dir/$name.log"
+              echo "::endgroup::"
+            else
+              local status=$?
+              rc=1
+              echo "::error::$name failed (exit $status)"
+              cat "$log_dir/$name.log"
+            fi
+          }
+
+          collect cargo-test "$p_test"
+          collect cargo-clippy "$p_clippy"
+          collect cargo-package "$p_pkg"
+          collect core-book "$p_book"
           exit "$rc"
