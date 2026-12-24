@@ -5,21 +5,22 @@
  * `ExchangeSingleWalletConfig.wallet` — into an opaque, frozen carrier object that holds no
  * enumerable key material and is recognized by the wallet adapter through
  * {@linkcode PRIVATE_KEY_SIGNER}. The carried {@linkcode Signer} initializes lazily and exactly
- * once (memoized, deduped): it first tries the optional `tiny-secp256k1` WASM module, validating
- * both its shape and a known-answer signature, and falls back SILENTLY to pure-JS
- * `@noble/curves` when the WASM module is missing or fails the self-check — the user never asked
- * for WASM, they asked for a private key, so there is nothing to warn about. Both backends are
- * RFC 6979 deterministic with low-S normalization, so the signature is byte-identical to viem's;
- * `tests/signing/privateKeyWallet.test.ts` pins that identity across keys, networks, and actions.
+ * once (memoized, deduped): it first tries the embedded libsecp256k1 0.6.0 WASM signer
+ * (`_secp256k1Embedded.ts`), then falls back to the optional `tiny-secp256k1` WASM package,
+ * validating both shape and a known-answer signature/key self-check before trusting either, and
+ * finally falls back SILENTLY to pure-JS `@noble/curves` when WebAssembly cannot load or fails
+ * the self-check — the user never asked for WASM, they asked for a private key, so there is
+ * nothing to warn about. All backends are RFC 6979 deterministic with low-S normalization, so
+ * the signature is byte-identical to viem's; `tests/signing/privateKeyWallet.test.ts` pins that
+ * identity across keys, networks, and actions.
  *
- * The dynamic imports are OPAQUE (`import(SPEC)` with a non-literal specifier, plus
- * `webpackIgnore` / `@vite-ignore`): the browser build of `tiny-secp256k1` does
- * `import * as wasm from "./secp256k1.wasm"`, which breaks esbuild, Vite, and webpack builds
- * without a WASM plugin when the specifier is statically reachable from `ExchangeClient`.
- * With the opaque form bundlers never follow the import; Node, Bun, and Deno resolve it at
- * runtime, and bundled/browser builds transparently land on the pure-JS fallback. `viem/accounts`
- * gets the same treatment for the `signTypedData` delegation, and because viem is not a
- * dependency of this package at all.
+ * The embedded WASM module is loaded dynamically from base64 bytes so it works anywhere
+ * WebAssembly SIMD and `WebAssembly.instantiate` are permitted (Node, Bun, Deno, modern
+ * browsers, Workers), while remaining unparsed in processes that never sign with a raw key.
+ * The optional `tiny-secp256k1` fallback and `viem/accounts` delegate use OPAQUE dynamic imports
+ * (`import(SPEC)` with a non-literal specifier, plus `webpackIgnore` / `@vite-ignore`): the
+ * browser build of `tiny-secp256k1` imports `./secp256k1.wasm` (which breaks bundlers without a
+ * WASM plugin), and `viem` is not a dependency of this package at all.
  *
  * `signTypedData` (user-signed actions the hand-rolled digest cannot encode) always delegates to
  * a viem local account created from the same key, imported lazily on first use. A wallet used
@@ -83,7 +84,7 @@ export function isPrivateKeyString(value: unknown): value is `0x${string}` {
 }
 
 // ============================================================
-// WASM backend (tiny-secp256k1)
+// WASM backend (embedded libsecp256k1 0.6.0, then tiny-secp256k1)
 // ============================================================
 
 /** The production loader: the embedded signer, then `tiny-secp256k1`. */
@@ -109,11 +110,12 @@ let eccRetryAfter = 0;
 const ECC_RETRY_BACKOFF_MS = 5_000;
 
 /**
- * Internal test hook: swaps the `tiny-secp256k1` loader (pass `undefined` to restore the real
- * one), so the fallback arms — absent, broken, or wrong-signing WASM module — can be driven
- * without module mocking (a mocked specifier stays poisoned for the rest of the process; see
- * `_setEccLoaderForTests` in `_fastWallet.ts`). Affects only wallets created afterwards: an
- * initialized wallet keeps its settled backend. Not re-exported from `mod.ts`.
+ * Internal test hook: swaps the WASM secp256k1 loader (pass `undefined` to restore the real
+ * embedded -> `tiny-secp256k1` chain), so the fallback arms — absent, broken, or wrong-signing
+ * WASM module — can be driven without module mocking (a mocked specifier stays poisoned for the
+ * rest of the process; see `_setEccLoaderForTests` in `_fastWallet.ts`). Affects only wallets
+ * created afterwards: an initialized wallet keeps its settled backend. Not re-exported from
+ * `mod.ts`.
  */
 export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unknown>) | undefined): void {
   eccLoader = loader ?? importWasmBackend;
@@ -123,11 +125,11 @@ export function _setPrivateKeyBackendLoaderForTests(loader: (() => Promise<unkno
 }
 
 /**
- * Loads `tiny-secp256k1` through the current loader and validates it, returning `undefined` on
- * ANY failure: import throws, the three required functions are absent, or the known-answer
- * signature does not match ({@linkcode acceptTinySecp256k1}). A `false` `isPrivate` for the user
- * key is NOT handled here — that is an invalid key, not a broken module, and throws rather than
- * falling back.
+ * Loads the WASM secp256k1 backend (embedded libsecp256k1 0.6.0, then optional `tiny-secp256k1`)
+ * through the current loader and validates it, returning `undefined` on ANY failure: import
+ * throws, the three required functions are absent, or the known-answer self-check does not match
+ * ({@linkcode acceptTinySecp256k1}). A `false` `isPrivate` for the user key is NOT handled here —
+ * that is an invalid key, not a broken module, and throws rather than falling back.
  *
  * A validated module is cached for the process. A failure is cached only for
  * {@linkcode ECC_RETRY_BACKOFF_MS}: wallets created within that window reuse the `undefined`

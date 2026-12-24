@@ -4,13 +4,15 @@ Test suite for the SDK, run with `bun test`.
 
 ## Layout
 
-| Directory          | Covers                                                                           |
-| ------------------ | -------------------------------------------------------------------------------- |
-| `tests/api/`       | The four API clients (info, exchange, explorer, subscription) and their schemas. |
-| `tests/signing/`   | Signing: canonicalization, digests, msgpack, keccak, multi-sig, wallets.         |
-| `tests/transport/` | HTTP and WebSocket transports, plus abort, rate limiting, caching, redaction.    |
-| `tests/utils/`     | Symbol conversion and decimal formatting.                                        |
-| `tests/perf/`      | Offline performance suite with its own README, harness, and regression gate.     |
+| Directory          | Covers                                                                                                               |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `tests/api/`       | The four API clients (info, exchange, explorer, subscription) and their schemas.                                     |
+| `tests/core/`      | HyperCore read engine (`CoreReader`, `FreshInfoTransport`, `HyperCoreNodeTransport`, `RegionalBookRelay`, contexts). |
+| `tests/security/`  | Security regression tests (decompression caps, redirect blocking, response limits, redaction, network parity).       |
+| `tests/signing/`   | Signing: canonicalization, digests, msgpack, keccak, multi-sig, wallets.                                             |
+| `tests/transport/` | HTTP and WebSocket transports, plus abort, rate limiting, caching, redaction.                                        |
+| `tests/utils/`     | Symbol conversion and decimal formatting.                                                                            |
+| `tests/perf/`      | Offline performance suite with its own README, harness, and regression gate.                                         |
 
 ## Running
 
@@ -19,10 +21,10 @@ Run these commands from `packages/hyperliquid/`. The workspace root also provide
 
 ```sh
 # Whole suite (tests that need live Hyperliquid endpoints require network access)
-bun test tests/
+bun test --parallel --timeout=30000 tests/
 
 # Offline mode: skip every test that talks to a live endpoint (what CI gates on)
-HL_OFFLINE=1 bun test tests/
+HL_OFFLINE=1 bun test --parallel --timeout=30000 tests/
 
 # Performance suite: human-readable table, and the zero-regression gate
 bun run perf

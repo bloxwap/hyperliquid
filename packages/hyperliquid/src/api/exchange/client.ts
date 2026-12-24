@@ -588,12 +588,11 @@ export class ExchangeClient<C extends ExchangeConfig = ExchangeSingleWalletConfi
    * ```
    *
    * secp256k1 is ~90% of the cost of signing an order, so which curve implementation the wallet
-   * uses dominates every write path. A raw private key string signs with the WASM secp256k1 of the
-   * optional `tiny-secp256k1` dependency by default, falling back to pure-JS `@noble/curves` when
-   * the WASM module cannot load (e.g. in a bundled browser app); the signature is byte-identical
-   * either way. Measured on an Intel Xeon box with a zero-latency mock transport: ~104 µs per
-   * `order()` against ~274 µs for a viem local account on Node 24, ~102 µs against ~155 µs on
-   * Bun 1.4. To opt out, pass a viem account (`privateKeyToAccount(key)`) or
+   * uses dominates every write path. A raw private key string signs with the SDK's embedded
+   * libsecp256k1 0.6.0 WASM signer by default (no optional dependencies required), falling back to
+   * optional `tiny-secp256k1` and then to pure-JS `@noble/curves` where WebAssembly or SIMD is
+   * unavailable (e.g. React Native or strict CSPs); the signature is byte-identical across all
+   * backends. To opt out, pass a viem account (`privateKeyToAccount(key)`) or
    * `createFastLocalWallet(key, { wasm: false })` as the wallet instead.
    *
    * Wallet objects are never upgraded: a viem local account does not expose the key material, so

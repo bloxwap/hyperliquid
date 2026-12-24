@@ -6,9 +6,12 @@ description: Configure HTTP and WebSocket transports, rate limits, retries, and 
 
 # Connect to Hyperliquid
 
-Every [client](clients.md) reaches Hyperliquid through a transport. Two are built in — [`HttpTransport`](#http) and
-[`WebSocketTransport`](#websocket) — and both expose the same request API, so switching between them is a one-line
-change.
+Every [client](clients.md) reaches Hyperliquid through a transport. Two core transports are built in —
+[`HttpTransport`](#http) and [`WebSocketTransport`](#websocket) — and both expose the same request API, so switching
+between them is a one-line change. Higher-level wrappers — [`InfoCacheTransport`](clients.md#caching-slow-changing-metadata),
+[`SplitTransport`](#splittransport), [`HedgedTransport`](#hedgedtransport), and
+[`MultiWebSocketTransport`](#multiwebsockettransport) — compose over them for caching, endpoint routing, tail-latency
+hedging, and multi-upstream WebSocket redundancy.
 
 The choice comes down to [subscriptions](clients.md#websocket-subscriptions): live data streams that only
 `WebSocketTransport` can open. If you don't need them, `HttpTransport` is the simpler choice.
@@ -101,6 +104,28 @@ const transport = new HttpTransport({
 ```
 
 Pass `null` to disable the timeout for exchange requests only. Like `timeout`, the field is mutable on the instance.
+
+### Connection warm-up
+
+`transport.warmup({ endpoint?, signal? })` sends a lightweight `HEAD` request to pre-establish DNS, TCP, and TLS during
+idle time ahead of the first real call (`endpoint` defaults to `"info"`, and accepts `"info" | "exchange" | "explorer"`).
+Any HTTP response status (including `404` or `405`) counts as success; only network errors, timeouts, or aborts reject
+with `HttpRequestError`. Connection reuse depends on the runtime and server.
+
+```ts
+import { HttpTransport } from "@bloxwap/hyperliquid";
+
+const transport = new HttpTransport();
+await transport.warmup({ endpoint: "exchange" });
+```
+
+### Response size limits and redirects
+
+- **Redirects are refused by default.** Every `request()` and `warmup()` call sets `redirect: "error"` so a
+  misconfigured proxy or compromised endpoint cannot redirect signed requests to another host.
+- **Bounded response streaming.** 2xx JSON bodies are streamed up to `maxResponseBytes` (default `33_554_432`, 32 MiB)
+  and non-2xx error bodies up to 16 KiB, aborting oversized responses or transparent gzip bombs before they exhaust
+  memory. Pass `maxResponseBytes` to raise or tighten the 2xx cap.
 
 ### Rate limiting
 
@@ -284,6 +309,9 @@ Reconnection defaults, tuned for a latency-critical trading connection:
   back to the backoff.
 - **Handshake bound** — `connectionTimeout` (default `10_000` ms) recycles a stuck connection attempt through the same
   retry policy.
+- **Closing-slot bound** — `closeTimeout` (default `1_000` ms; set to `null` to wait indefinitely) bounds how long an
+  abandoned closing socket may hold its `WebSocketQuota` connection slot while waiting for the underlying `close` event,
+  preventing half-open TCP blackholes from exhausting per-IP connection quotas until OS TCP timeouts expire.
 
 Pass `reconnect` to change the retry count, delay, or connection timeout. See `ReconnectingWebSocketOptions` in the
 source for the rest. `transport.close()` (or `socket.close()`) terminates permanently — no further reconnection is
@@ -430,6 +458,61 @@ These settings apply independently of message pacing. Configure `maxConnections`
 Each quota coordinates only transports in the current process. Separate processes and other hosts behind the same IP
 must coordinate externally or choose lower limits to leave room for one another. Connected order/post dispatch is
 unchanged; the connection gate only delays creation of sockets.
+
+## Multi-upstream and caching transports
+
+The SDK also exports composable transports from `@bloxwap/hyperliquid` and `@bloxwap/hyperliquid/transport` for
+caching, routing, hedging, and multi-upstream WebSocket redundancy. For local HyperCore read transports
+(`FreshInfoTransport` and `HyperCoreNodeTransport` from `@bloxwap/hyperliquid/core`), see the
+[HyperCore read guide](https://github.com/bloxwap/hyperliquid/blob/main/docs/hypercore-reads.md).
+
+### `InfoCacheTransport`
+
+Wraps any `IRequestTransport` (HTTP or WebSocket) to cache an allowlist of slow-changing metadata `info` endpoints
+(`meta`, `spotMeta`, `allPerpMetas`, `perpDexs`, `marginTable`, `tokenDetails`, `outcomeMeta`, `outcomeTemplates`) and
+optionally coalesce identical in-flight `info` calls. See
+[Caching slow-changing metadata](clients.md#caching-slow-changing-metadata) for full configuration and examples.
+
+### `SplitTransport`
+
+Routes `info`, `exchange`, and `explorer` requests across separate transports, with optional per-`info`-type overrides
+(`infoByType`) and optional error fallback (`fallbackOnError: true`, default `false`). All configured transports must
+agree on `isTestnet`.
+
+```ts
+import { HttpTransport, SplitTransport, WebSocketTransport } from "@bloxwap/hyperliquid";
+
+const native = new HttpTransport();
+const edge = new HttpTransport({ apiUrl: "https://edge-relay.example.com" });
+const ws = new WebSocketTransport();
+
+const transport = new SplitTransport({
+  info: native,
+  infoByType: { allMids: edge, l2Book: edge, metaAndAssetCtxs: edge },
+  fallbackOnError: true,
+  exchange: ws,
+  explorer: native,
+});
+```
+
+### `HedgedTransport`
+
+Wraps two or more named `IRequestTransport` upstreams with EWMA latency ranking (`ewmaAlpha: 0.25`), circuit breaking
+(`failureThreshold: 3`, `cooldownMs: 5_000`), and adaptive tail-latency hedging for reads (`hedgeDelayMs: "adaptive"`,
+clamped between `minHedgeDelayMs: 20` and `maxHedgeDelayMs: 250`, `initialHedgeDelayMs: 75`, `hedgeFactor: 1.5`,
+`maxHedges: 1`). Each upstream can scope `endpoints` and `infoTypes` for partial providers. For `exchange` writes,
+`exchangePolicy` defaults to `"primary"` (single highest-ranked healthy upstream, never duplicated); `"race"` submits
+the same pre-signed fixed-nonce payload to up to `1 + maxHedges` upstreams concurrently.
+
+### `MultiWebSocketTransport`
+
+Subscribes across two or more named `ISubscriptionTransport` upstreams simultaneously:
+
+- **`"auto"` (default)** — runs active-active racing on monotonic/keyed channels (`l2Book`, `bbo`, `trades`,
+  `orderUpdates`, `userFills`, or any channel matched by a custom `dedup` extractor), dropping slower duplicates and
+  stale updates, and runs zero-gap hot-standby on unversioned snapshot channels (`allMids`, `fastAssetCtxs`,
+  `assetCtxs`, etc.), cutting over immediately on error or after `stallTimeoutMs` of silence (default `3_000` ms).
+- **`"race"`** / **`"standby"`** — forces active-active racing or hot-standby across every channel.
 
 ## Injectable runtimes
 

@@ -77,7 +77,7 @@ export function SiteFooter() {
         <nav className="footer-legal" aria-label="Legal">
           <a href="https://bloxwap.com/docs/terms">Terms</a>
           <span aria-hidden="true">&bull;</span>
-          <a href="https://bloxwap.github.io/privacy/">Privacy</a>
+          <a href={`${basePath}/privacy/`}>Privacy</a>
           <span aria-hidden="true">&bull;</span>
           <a href={`${basePath}/llms.txt`}>llms.txt</a>
         </nav>

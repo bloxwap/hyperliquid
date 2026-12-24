@@ -1,4 +1,4 @@
-//! Request parameter and event types for all 32 Hyperliquid WebSocket Subscription channels.
+//! Request parameter and event types for all 31 Hyperliquid WebSocket Subscription channels.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};

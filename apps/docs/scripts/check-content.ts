@@ -121,7 +121,11 @@ for (const path of [
   join(APP_DIR, "content/SUMMARY.md"),
   join(APP_DIR, "README.md"),
   join(ROOT_DIR, "README.md"),
+  join(ROOT_DIR, "docs/ci-runners.md"),
+  join(ROOT_DIR, "docs/hypercore-reads.md"),
   join(ROOT_DIR, "packages/hyperliquid/README.md"),
+  join(ROOT_DIR, "packages/hyperliquid/tests/README.md"),
+  join(ROOT_DIR, "packages/hyperliquid/tests/perf/README.md"),
   join(ROOT_DIR, "packages/hyperliquid-rs/README.md"),
 ])
   await checkMarkdown(path);

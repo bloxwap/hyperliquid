@@ -37,8 +37,9 @@ export default function PrivacyPage() {
         </p>
         <h2>The SDK itself</h2>
         <p>
-          When you run <code>@bloxwap/hyperliquid</code> in your own software, it speaks only to the Hyperliquid API
-          endpoints you configure. It contains no telemetry and reports nothing to Bloxwap.
+          When you run <code>@bloxwap/hyperliquid</code> or <code>bloxwap-hyperliquid</code> in your own software, it
+          speaks only to the Hyperliquid API endpoints you configure. Neither SDK contains telemetry or reports anything
+          to Bloxwap.
         </p>
         <h2>Bloxwap products</h2>
         <p>

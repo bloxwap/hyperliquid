@@ -46,13 +46,13 @@ pnpm add @bloxwap/hyperliquid
 yarn add @bloxwap/hyperliquid
 ```
 
-> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
+> React Native needs polyfills for compressed subscriptions (`fastAssetCtxs`, `l2`, `pac`, `sac`, and `CoreReader`) and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
 >
 > Building in Rust? Install the full-parity native Rust crate [`bloxwap-hyperliquid`](https://crates.io/crates/bloxwap-hyperliquid) (`cargo add bloxwap-hyperliquid`) from the same repository.
 
 ## Release status
 
-`0.14.0` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
+`0.15.x` is an early developer preview. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid/CHANGELOG.md) for release notes.
 
 ## Usage
 
@@ -138,7 +138,7 @@ const result = await exchange.order({
 await exchange.updateLeverage({ asset: 0, isCross: true, leverage: 5 });
 
 // Initiate a withdrawal request
-await exchange.withdraw3({ destination: "0x...", amount: "1" });
+await exchange.withdraw({ destination: "0x...", amount: "1" });
 ```
 
 For low-latency bots, pass the raw private key string as `wallet`: the client then signs with WASM secp256k1 by default, with a pure-JS fallback where WASM cannot load (~274 to ~104 µs per order on Node 24, ~155 to ~102 µs on Bun 1.4, measured on a Linux box). Install the optional `hash-wasm` package for ambient keccak acceleration; trusted callers can also pass `{ skipValidation: true }`. Batch many orders into one `exchange.order({ orders: [...] })` call: ~161 µs down to ~3.2 µs per order when 100 orders share one call. Details in the [low-latency recipe](https://bloxwap.github.io/hyperliquid/docs/signing/#low-latency-recipe-bots--hft).

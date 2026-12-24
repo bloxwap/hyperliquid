@@ -101,12 +101,11 @@ export interface ExchangeSingleWalletConfig<T extends IRequestTransport = IReque
    * The wallet used to sign requests.
    *
    * Either a wallet object (viem, ethers-shaped adapter, or custom signer) or a raw 32-byte hex
-   * private key string. A key string is signed for in-process with the WASM secp256k1
-   * implementation of the optional `tiny-secp256k1` dependency when it loads and passes its
-   * self-check (the default in Node, Bun, and Deno), and with the pure-JS `@noble/curves`
-   * implementation otherwise (the usual outcome in browsers and bundled apps, where the opaque
-   * import cannot resolve) — silently, since the fallback is not something the user opted into.
-   * Both backends produce byte-identical signatures, so the choice is never observable beyond
+   * private key string. A key string signs in-process with the SDK's embedded libsecp256k1 0.6.0
+   * WASM signer by default (anywhere WebAssembly SIMD and `WebAssembly.instantiate` are allowed,
+   * with no optional dependencies), falling back to optional `tiny-secp256k1`, and then to
+   * pure-JS `@noble/curves` — silently, since the fallback is not something the user opted into.
+   * All backends produce byte-identical signatures, so the choice is never observable beyond
    * latency.
    *
    * A malformed key string throws `AbstractWalletError` synchronously from the `ExchangeClient`

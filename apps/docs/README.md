@@ -97,13 +97,15 @@ from the same Markdown frontmatter used by the site; new pages receive cards aut
 metadata share the same image, title, description, and accessible image text. Canonical URLs and social image URLs
 always point to the published GitHub Pages site, including when previewing locally.
 
-- `lib/og-image.tsx` defines the Open Graph card layout backed by the baked glass artwork (`assets/og/glass.jpg`).
+- `lib/og-image.tsx` defines the Open Graph card layout over the full-bleed glass artwork (`assets/og/glass.jpg`):
+  a category eyebrow on documentation pages, a clamped title, and a clamped description.
 - `lib/social.ts` defines the published URL and metadata. Update it if the repository or public hostname changes.
 - `app/og/[...slug]/route.tsx` generates `/og/home.png`, `/og/docs.png`, and `/og/docs/<slug>.png` during the static build.
 
-Cards use Bloxwap Sans Black for titles and Bloxwap Sans Bold for the owner, description, and stats. The static Bloxwap Sans
-faces come from `@bloxwap/hig/og-fonts/node` (OFL license included in the package), and card colors use
-`@bloxwap/hig/tokens` (`tokens.colors.*.srgb`). The remaining bar colors are the Bloxwap brand palette.
+Cards use Bloxwap Sans Black for documentation page titles and Bloxwap Sans Bold for the home headline, category eyebrow,
+and description. The static Bloxwap Sans faces come from `@bloxwap/hig/og-fonts/node` (OFL license included in the
+package), text and background colors come from `@bloxwap/hig/tokens` (`tokens.colors.*.srgb`), and `sharp` strips the
+unused alpha channel to emit losslessly compressed RGB PNGs.
 The renderer uses bundled fonts and the baked glass artwork locally; it needs no font CDN, API credentials, or image server after
 deployment. Generated PNGs live in `out/` and are included in the GitHub Pages artifact.
 

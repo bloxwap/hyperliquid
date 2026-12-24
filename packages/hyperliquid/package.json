@@ -358,7 +358,7 @@
     "@noble/hashes": "2.5.1",
     "valibot": "1.6.0"
   },
-  "//optionalDependencies": "Opt-in accelerators, loaded only through guarded dynamic imports. `tiny-secp256k1` powers the WASM fast wallet (see `createFastLocalWallet` in src/signing/mod.ts); installs that skip optional dependencies transparently fall back to the viem/noble path. `hash-wasm` powers the WASM keccak256 provider (see src/signing/_keccak.ts); without it, hashing transparently stays on @noble/hashes.",
+  "//optionalDependencies": "Opt-in accelerators, loaded only through guarded dynamic imports. `tiny-secp256k1` is the fallback WASM secp256k1 backend when the embedded libsecp256k1 0.6.0 WASM signer cannot instantiate (e.g. without WebAssembly SIMD); installs that skip optional dependencies transparently fall back to `@noble/curves` / viem. `hash-wasm` powers the optional WASM keccak256 provider (see src/signing/_keccak.ts); without it, hashing transparently stays on @noble/hashes.",
   "optionalDependencies": {
     "hash-wasm": "4.13.0",
     "tiny-secp256k1": "2.2.5"

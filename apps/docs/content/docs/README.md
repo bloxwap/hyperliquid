@@ -58,8 +58,8 @@ See the [Rust SDK guide](rust.md) for `Cargo.toml` configuration, native Rust qu
 npm i @bloxwap/hyperliquid
 ```
 
-The `fastAssetCtxs` subscription additionally needs `DecompressionStream`, Web Streams, and `TextDecoder`, none of which
-Hermes provides:
+The compressed subscriptions (`fastAssetCtxs`, `l2`, `pac`, and `sac`, as well as `CoreReader`) additionally need
+`DecompressionStream`, Web Streams, and `TextDecoder`, none of which Hermes provides:
 
 ```sh
 npm i text-encoding-polyfill web-streams-polyfill compression-streams-polyfill
