@@ -31,7 +31,7 @@ import { dirname } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { deflateRawSync } from "node:zlib";
 import { ExchangeClient } from "../../src/api/exchange/client.ts";
-import { _setForceStreamDecompressForTests } from "../../src/api/subscription/_methods/fastAssetCtxs.ts";
+import { _setForceStreamDecompressForTests } from "../../src/api/subscription/_methods/_base/_decompress.ts";
 import { SubscriptionClient } from "../../src/api/subscription/client.ts";
 import type { ISubscription } from "../../src/transport/_base.ts";
 import { HttpTransport } from "../../src/transport/http/mod.ts";

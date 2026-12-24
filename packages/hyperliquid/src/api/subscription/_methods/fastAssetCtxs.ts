@@ -48,8 +48,6 @@ import { canDecompressSync, decompressJson, decompressJsonSync } from "./_base/_
 import type { SubscriptionConfig, SubscriptionOptions } from "./_base/mod.ts";
 import { ON_TRACKED_UNSUBSCRIBE, subscriptionTransportIdentity } from "./_base/_identity.ts";
 
-export { _setForceStreamDecompressForTests, resolveInflateRawSync } from "./_base/_decompress.ts";
-
 /**
  * Subscribe to mark and mid prices for all assets.
  *

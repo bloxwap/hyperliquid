@@ -62,7 +62,7 @@ describe("platform shims on a platform missing the APIs (React Native)", () => {
       expect(shimmed.Promise_).not.toBe(Promise_);
 
       // Promise.withResolvers fallback: manual resolver wiring.
-      const { promise, resolve, reject } = shimmed.Promise_.withResolvers<number>();
+      const { promise, resolve } = shimmed.Promise_.withResolvers<number>();
       expect(promise).toBeInstanceOf(Promise);
       resolve(7);
       expect(await promise).toBe(7);

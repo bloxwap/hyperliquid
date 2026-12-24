@@ -6,77 +6,151 @@
 use crate::errors::{HyperliquidError, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use flate2::Compression;
+use flate2::{Compression, Decompress, FlushDecompress, Status};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::io::{Read, Write};
+use std::io::Write;
 
 /// Maximum decompressed JSON frame size (16 MiB safety cap against raw-DEFLATE bombs).
 pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum retained per-thread scratch capacity (4 MiB) so occasional huge snapshots
 /// do not pin unbounded memory across quiet periods.
-const MAX_SCRATCH_CAPACITY: usize = 4 * 1024 * 1024;
+const MAX_RETAINED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
 
-struct ScratchBuffers {
-    b64: Vec<u8>,
-    inflated: Vec<u8>,
+struct DecompressScratch {
+    b64_buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    decompressor: Decompress,
 }
 
-impl ScratchBuffers {
+impl DecompressScratch {
     fn new() -> Self {
         Self {
-            b64: Vec::with_capacity(4096),
-            inflated: Vec::with_capacity(16384),
+            b64_buf: Vec::with_capacity(4096),
+            out_buf: Vec::with_capacity(16 * 1024),
+            // `false` = raw DEFLATE (RFC 1951), no zlib/gzip wrapper.
+            decompressor: Decompress::new(false),
         }
     }
 
     #[inline]
     fn maybe_shrink(&mut self) {
-        if self.b64.capacity() > MAX_SCRATCH_CAPACITY {
-            self.b64 = Vec::with_capacity(4096);
+        if self.b64_buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
+            self.b64_buf.clear();
+            self.b64_buf.shrink_to(64 * 1024);
         }
-        if self.inflated.capacity() > MAX_SCRATCH_CAPACITY {
-            self.inflated = Vec::with_capacity(16384);
+        if self.out_buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
+            self.out_buf.clear();
+            self.out_buf.shrink_to(64 * 1024);
         }
     }
 }
 
 thread_local! {
-    static SCRATCH: RefCell<ScratchBuffers> = RefCell::new(ScratchBuffers::new());
+    static DECOMPRESS_SCRATCH: RefCell<DecompressScratch> = RefCell::new(DecompressScratch::new());
 }
 
-/// Core decode + raw DEFLATE inflate + JSON parse into `T` using caller-provided buffers.
+#[cfg(test)]
+thread_local! {
+    static TEST_DECOMPRESS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_decompress_calls() -> usize {
+    TEST_DECOMPRESS_CALLS.with(|c| c.get())
+}
+
+/// Core decode + raw DEFLATE inflate using caller-provided scratch buffers (zero
+/// `InflateState` re-allocation per frame).
 #[inline]
-fn decode_inflate_parse<T: DeserializeOwned>(
+fn inflate_with_scratch<R>(
     b64: &str,
-    b64_buf: &mut Vec<u8>,
-    inflated_buf: &mut Vec<u8>,
-) -> Result<T> {
+    scratch: &mut DecompressScratch,
+    f: impl FnOnce(&[u8]) -> Result<R>,
+) -> Result<R> {
+    scratch.b64_buf.clear();
+    STANDARD
+        .decode_vec(b64, &mut scratch.b64_buf)
+        .map_err(|e| HyperliquidError::transport(format!("Invalid base64: {e}")))?;
+
+    scratch.out_buf.clear();
+    scratch.decompressor.reset(false);
+
+    let DecompressScratch {
+        b64_buf,
+        out_buf,
+        decompressor,
+    } = scratch;
+
+    let mut chunk_buf = [0u8; 16 * 1024];
+    let inflate_result = loop {
+        let before_in = decompressor.total_in();
+        let before_out = decompressor.total_out();
+        let input = &b64_buf[before_in as usize..];
+        match decompressor.decompress(input, &mut chunk_buf, FlushDecompress::None) {
+            Ok(status) => {
+                let produced = (decompressor.total_out() - before_out) as usize;
+                if produced > 0 {
+                    if out_buf.len().saturating_add(produced) > MAX_DECOMPRESSED_BYTES {
+                        break Err(HyperliquidError::transport(
+                            "Decompressed payload exceeds safety limit",
+                        ));
+                    }
+                    out_buf.extend_from_slice(&chunk_buf[..produced]);
+                }
+                match status {
+                    Status::StreamEnd => break Ok(()),
+                    Status::Ok => {
+                        if decompressor.total_in() == before_in && produced == 0 {
+                            break Err(HyperliquidError::transport(
+                                "Invalid raw deflate stream: truncated input",
+                            ));
+                        }
+                    }
+                    Status::BufError => {
+                        if decompressor.total_in() == before_in && produced == 0 {
+                            break Err(HyperliquidError::transport(
+                                "Invalid raw deflate stream: unexpected EOF",
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                break Err(HyperliquidError::transport(format!(
+                    "Invalid raw deflate stream: {e}"
+                )));
+            }
+        }
+    };
+
+    inflate_result.and_then(|()| f(out_buf))
+}
+
+/// Decode standard base64 + raw DEFLATE (RFC 1951) into a borrowed byte slice using
+/// thread-local reusable scratch buffers (zero `InflateState` re-allocation per frame).
+pub(crate) fn with_decompressed_bytes<R>(b64: &str, f: impl FnOnce(&[u8]) -> Result<R>) -> Result<R> {
+    #[cfg(test)]
+    TEST_DECOMPRESS_CALLS.with(|c| c.set(c.get() + 1));
+
     // Match TS strict padded base64 contract: empty or non-multiple-of-4 is invalid.
     if b64.is_empty() || b64.len() % 4 != 0 {
         return Err(HyperliquidError::transport("Invalid base64"));
     }
 
-    b64_buf.clear();
-    STANDARD
-        .decode_vec(b64, b64_buf)
-        .map_err(|e| HyperliquidError::transport(format!("Invalid base64: {e}")))?;
-
-    inflated_buf.clear();
-    let mut decoder =
-        DeflateDecoder::new(b64_buf.as_slice()).take((MAX_DECOMPRESSED_BYTES + 1) as u64);
-    decoder.read_to_end(inflated_buf)?;
-    if inflated_buf.len() > MAX_DECOMPRESSED_BYTES {
-        return Err(HyperliquidError::transport(
-            "Decompressed payload exceeds safety limit",
-        ));
-    }
-
-    let parsed = serde_json::from_slice::<T>(inflated_buf)?;
-    Ok(parsed)
+    DECOMPRESS_SCRATCH.with(|cell| {
+        if let Ok(mut scratch) = cell.try_borrow_mut() {
+            let res = inflate_with_scratch(b64, &mut scratch, f);
+            scratch.maybe_shrink();
+            res
+        } else {
+            // Re-entrant call fallback: allocate local scratch without panicking.
+            let mut scratch = DecompressScratch::new();
+            inflate_with_scratch(b64, &mut scratch, f)
+        }
+    })
 }
 
 /// Decode a strict standard-padded Base64 + raw DEFLATE (RFC 1951, no zlib/gzip header)
@@ -85,18 +159,8 @@ fn decode_inflate_parse<T: DeserializeOwned>(
 /// Reuses thread-local scratch buffers so steady-state frames avoid intermediate
 /// heap allocations.
 pub fn decompress_json<T: DeserializeOwned>(b64: &str) -> Result<T> {
-    SCRATCH.with(|cell| {
-        if let Ok(mut scratch) = cell.try_borrow_mut() {
-            let ScratchBuffers { b64: b64_buf, inflated: inflated_buf } = &mut *scratch;
-            let res = decode_inflate_parse(b64, b64_buf, inflated_buf);
-            scratch.maybe_shrink();
-            res
-        } else {
-            // Re-entrant call fallback: allocate local buffers without panicking.
-            let mut b64_buf = Vec::new();
-            let mut inflated_buf = Vec::new();
-            decode_inflate_parse(b64, &mut b64_buf, &mut inflated_buf)
-        }
+    with_decompressed_bytes(b64, |bytes| {
+        serde_json::from_slice::<T>(bytes).map_err(HyperliquidError::Json)
     })
 }
 

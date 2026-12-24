@@ -13,7 +13,7 @@
  */
 
 /** Placeholder that replaces every `signature`/`signatures` value when a payload is copied into an error. */
-export const REDACTED_SIGNATURE = "0x<redacted>";
+const REDACTED_SIGNATURE = "0x<redacted>";
 
 /** Placeholder for a reference that closes a reference cycle (see {@linkcode redactSignature}). */
 const CIRCULAR_REFERENCE = "[Circular]";

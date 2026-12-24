@@ -3,10 +3,8 @@ import { deflateRawSync } from "node:zlib";
 import { SubscriptionClient, WebSocketQuota, WebSocketTransport } from "@bloxwap/hyperliquid";
 import type { ISubscription, ISubscriptionTransport } from "@bloxwap/hyperliquid/transport";
 import type { FastAssetCtxsEvent } from "@bloxwap/hyperliquid/api/subscription";
-import {
-  fastAssetCtxs,
-  _setForceStreamDecompressForTests,
-} from "../../../src/api/subscription/_methods/fastAssetCtxs.ts";
+import { fastAssetCtxs } from "../../../src/api/subscription/_methods/fastAssetCtxs.ts";
+import { _setForceStreamDecompressForTests } from "../../../src/api/subscription/_methods/_base/_decompress.ts";
 import { SubscriptionTracker, trackerFor } from "../../../src/api/subscription/_methods/_base/_tracking.ts";
 import { installMockWebSocket, lastMockWebSocket, restoreWebSocket } from "../../perf/_helpers.ts";
 function data(seq: number): string {

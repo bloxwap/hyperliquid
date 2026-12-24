@@ -17,7 +17,7 @@ import * as v from "valibot";
 import { parse } from "../../../../_base.ts";
 
 /** Default for {@linkcode PaginationOptions.maxPages}. */
-export const DEFAULT_MAX_PAGES = 100;
+const DEFAULT_MAX_PAGES = 100;
 
 /**
  * Options for the paginated `*All` and `*Pages` info helpers.

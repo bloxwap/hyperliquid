@@ -97,17 +97,14 @@ from the same Markdown frontmatter used by the site; new pages receive cards aut
 metadata share the same image, title, description, and accessible image text. Canonical URLs and social image URLs
 always point to the published GitHub Pages site, including when previewing locally.
 
-- `lib/og-image.tsx` defines the GitHub-style card layout shared with the chart and sfx sites: an owner/repo
-  headline, description, app icon, a stats row counted from the SDK's clients, and the brand palette as a bottom bar.
-- `lib/brand.ts` vendors the official brand geometry from the Bloxwap monorepo's `packages/tokens/src/brand.ts`.
-  Cards draw the wordmark from these SVG paths. Re-copy the geometry from the monorepo when the marks change.
+- `lib/og-image.tsx` defines the Open Graph card layout backed by the baked glass artwork (`assets/og/glass.jpg`).
 - `lib/social.ts` defines the published URL and metadata. Update it if the repository or public hostname changes.
 - `app/og/[...slug]/route.tsx` generates `/og/home.png`, `/og/docs.png`, and `/og/docs/<slug>.png` during the static build.
 
 Cards use Bloxwap Sans Black for titles and Bloxwap Sans Bold for the owner, description, and stats. The static Bloxwap Sans
 faces come from `@bloxwap/hig/og-fonts/node` (OFL license included in the package), and card colors use
 `@bloxwap/hig/tokens` (`tokens.colors.*.srgb`). The remaining bar colors are the Bloxwap brand palette.
-The renderer uses bundled fonts and brand geometry locally; it needs no font CDN, API credentials, or image server after
+The renderer uses bundled fonts and the baked glass artwork locally; it needs no font CDN, API credentials, or image server after
 deployment. Generated PNGs live in `out/` and are included in the GitHub Pages artifact.
 
 ## Deploy

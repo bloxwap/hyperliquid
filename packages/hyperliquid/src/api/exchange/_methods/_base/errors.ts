@@ -59,7 +59,7 @@ function isDataError(r: unknown): r is ApiDataErrorResponse {
 }
 
 /** True if `r` matches any of the four Hyperliquid error response shapes. */
-export function isErrorResponse(
+function isErrorResponse(
   r: unknown,
 ): r is ApiTopLevelErrorResponse | ApiBulkErrorResponse | ApiSingleErrorResponse | ApiDataErrorResponse {
   if (typeof r !== "object" || r === null) return false;

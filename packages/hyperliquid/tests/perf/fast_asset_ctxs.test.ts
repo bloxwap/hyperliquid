@@ -105,7 +105,9 @@ test("fastAssetCtxs: frames stay in arrival order when sync and queued decodes i
   // Where a native inflater exists, a frame is decoded synchronously and delivered in the
   // dispatch tick; the `DecompressionStream` path still goes through the promise queue. A frame
   // taking the fast path must never overtake one still queued ahead of it.
-  const { _setForceStreamDecompressForTests } = await import("../../src/api/subscription/_methods/fastAssetCtxs.ts");
+  const { _setForceStreamDecompressForTests } = await import(
+    "../../src/api/subscription/_methods/_base/_decompress.ts"
+  );
 
   installMockWebSocket();
   try {

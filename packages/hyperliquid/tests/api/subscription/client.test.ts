@@ -705,7 +705,7 @@ describe("fastAssetCtxs", () => {
 
   test("multi-chunk inflate merges into the retained scratch buffer", async () => {
     const { _setForceStreamDecompressForTests } = await import(
-      "../../../src/api/subscription/_methods/fastAssetCtxs.ts"
+      "../../../src/api/subscription/_methods/_base/_decompress.ts"
     );
     const transport = new MockSubscriptionTransport();
     const client = new SubscriptionClient({ transport });
@@ -749,7 +749,7 @@ describe("fastAssetCtxs", () => {
 
   test("stream write failures are absorbed without poisoning the queue", async () => {
     const { _setForceStreamDecompressForTests } = await import(
-      "../../../src/api/subscription/_methods/fastAssetCtxs.ts"
+      "../../../src/api/subscription/_methods/_base/_decompress.ts"
     );
     const errorSpy = spyOn(console, "error").mockImplementation(() => {});
     const transport = new MockSubscriptionTransport();
@@ -802,7 +802,7 @@ describe("fastAssetCtxs", () => {
 
   test("empty inflate stream is logged and does not poison the queue", async () => {
     const { _setForceStreamDecompressForTests } = await import(
-      "../../../src/api/subscription/_methods/fastAssetCtxs.ts"
+      "../../../src/api/subscription/_methods/_base/_decompress.ts"
     );
     const errorSpy = spyOn(console, "error").mockImplementation(() => {});
     const transport = new MockSubscriptionTransport();
@@ -853,7 +853,7 @@ describe("fastAssetCtxs", () => {
 
   test("stream path rejects non-alphabet base64 even when Buffer would accept it", async () => {
     const { _setForceStreamDecompressForTests } = await import(
-      "../../../src/api/subscription/_methods/fastAssetCtxs.ts"
+      "../../../src/api/subscription/_methods/_base/_decompress.ts"
     );
     const errorSpy = spyOn(console, "error").mockImplementation(() => {});
     const transport = new MockSubscriptionTransport();
@@ -874,7 +874,7 @@ describe("fastAssetCtxs", () => {
   });
 
   test("resolveInflateRawSync() uses node:zlib without Bun, and nothing without either", async () => {
-    const { resolveInflateRawSync } = await import("../../../src/api/subscription/_methods/fastAssetCtxs.ts");
+    const { resolveInflateRawSync } = await import("../../../src/api/subscription/_methods/_base/_decompress.ts");
     const zlib = await import("node:zlib");
     const json = JSON.stringify({ BTC: { markPx: "100" } });
 

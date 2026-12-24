@@ -21,7 +21,7 @@ const TESTNET_HOSTS: ReadonlySet<string> = new Set(["api.hyperliquid-testnet.xyz
  * string that is not a URL. The path, query, and userinfo are ignored, and one trailing dot
  * on the hostname is ignored, so none of those hide a known host.
  */
-export function knownHyperliquidIsTestnet(url: string | URL): boolean | undefined {
+function knownHyperliquidIsTestnet(url: string | URL): boolean | undefined {
   let hostname: string;
   try {
     hostname = (typeof url === "string" ? new URL(url) : url).hostname;
