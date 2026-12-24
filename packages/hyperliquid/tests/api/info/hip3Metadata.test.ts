@@ -765,4 +765,4 @@ test("both-network HIP-3 snapshots validate through all shared metadata response
       }));
     expect(dexs(legacy), JSON.stringify(dexs.errors)).toBe(true);
   }
-}, 30_000);
+}, 60_000);

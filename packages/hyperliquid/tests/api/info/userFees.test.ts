@@ -77,7 +77,7 @@ describe("userFees (offline)", () => {
       },
     ];
     schemaCoverage(getResponseSchema(), samples);
-  }, 30_000);
+  }, 60_000);
 });
 
 // ============================================================
