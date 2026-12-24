@@ -1,5 +1,3 @@
-// deno-lint-ignore-file no-explicit-any
-
 /**
  * Runtime shims for APIs missing on some supported platforms, mainly React Native.
  * @module

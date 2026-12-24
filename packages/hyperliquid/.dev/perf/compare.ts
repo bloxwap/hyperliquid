@@ -131,11 +131,8 @@
  *   still hide a workload edit. A mismatch fails closed on purpose — a PR that edits the
  *   suite changes what the gate measures and is flagged for explicit review;
  * - PRESENCE PARITY for both fingerprints: either every report carries them or none does.
- *   One fingerprinted side against an unfingerprinted one means the unfingerprinted side
- *   predates fingerprinting — that fails with a migration message unless the explicit
- *   transition grace `--allow-unfingerprinted-base` is given. Fail-closed is the default
- *   because a silently skipped equality gate is exactly how unequal workloads get
- *   compared;
+ *   One fingerprinted side against an unfingerprinted one fails closed because a silently
+ *   skipped equality gate is exactly how unequal workloads get compared;
  * - round files must come from one suite: schema 1, and (with 2+ rounds) every round
  *   labelled `<stem>-<round>` with a single stem per side and round numbers in
  *   measurement order — missing, mixed, or misordered labels look like files from
@@ -372,14 +369,11 @@ function assertReportStructure(report: PerfReport, side: string, round: number):
  *
  * @param name The scenario name, for the message.
  * @param runs Every occurrence of the scenario, with its side and 1-based round.
- * @param allowUnfingerprintedBase Transition grace for the presence-parity check (see
- *   {@linkcode CompareOptions}); mismatches are never excused.
  * @return One failure message per drifted field, plus one for a fingerprint problem.
  */
 function identityDrift(
   name: string,
   runs: readonly { side: string; round: number; scenario: ScenarioResult }[],
-  allowUnfingerprintedBase = false,
 ): string[] {
   const failures: string[] = [];
   const first = runs[0].scenario;
@@ -396,9 +390,7 @@ function identityDrift(
 
   const withPrint = runs.filter((r) => r.scenario.fingerprint !== undefined);
   if (withPrint.length > 0 && withPrint.length < runs.length) {
-    // Presence parity: either every occurrence carries a fingerprint or none does. A clean
-    // side split means one side predates fingerprinting (the rollout case); fingerprints
-    // appearing in only SOME rounds of one side means files from different suite versions.
+    // Presence parity: either every occurrence carries a fingerprint or none does.
     const sidesWith = new Set(withPrint.map((r) => r.side));
     const mixedWithinSide = runs.some((r) => r.scenario.fingerprint === undefined && sidesWith.has(r.side));
     if (mixedWithinSide) {
@@ -407,19 +399,17 @@ function identityDrift(
           `the round files come from different suite versions; re-record them with one harness.`,
       );
     } else {
-      // The grace covers ONE direction only: an old BASE missing fingerprints. A current
-      // side without fingerprints means they were REMOVED — never the rollout case, never excused.
-      const predating = runs.find((r) => r.scenario.fingerprint === undefined)?.side ?? "base";
-      if (predating === "current") {
+      const missingSide = runs.find((r) => r.scenario.fingerprint === undefined)?.side ?? "base";
+      if (missingSide === "current") {
         failures.push(
           `scenario ${JSON.stringify(name)} has no workload fingerprint on the current side — ` +
-            `removing fingerprints is not the rollout case and is never excused; re-record the current reports.`,
+            `re-record the current reports with the current harness.`,
         );
-      } else if (!allowUnfingerprintedBase) {
+      } else {
         failures.push(
           `scenario ${JSON.stringify(name)} has a workload fingerprint on one side but none on the base side — ` +
             `the base reports predate workload fingerprinting. Re-record them (or merge a base that contains ` +
-            `fingerprints), or pass --allow-unfingerprinted-base during the transition.`,
+            `fingerprints).`,
         );
       }
     }
@@ -433,21 +423,6 @@ function identityDrift(
   return failures;
 }
 
-/** Options for {@linkcode comparePairedReports}. */
-export interface CompareOptions {
-  /**
-   * Transition grace: reports recorded before workload fingerprinting existed carry no
-   * fingerprints, so a pre-fingerprint base compared against a fingerprinted head would
-   * otherwise fail the presence-parity check. This flag downgrades exactly that ONE
-   * direction (base absent, current present) to a skip; fingerprints missing on the
-   * CURRENT side mean they were removed and always fail, as do fingerprint mismatches
-   * and mixed-version files. Fail-closed is the default on purpose: a silently skipped
-   * equality gate is how unequal workloads get compared, so the transition cost is made
-   * explicit instead.
-   */
-  allowUnfingerprintedBase?: boolean;
-}
-
 /**
  * Compares paired rounds of two revisions.
  *
@@ -458,7 +433,6 @@ export interface CompareOptions {
  * @param baselineRuns Reports of the reference revision, in round order.
  * @param currentRuns Reports of the revision under test, in round order.
  * @param thresholdPct Slowdown allowed on top of measurement noise, in percent.
- * @param options See {@linkcode CompareOptions}.
  * @return Per-scenario comparisons, missing/added scenarios, and validation failures.
  * @throws {Error} If either side has no reports, the sides have different round counts
  *   (rounds pair by position, so truncating a longer side would silently change the
@@ -472,7 +446,6 @@ export function comparePairedReports(
   baselineRuns: readonly PerfReport[],
   currentRuns: readonly PerfReport[],
   thresholdPct: number,
-  options: CompareOptions = {},
 ): ComparisonResult {
   if (baselineRuns.length === 0 || currentRuns.length === 0) {
     throw new Error("comparePairedReports needs at least one report per side");
@@ -558,17 +531,13 @@ export function comparePairedReports(
   const baseHasPrints = sidePrints[0].every((f) => f !== undefined);
   const headHasPrints = sidePrints[1].every((f) => f !== undefined);
   if (!headHasPrints && baseHasPrints) {
-    // A current side without fingerprints means they were REMOVED — never the rollout
-    // case, and the grace flag must not excuse it.
     failures.push(
-      `the current reports carry no suite fingerprint — removing fingerprints is not the rollout case ` +
-        `and is never excused; re-record the current reports with the current harness.`,
+      `the current reports carry no suite fingerprint — ` + `re-record the current reports with the current harness.`,
     );
-  } else if (!baseHasPrints && headHasPrints && !options.allowUnfingerprintedBase) {
+  } else if (!baseHasPrints && headHasPrints) {
     failures.push(
       `the base reports carry no suite fingerprint — they predate workload fingerprinting. ` +
-        `Re-record them (or merge a base that contains fingerprints), ` +
-        `or pass --allow-unfingerprinted-base during the transition.`,
+        `Re-record them (or merge a base that contains fingerprints).`,
     );
   }
   if (baseHasPrints && headHasPrints && new Set([...sidePrints[0], ...sidePrints[1]]).size > 1) {
@@ -631,7 +600,6 @@ export function comparePairedReports(
         { side: "base", round: i + 1, scenario: pair.base },
         { side: "current", round: i + 1, scenario: pair.head },
       ]),
-      options.allowUnfingerprintedBase,
     );
     if (drift.length > 0) {
       failures.push(...drift);
@@ -707,7 +675,6 @@ export function comparePairedReports(
           round: i + 1,
           scenario: roundMap.get(name) as ScenarioResult,
         })),
-        options.allowUnfingerprintedBase,
       ),
     );
   }
@@ -727,13 +694,8 @@ export function comparePairedReports(
  * @param thresholdPct Slowdown allowed on top of measurement noise, in percent.
  * @return Per-scenario comparisons, missing/added scenarios, and validation failures.
  */
-export function compareReports(
-  baseline: PerfReport,
-  current: PerfReport,
-  thresholdPct: number,
-  options: CompareOptions = {},
-): ComparisonResult {
-  return comparePairedReports([baseline], [current], thresholdPct, options);
+export function compareReports(baseline: PerfReport, current: PerfReport, thresholdPct: number): ComparisonResult {
+  return comparePairedReports([baseline], [current], thresholdPct);
 }
 
 /**
@@ -907,8 +869,7 @@ const USAGE = `usage:
 
 The --vs form compares paired rounds: base-i is paired with head-i, so both lists must have
 the same length (an odd number) and be in the order the rounds were measured.
-Flags: --allow-environment-mismatch, --allow-unfingerprinted-base (transition grace for
-bases recorded before workload fingerprinting).`;
+Flags: --allow-environment-mismatch.`;
 
 if (import.meta.main) {
   const args = Bun.argv.slice(2);
@@ -963,9 +924,7 @@ if (import.meta.main) {
   // Usage errors (unequal or even round counts) are exit-2 errors, not stack traces.
   let result: ComparisonResult;
   try {
-    result = comparePairedReports(baselineRuns, currentRuns, thresholdPct, {
-      allowUnfingerprintedBase: args.includes("--allow-unfingerprinted-base"),
-    });
+    result = comparePairedReports(baselineRuns, currentRuns, thresholdPct);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(2);

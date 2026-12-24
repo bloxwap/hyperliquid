@@ -254,7 +254,7 @@ bun run build:all
 bun run bench:compare
 ```
 
-Type-checking and declaration emit use [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the TypeScript 7 compiler, which ships native binaries for macOS arm64 and Linux x64/arm64. On other platforms, or to compare against TypeScript 5, run `bun run typecheck:tsc` and build with `HL_TSC=tsc bun run build`.
+Type-checking and declaration emit use [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the TypeScript 7 compiler, which ships native binaries for macOS (arm64/x64), Linux (arm64/x64), and Windows (arm64/x64).
 
 To develop the documentation, run `bun run docs:dev` and open `http://localhost:3901`. See the [documentation app guide](apps/docs/README.md) for content checks, production builds, and GitHub Pages deployment.
 

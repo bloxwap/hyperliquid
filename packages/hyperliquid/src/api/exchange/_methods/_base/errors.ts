@@ -126,7 +126,6 @@ export function assertSuccessResponse(response: unknown): void {
 // ============================================================
 
 /** Flatten an intersection type for cleaner IDE display. */
-// deno-lint-ignore ban-types
 type Prettify<T> = { [K in keyof T]: T[K] } & {};
 
 /** Filter out `{ status: "err" }` top-level error shape. */

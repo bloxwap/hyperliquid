@@ -30,7 +30,6 @@
       "!**/target",
       "!packages/core-book/target",
       "!packages/hyperliquid/.dev/worktrees",
-      "!packages/hyperliquid/.dev/ts7/tsconfig.json",
       "!apps/docs/.next",
       "!apps/docs/.source",
       "!apps/docs/out",
@@ -38,8 +37,6 @@
       // Copied brand assets retain their original formatting and provenance metadata.
       "!apps/docs/public/logos",
       "!apps/docs/public/icon.svg",
-      "!.hig-source",
-      "!.hig-artifacts",
       "!apps/docs/test-results",
       "!apps/docs/playwright-report"
     ]

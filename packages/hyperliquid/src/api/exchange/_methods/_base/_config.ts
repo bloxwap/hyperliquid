@@ -17,7 +17,6 @@ import type { DispatchPolicy } from "./_dispatch.ts";
 type MaybePromise<T> = T | Promise<T>;
 
 /** Flatten an intersection type for cleaner IDE display. */
-// deno-lint-ignore ban-types
 type Prettify<T> = { [K in keyof T]: T[K] } & {};
 
 // ============================================================

@@ -81,7 +81,6 @@ interface HyperliquidEventMap {
   pong: CustomEvent<undefined>;
   explorerBlock_: CustomEvent<BlockDetails[]>;
   explorerTxs_: CustomEvent<TxDetails[]>;
-  // deno-lint-ignore no-explicit-any
   [key: string]: CustomEvent<any>;
 }
 

@@ -3,7 +3,7 @@
  *
  * The SDK's `package.json` deliberately points its `exports` at TypeScript sources so Bun, the tests and the
  * JSDoc examples can consume the SDK without a build step. npm consumers need real JavaScript and declaration files,
- * so this script emits declarations with `tsc`, bundles the JavaScript with esbuild, and writes a second,
+ * so this script emits declarations with `tsrs`, bundles the JavaScript with esbuild, and writes a second,
  * publish-only manifest whose `exports` point at the emitted `.js`/`.d.ts` files.
  *
  * The JavaScript is bundled rather than emitted file-for-file because module count, not code size, dominated
@@ -102,20 +102,10 @@ async function readRootManifest(): Promise<RootManifest> {
   return manifest;
 }
 
-/** Platforms tsrs publishes a native binary for (`@tsrs/*` optional dependencies). */
-const TSRS_PLATFORMS: ReadonlySet<string> = new Set(["darwin-arm64", "linux-x64", "linux-arm64"]);
-
-/**
- * Declaration compiler: tsrs (the Rust port of the TypeScript 7 compiler) by default, or TypeScript 5 `tsc` when
- * `HL_TSC=tsc` or on a platform tsrs ships no binary for (Windows, Intel macOS).
- */
-const DECLARATION_COMPILER: string =
-  process.env.HL_TSC === "tsc" || !TSRS_PLATFORMS.has(`${process.platform}-${process.arch}`) ? "tsc" : "tsrs";
-
-/** Resolves a locally installed compiler binary (`tsrs` or `tsc`), falling back to `bunx`. */
-function compilerCommand(compiler: string, args: string[]): string[] {
-  const localBin = join(ROOT_DIR, "node_modules", ".bin", compiler);
-  return existsSync(localBin) ? [localBin, ...args] : ["bunx", compiler, ...args];
+/** Resolves the locally installed `tsrs` compiler binary, falling back to `bunx`. */
+function tsrsCommand(args: string[]): string[] {
+  const localBin = join(ROOT_DIR, "node_modules", ".bin", "tsrs");
+  return existsSync(localBin) ? [localBin, ...args] : ["bunx", "tsrs", ...args];
 }
 
 /**
@@ -124,19 +114,19 @@ function compilerCommand(compiler: string, args: string[]): string[] {
  * @throws If the compiler reports any diagnostic; its output is streamed to this process' stdio.
  */
 async function emitDeclarations(): Promise<void> {
-  const compiler = Bun.spawn(compilerCommand(DECLARATION_COMPILER, ["--project", BUILD_TSCONFIG]), {
+  const compiler = Bun.spawn(tsrsCommand(["--project", BUILD_TSCONFIG]), {
     cwd: ROOT_DIR,
     stdio: ["inherit", "inherit", "inherit"],
   });
   const code = await compiler.exited;
-  if (code !== 0) throw new Error(`${DECLARATION_COMPILER} exited with code ${code}`);
+  if (code !== 0) throw new Error(`tsrs exited with code ${code}`);
 }
 
 /**
  * Bundles every export entry point into `dist/` as ESM, with shared modules split into `dist/_chunks/`.
  *
  * Entry files keep their source-relative paths (`src/api/info/client.ts` → `dist/api/info/client.js`), so they sit
- * next to the declaration files `tsc` emits for them. Bare specifiers — the dependencies, and the optional ones
+ * next to the declaration files `tsrs` emits for them. Bare specifiers — the dependencies, and the optional ones
  * loaded through dynamic `import()` — stay external. `platform: "neutral"` because the SDK runs in browsers as well
  * as Node and Bun, and reaches Node built-ins only through runtime feature checks.
  *
@@ -556,15 +546,7 @@ async function verifyConsumer(root: RootManifest, entries: Record<string, string
       ),
     ]);
     const typecheck = (...resolution: string[]): string[] =>
-      compilerCommand(DECLARATION_COMPILER, [
-        "consumer.ts",
-        "--noEmit",
-        "--strict",
-        "--skipLibCheck",
-        "--target",
-        "es2024",
-        ...resolution,
-      ]);
+      tsrsCommand(["consumer.ts", "--noEmit", "--strict", "--skipLibCheck", "--target", "es2024", ...resolution]);
     // Every resolution mode that honours `exports`: Node's two ESM modes, and the bundler mode that
     // Vite, esbuild, webpack and Bun projects use.
     const validationFreeEntries = ["transport/http", "transport/websocket", "signing"];

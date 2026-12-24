@@ -350,7 +350,7 @@
     "edge:relay": "bun run .dev/edge_relay.ts",
     "core:relay": "bun run .dev/regional_relay.ts",
     "core:benchmark": "bun run .dev/stream_ab.ts",
-    "//build": "Emits declarations with tsrs; set HL_TSC=tsc to emit them with TypeScript 5 instead.",
+    "//build": "Emits declarations with tsrs and bundles JavaScript with esbuild into dist/.",
     "build": "bun run .dev/build/build.ts"
   },
   "dependencies": {
