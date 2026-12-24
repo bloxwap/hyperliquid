@@ -910,7 +910,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hedges_slow_primary_and_aborts_loser() {
         let slow = Arc::new(ScriptedTransport {
             is_testnet: false,
@@ -961,7 +961,7 @@ mod tests {
         assert!(stats[1].ewma_ms.is_some());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn exchange_race_holds_duplicate_nonce_until_winner_arrives() {
         let dup_arm = Arc::new(ScriptedTransport {
             is_testnet: false,
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(res["status"], json!("ok"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn circuit_breaker_opens_after_threshold_and_fails_over() {
         let primary = Arc::new(ScriptedTransport {
             is_testnet: false,

@@ -84,6 +84,11 @@ export class EventLoopProbe {
     this._intervalMs = intervalMs;
   }
 
+  /** Number of timer-drift samples recorded so far. */
+  get samples(): number {
+    return this._driftsMs.length;
+  }
+
   start(): void {
     if (this._running) return;
     this._running = true;

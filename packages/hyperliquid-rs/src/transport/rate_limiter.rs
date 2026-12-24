@@ -655,11 +655,21 @@ mod tests {
         assert!(limiter.try_acquire(10.0));
     }
 
-    #[tokio::test]
+    async fn wait_queued(limiter: &TokenBucketRateLimiter, expected: usize) {
+        for _ in 0..100 {
+            if limiter.inner.state.lock().queue.nodes.len() == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(limiter.inner.state.lock().queue.nodes.len(), expected);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn fifo_order_abort_removal_and_over_capacity_debt() {
-        let rt = SystemRuntime::shared();
+        let fake = Arc::new(FakeRuntime::default());
         // 10 capacity, 60_000/min = 1 token/ms
-        let limiter = Arc::new(TokenBucketRateLimiter::new(10.0, 60_000.0, rt).unwrap());
+        let limiter = Arc::new(TokenBucketRateLimiter::new(10.0, 60_000.0, fake.clone()).unwrap());
 
         // Drain full bucket with over-capacity acquisition (weight 25 > capacity 10 => debt -15)
         limiter.acquire(25.0, None).await.unwrap();
@@ -670,26 +680,29 @@ mod tests {
         let l1 = Arc::clone(&limiter);
         let c1 = cancel_a.clone();
         let h1 = tokio::spawn(async move { l1.acquire(5.0, Some(c1)).await });
+        wait_queued(&limiter, 1).await;
 
-        tokio::time::sleep(Duration::from_millis(2)).await;
         let l2 = Arc::clone(&limiter);
         let h2 = tokio::spawn(async move { l2.acquire(2.0, None).await });
+        wait_queued(&limiter, 2).await;
 
-        tokio::time::sleep(Duration::from_millis(2)).await;
-        // Abort A before debt is repaid
+        // Abort A before debt is repaid (virtual clock has not moved, so debt is strictly -15)
         cancel_a.cancel();
         let res_a = h1.await.unwrap();
         assert!(res_a.unwrap_err().is_aborted());
+        wait_queued(&limiter, 1).await;
 
-        // Waiter B should succeed once debt + 2 tokens refill (~17ms total)
+        // Repay -15 debt + 2 tokens for waiter B and wake the virtual timer driver
+        fake.advance_ms(17.0);
+        tokio::time::advance(Duration::from_millis(25)).await;
         h2.await.unwrap().unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn strict_fifo_prevents_small_newcomer_overtaking_large_waiter() {
-        let rt = SystemRuntime::shared();
+        let fake = Arc::new(FakeRuntime::default());
         // 100 capacity, 60_000/min = 1 token/ms
-        let limiter = Arc::new(TokenBucketRateLimiter::new(100.0, 60_000.0, rt).unwrap());
+        let limiter = Arc::new(TokenBucketRateLimiter::new(100.0, 60_000.0, fake.clone()).unwrap());
         // Leave 50 tokens available
         assert!(limiter.try_acquire(50.0));
 
@@ -702,9 +715,9 @@ mod tests {
             l1.acquire(80.0, None).await.unwrap();
             o1.lock().push("A");
         });
+        wait_queued(&limiter, 1).await;
 
-        tokio::time::sleep(Duration::from_millis(3)).await;
-        // try_acquire(1.0) MUST return false while A is queued, even though ~53 tokens exist!
+        // try_acquire(1.0) MUST return false while A is queued, even though 50 tokens exist!
         assert!(!limiter.try_acquire(1.0));
 
         // Waiter B needs only 5 tokens, must still wait behind A
@@ -714,8 +727,17 @@ mod tests {
             l2.acquire(5.0, None).await.unwrap();
             o2.lock().push("B");
         });
+        wait_queued(&limiter, 2).await;
 
+        // Refill 30 tokens -> 80 tokens total -> grants A strictly before B
+        fake.advance_ms(30.0);
+        tokio::time::advance(Duration::from_millis(35)).await;
         h1.await.unwrap();
+        assert_eq!(*order.lock(), vec!["A"]);
+
+        // Refill 5 more tokens -> grants B
+        fake.advance_ms(5.0);
+        tokio::time::advance(Duration::from_millis(10)).await;
         h2.await.unwrap();
         assert_eq!(*order.lock(), vec!["A", "B"]);
     }

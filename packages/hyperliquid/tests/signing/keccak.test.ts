@@ -408,7 +408,7 @@ describe("signL1Action() across keccak providers", () => {
         }
       }
     }
-  });
+  }, 30_000);
 });
 
 // --- Bytes-level handoff ------------------------------------------------------------

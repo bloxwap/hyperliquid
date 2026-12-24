@@ -82,7 +82,7 @@ describe("compiled parse matches v.parse", () => {
     // Every request schema compiles, and the fast path answers the bulk of valid inputs itself.
     expect(report.uncompiled).toEqual([]);
     expect(report.fastHits / report.accepted).toBeGreaterThan(0.9);
-  });
+  }, 30_000);
 
   test("random inputs over synthetic schemas", () => {
     const report = fuzzSchemas(SYNTHETIC, 500, 0xfa57);

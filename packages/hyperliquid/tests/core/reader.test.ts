@@ -10,6 +10,14 @@ import {
   TransportError,
 } from "@bloxwap/hyperliquid";
 import { project } from "../../src/core/book.ts";
+import { drain, FakeRuntime } from "../_fakeRuntime.ts";
+
+async function waitUntil(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
 
 class Socket implements ISubscriptionTransport {
   events = new EventTarget();
@@ -156,7 +164,12 @@ test("reader maintains separate depth chains, merges compressed patches and reti
   transport.send("pac", zip([["", [{ funding: "2" }, {}]]]));
   transport.send("sac", zip({ "@0": { markPx: "10", midPx: "9" } }));
   transport.send("sac", zip({ "@0": { midPx: null } }));
-  await Bun.sleep(10);
+  await waitUntil(
+    () =>
+      reader.midPrice("BTC") === null &&
+      reader.perpContext("", 0)?.data.funding === "2" &&
+      reader.spotContext("@0")?.data.midPx === null,
+  );
   expect(reader.markPrice("BTC")).toBe("98");
   expect(reader.midPrice("BTC")).toBeNull();
   expect(reader.perpContext("", 0)?.data).toEqual({ markPx: "9", funding: "2" });
@@ -234,7 +247,7 @@ test("fill history replaces in place, evicts the oldest, and never changes a val
   change("reconnecting");
   expect(reader.fills(user)).toBeUndefined();
   change("connected");
-  await Bun.sleep(1);
+  await waitUntil(() => transport.count >= 1);
   send([fill(7)]);
   expect(ids()).toEqual([7]);
   await reader.close();
@@ -273,27 +286,28 @@ test("fallback and stream compete on source time without rebasing L2 on a newer 
 });
 
 test("when a stream update is due before the request RTT, defer and cancel the hedge", async () => {
-  let now = 0,
-    reads = 0;
+  const clock = new FakeRuntime();
+  let reads = 0;
   const transport = new Socket();
   const reader = await CoreReader.create({
     transport,
     markets: ["BTC"],
-    runtime: { monotonicNow: () => now },
+    runtime: clock,
     info: info(() => {
       reads++;
     }),
   });
   transport.send("l2", { s: book(100) });
-  now = 500;
+  clock.advance(500);
   transport.send("l2", { u: diff(600) });
-  now = 960;
+  clock.advance(460);
   const waiting = reader.book("BTC", { afterTime: 600 });
-  now = 1000;
+  clock.advance(40);
   transport.send("l2", { u: { ...diff(1100), l: [[], []], r: [[], []] } });
   expect((await waiting).time).toBe(1100);
-  await Bun.sleep(60);
+  clock.advance(60);
   expect(reads).toBe(0);
+  expect(clock.pendingTimers).toBe(0);
   await reader.close();
 });
 
@@ -312,13 +326,14 @@ test("invalid diff and reconnect invalidate state, next lease starts from its ow
       },
     },
   });
+  const initialCount = transport.count;
   transport.send("l2", { s: book(100) });
   transport.send("l2", { u: { ...diff(200), r: [[100], []] } });
   expect(errors).toHaveLength(1);
   expect(reader.book("BTC")).toBeUndefined();
-  await Bun.sleep(1);
+  await waitUntil(() => transport.count === 0);
   resume();
-  await Bun.sleep(1);
+  await waitUntil(() => transport.count === initialCount);
   transport.send("l2", { s: book(300) });
   expect(reader.book("BTC")?.time).toBe(300);
   transport.events.dispatchEvent(new CustomEvent("connectionstatechange", { detail: "reconnecting" }));
@@ -343,7 +358,8 @@ test("a socket reopening resumes the reader once, even if cleanup and the fallba
   change("connected");
   change("connected");
   timers[0]();
-  await Bun.sleep(0);
+  await waitUntil(() => transport.count === 2);
+  await drain();
   expect(transport.count).toBe(2);
   transport.send("l2", { s: book(102) });
   expect(reader.book("BTC")?.time).toBe(102);
@@ -351,14 +367,15 @@ test("a socket reopening resumes the reader once, even if cleanup and the fallba
   change("reconnecting");
   timers[1]();
   change("connected");
-  await Bun.sleep(0);
+  await waitUntil(() => transport.count === 2);
+  await drain();
   expect(transport.count).toBe(2);
   // A second disconnect while the resume is queued supersedes the first.
   change("reconnecting");
   change("connected");
   change("disconnected");
   timers[2]();
-  await Bun.sleep(0);
+  await drain();
   expect(transport.count).toBe(0);
   await reader.close();
 });
@@ -384,7 +401,7 @@ test("first startup lets the fastest complete feed serve while the other connect
   backup.send("l2", { s: book(100) });
   expect(reader.book("BTC")?.source).toBe("backup");
   gate.resolve();
-  await Bun.sleep(0);
+  await waitUntil(() => primary.count === 2);
   primary.send("l2", { s: book(101) });
   expect(reader.book("BTC")?.source).toBe("primary");
   await reader.close();
@@ -433,11 +450,11 @@ test("first startup handles late errors and releases pending leases when closed"
     onError: (_, source) => errors.push(source),
   });
   fail.resolve();
-  await Bun.sleep(0);
+  await waitUntil(() => errors.length === 1);
   expect(errors).toEqual(["failed"]);
   await reader.close();
   late.resolve();
-  await Bun.sleep(0);
+  await drain();
   expect(errors).toEqual(["failed"]);
   expect(closing.count).toBe(0);
 });
@@ -497,7 +514,7 @@ test("periodic reconciliation rotates reads, skips overlap, and reports errors",
   for (let i = 0; i < 4; i++) {
     tick();
     tick();
-    await Bun.sleep(1);
+    await drain();
   }
   expect(books).toBe(2);
   expect(reader.book("BTC")?.time).toBe(500);
@@ -522,13 +539,16 @@ test("reject duplicate or mixed feeds, and clean up partial startup", async () =
     "individual",
   );
   let released = 0;
+  const lateGate = Promise.withResolvers<void>();
+  const releaseDone = Promise.withResolvers<void>();
   const failed: ISubscriptionTransport = {
     async subscribe(channel) {
       if (channel === "l2") throw new Error("confirmation failed");
-      await Bun.sleep(10);
+      await lateGate.promise;
       return {
         unsubscribe: async () => {
           released++;
+          releaseDone.resolve();
         },
       };
     },
@@ -536,10 +556,11 @@ test("reject duplicate or mixed feeds, and clean up partial startup", async () =
   await expect(CoreReader.create({ transport: failed, markets: ["BTC"], prices: false })).rejects.toThrow(
     "confirmation",
   );
-  await Bun.sleep(25);
+  lateGate.resolve();
+  await releaseDone.promise;
   expect(released).toBe(1);
   const errors: unknown[] = [];
-  let retry = () => {};
+  let retry: (() => void) | undefined;
   const reader = await CoreReader.create({
     transport,
     markets: ["BTC"],
@@ -553,9 +574,9 @@ test("reject duplicate or mixed feeds, and clean up partial startup", async () =
     },
     onError: (error) => errors.push(error),
   });
-  await Bun.sleep(1);
-  retry();
-  await Bun.sleep(1);
+  await waitUntil(() => errors.length === 1 && retry !== undefined);
+  retry!();
+  await waitUntil(() => errors.length === 2);
   expect(errors).toHaveLength(2);
   transport.send("bbo", { coin: "BTC", time: -1, bbo: [null, null] });
   expect(reader.bbo("BTC")).toBeUndefined();

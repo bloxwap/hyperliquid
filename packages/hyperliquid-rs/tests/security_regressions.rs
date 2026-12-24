@@ -135,6 +135,42 @@ fn raw_deflate_bombs_are_rejected_in_both_decompressors() {
 // 3. HTTP redirect SSRF disabled & bounded response / gzip bomb protection
 // ---------------------------------------------------------------------------
 
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut pending = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        let n = socket.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        pending.extend_from_slice(&tmp[..n]);
+    };
+    let header_str = String::from_utf8_lossy(&pending[..header_end]);
+    let content_length = header_str
+        .lines()
+        .find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                val.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    let total_len = header_end + content_length;
+    while pending.len() < total_len {
+        let n = socket.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        pending.extend_from_slice(&tmp[..n]);
+    }
+    Some(String::from_utf8_lossy(&pending[..total_len]).into_owned())
+}
+
 async fn spawn_raw_http_server(
     handler: impl Fn(usize, String) -> Vec<u8> + Send + Sync + 'static,
 ) -> (String, Arc<AtomicUsize>) {
@@ -149,9 +185,7 @@ async fn spawn_raw_http_server(
             let h = Arc::clone(&handler);
             let idx = hits_srv.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 8192];
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let req = read_http_request(&mut socket).await.unwrap_or_default();
                 let resp = h(idx, req);
                 let _ = socket.write_all(&resp).await;
                 let _ = socket.shutdown().await;

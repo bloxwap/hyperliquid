@@ -1,10 +1,13 @@
 import { expect, type Locator, test } from "@playwright/test";
 
 async function expectTarget(locator: Locator, size = 44) {
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  expect(box?.width).toBeGreaterThanOrEqual(size);
-  expect(box?.height).toBeGreaterThanOrEqual(size);
+  await expect(locator).toBeVisible();
+  await expect(async () => {
+    const box = await locator.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box?.width).toBeGreaterThanOrEqual(size);
+    expect(box?.height).toBeGreaterThanOrEqual(size);
+  }).toPass();
 }
 
 test("static shell, keyboard install and copy success/failure", async ({ page }) => {
@@ -59,9 +62,13 @@ test("static shell, keyboard install and copy success/failure", async ({ page })
     "none",
   );
   await expectTarget(page.locator(".footer-col a").first());
-  const footer = await page.locator(".site-footer").boundingBox();
-  const playground = await page.locator(".playground-section").boundingBox();
-  expect(footer?.y).toBeGreaterThan((playground?.y ?? 0) + (playground?.height ?? 0));
+  await expect(async () => {
+    const footer = await page.locator(".site-footer").boundingBox();
+    const playground = await page.locator(".playground-section").boundingBox();
+    expect(footer).not.toBeNull();
+    expect(playground).not.toBeNull();
+    expect(footer!.y).toBeGreaterThan(playground!.y + playground!.height);
+  }).toPass();
   expect(errors).toEqual([]);
 });
 
@@ -128,11 +135,13 @@ test("home keeps 320px and 390px layouts contained at 200% text", async ({ page 
       .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
     expect(enlargedHeroSize).toBeGreaterThan(initialHeroSize);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    const brand = await page.locator(".brand-lockup").boundingBox();
-    const search = await page.getByRole("button", { name: "Open Search" }).boundingBox();
-    expect(brand).not.toBeNull();
-    expect(search).not.toBeNull();
-    if (brand && search) expect(brand.x + brand.width).toBeLessThanOrEqual(search.x);
+    await expect(async () => {
+      const brand = await page.locator(".brand-lockup").boundingBox();
+      const search = await page.getByRole("button", { name: "Open Search" }).boundingBox();
+      expect(brand).not.toBeNull();
+      expect(search).not.toBeNull();
+      expect(brand!.x + brand!.width).toBeLessThanOrEqual(search!.x);
+    }).toPass();
     expect(
       await page
         .locator(".code-toolbar")
@@ -337,7 +346,9 @@ test("search and market implementations load only after interaction", async ({ p
     });
   });
   await page.goto("/hyperliquid/");
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("load");
+  await expect(page.locator(".playground-status")).toHaveAttribute("data-status", "off");
+  await expect(page.locator("[data-search-full]")).toBeVisible();
   await Promise.all(pendingScripts);
   expect(scripts.some((source) => source.includes("search-index.json"))).toBe(false);
   expect(scripts.some((source) => source.includes("api.hyperliquid.xyz/ws"))).toBe(false);
@@ -361,11 +372,15 @@ test("turning a feed off while its SDK chunk loads creates no socket", async ({ 
   let holdStream = false;
   let releaseStream = () => {};
   let streamRequested = () => {};
+  let streamFulfilled = () => {};
   const gate = new Promise<void>((resolve) => {
     releaseStream = resolve;
   });
   const requested = new Promise<void>((resolve) => {
     streamRequested = resolve;
+  });
+  const fulfilled = new Promise<void>((resolve) => {
+    streamFulfilled = resolve;
   });
   let sockets = 0;
   await page.routeWebSocket("wss://api.hyperliquid.xyz/ws", (socket) => {
@@ -379,15 +394,18 @@ test("turning a feed off while its SDK chunk loads creates no socket", async ({ 
   });
   await page.route("**/*.js", async (route) => {
     const response = await route.fetch();
-    if (holdStream && (await response.text()).includes("api.hyperliquid.xyz/ws")) {
+    const isStreamChunk = holdStream && (await response.text()).includes("api.hyperliquid.xyz/ws");
+    if (isStreamChunk) {
       streamRequested();
       await gate;
     }
     await route.fulfill({ response });
+    if (isStreamChunk) streamFulfilled();
   });
   try {
     await page.goto("/hyperliquid/");
-    await page.waitForLoadState("networkidle");
+    await page.waitForLoadState("load");
+    await expect(page.locator(".playground-status")).toHaveAttribute("data-status", "off");
     holdStream = true;
     await page.getByRole("button", { name: "Mid price", exact: true }).click();
     await requested;
@@ -395,7 +413,8 @@ test("turning a feed off while its SDK chunk loads creates no socket", async ({ 
     await expect(page.locator(".playground-status")).toHaveAttribute("data-status", "off");
     holdStream = false;
     releaseStream();
-    await page.waitForLoadState("networkidle");
+    await fulfilled;
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
     await expect(page.locator(".playground-status")).toHaveAttribute("data-status", "off");
     expect(sockets).toBe(0);
 

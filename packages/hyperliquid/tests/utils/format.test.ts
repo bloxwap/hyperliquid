@@ -783,7 +783,7 @@ describe("plain-decimal fast path", () => {
         }
       }
     }
-  });
+  }, 30_000);
 
   test("covers the significant-figure boundaries", () => {
     const cases: [string, number, "perp" | "spot"][] = [

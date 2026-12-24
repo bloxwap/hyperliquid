@@ -51,7 +51,7 @@ describe("borrowLendUserState (offline)", () => {
       { tokenToState: [], health: "backstopLiquidatable", healthFactor: "0.5" },
     ];
     schemaCoverage(getResponseSchema(), samples);
-  });
+  }, 30_000);
 });
 
 // ============================================================

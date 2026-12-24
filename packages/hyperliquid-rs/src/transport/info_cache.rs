@@ -723,12 +723,12 @@ mod tests {
     use crate::transport::runtime::FakeRuntime;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
-    use tokio::sync::Notify;
+    use tokio::sync::watch;
 
     struct CountingTransport {
         calls: AtomicUsize,
         fail_next: AtomicBool,
-        gate: Option<Arc<Notify>>,
+        gate: Option<watch::Receiver<usize>>,
         cancelled: AtomicBool,
     }
 
@@ -757,16 +757,17 @@ mod tests {
         ) -> Result<Value> {
             let n = self.calls.fetch_add(1, AtomicOrdering::SeqCst) + 1;
             if let Some(ref gate) = self.gate {
+                let mut rx = gate.clone();
                 if let Some(tok) = cancel {
                     tokio::select! {
                         _ = tok.cancelled() => {
                             self.cancelled.store(true, AtomicOrdering::SeqCst);
                             return Err(HyperliquidError::transport("Request aborted"));
                         }
-                        _ = gate.notified() => {}
+                        _ = rx.wait_for(|&released| released >= n) => {}
                     }
                 } else {
-                    gate.notified().await;
+                    let _ = rx.wait_for(|&released| released >= n).await;
                 }
             }
             if self.fail_next.swap(false, AtomicOrdering::SeqCst) {
@@ -862,11 +863,11 @@ mod tests {
 
     #[tokio::test]
     async fn coalesces_concurrent_non_allowlisted_and_detaches_individual_aborts() {
-        let gate = Arc::new(Notify::new());
+        let (gate_tx, gate_rx) = tokio::sync::watch::channel(0usize);
         let inner = Arc::new(CountingTransport {
             calls: AtomicUsize::new(0),
             fail_next: AtomicBool::new(false),
-            gate: Some(Arc::clone(&gate)),
+            gate: Some(gate_rx),
             cancelled: AtomicBool::new(false),
         });
         let cache = Arc::new(
@@ -897,17 +898,29 @@ mod tests {
                 .await
         });
 
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        // Only ONE upstream call should have started
+        // Wait deterministically until both callers have coalesced onto the single in-flight call.
+        for _ in 0..1000 {
+            let ready = {
+                let st = cache.state.lock();
+                inner.calls.load(AtomicOrdering::SeqCst) == 1
+                    && st.in_flight.values().any(|e| e.abortable == 2)
+            };
+            if ready {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        // Only ONE upstream call should have started, with both abortable callers attached.
         assert_eq!(inner.calls.load(AtomicOrdering::SeqCst), 1);
+        assert!(cache.state.lock().in_flight.values().any(|e| e.abortable == 2));
 
         // Abort caller 1 only — caller 2 keeps shared request alive
         c1.cancel();
         assert!(h1.await.unwrap().unwrap_err().is_aborted());
         assert!(!inner.cancelled.load(AtomicOrdering::SeqCst));
 
-        // Release gate -> caller 2 gets response
-        gate.notify_waiters();
+        // Release gate for call #1 -> caller 2 gets response
+        let _ = gate_tx.send(1);
         let res2 = h2.await.unwrap().unwrap();
         assert_eq!(res2["call"], json!(1));
 
@@ -917,8 +930,8 @@ mod tests {
             t3.request(Endpoint::Info, &json!({ "type": "allMids" }), None)
                 .await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        gate.notify_waiters();
+        // watch::Sender is stateful, so sending 2 cannot be lost even if h3 has not yet polled gate.
+        let _ = gate_tx.send(2);
         let res3 = h3.await.unwrap().unwrap();
         assert_eq!(res3["call"], json!(2));
     }

@@ -606,6 +606,13 @@ async function compressToBase64(payload: unknown): Promise<string> {
   return btoa(binary);
 }
 
+async function waitUntil(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
 describe("fastAssetCtxs", () => {
   test("subscribes once with the validated payload and forwards options", async () => {
     const transport = new MockSubscriptionTransport();
@@ -631,7 +638,7 @@ describe("fastAssetCtxs", () => {
 
     transport.emit(await compressToBase64({ ETH: { markPx: "3000", midPx: "3001" } }));
     transport.emit(await compressToBase64({ BTC: { markPx: "60000", midPx: null } }));
-    await new Promise((resolve) => setTimeout(resolve, 10)); // let the sequential delivery queue drain
+    await waitUntil(() => received.length >= 2);
 
     expect(received).toEqual([{ ETH: { markPx: "3000", midPx: "3001" } }, { BTC: { markPx: "60000", midPx: null } }]);
   });
@@ -646,7 +653,7 @@ describe("fastAssetCtxs", () => {
 
       transport.emit("%%%not-base64%%%");
       transport.emit(await compressToBase64({ ETH: { markPx: "3000" } }));
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitUntil(() => received.length >= 1 && errorSpy.mock.calls.length >= 1);
 
       expect(received).toEqual([{ ETH: { markPx: "3000" } }]);
       expect(errorSpy).toHaveBeenCalledTimes(1);
@@ -667,7 +674,7 @@ describe("fastAssetCtxs", () => {
     delete (globalThis as { Buffer?: unknown }).Buffer;
     try {
       transport.emit(frame);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitUntil(() => received.length >= 1);
     } finally {
       globalThis.Buffer = originalBuffer;
     }
@@ -692,7 +699,7 @@ describe("fastAssetCtxs", () => {
       // One- and two-byte padding groups (still valid alphabet, table path).
       transport.emit("YQ=="); // "a"
       transport.emit(await compressToBase64({ OK: { markPx: "2" } }));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitUntil(() => received.length >= 1 && errorSpy.mock.calls.length >= 3);
 
       // Only the final valid compressed frame is delivered; bad frames are logged.
       expect(received).toEqual([{ OK: { markPx: "2" } }]);
@@ -739,7 +746,7 @@ describe("fastAssetCtxs", () => {
     try {
       // Wire payload is unused by the fake inflater; any valid base64 string is fine.
       transport.emit("AAAA");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitUntil(() => received.length >= 1);
       expect(received).toEqual([{ BTC: { markPx: "100", midPx: "101" } }]);
     } finally {
       _setForceStreamDecompressForTests(false);
@@ -787,10 +794,10 @@ describe("fastAssetCtxs", () => {
     _setForceStreamDecompressForTests(true);
     try {
       transport.emit("AAAA");
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await waitUntil(() => errorSpy.mock.calls.length >= 1);
       rejectWrite = false;
       transport.emit(await compressToBase64({ ETH: { markPx: "3" } }));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitUntil(() => received.length >= 1);
       expect(received).toEqual([{ ETH: { markPx: "3" } }]);
       expect(errorSpy).toHaveBeenCalled();
     } finally {
@@ -837,10 +844,10 @@ describe("fastAssetCtxs", () => {
     _setForceStreamDecompressForTests(true);
     try {
       transport.emit("AAAA");
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await waitUntil(() => errorSpy.mock.calls.length >= 1);
       useEmpty = false;
       transport.emit(await compressToBase64({ ETH: { markPx: "9" } }));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitUntil(() => received.length >= 1);
 
       expect(received).toEqual([{ ETH: { markPx: "9" } }]);
       expect(errorSpy).toHaveBeenCalled();
@@ -864,7 +871,7 @@ describe("fastAssetCtxs", () => {
     _setForceStreamDecompressForTests(true);
     try {
       transport.emit("AB!D");
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await waitUntil(() => errorSpy.mock.calls.length >= 1);
       expect(received).toEqual([]);
       expect(String(errorSpy.mock.calls[0]?.[1])).toContain("Invalid base64");
     } finally {

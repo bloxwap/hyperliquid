@@ -1903,23 +1903,41 @@ mod tests {
 
     struct PendingTransport {
         pending: Mutex<Vec<oneshot::Sender<Result<Subscription>>>>,
+        entered_tx: tokio::sync::watch::Sender<usize>,
         unsubscribe_calls: Arc<AtomicUsize>,
+        unsub_tx: Arc<tokio::sync::watch::Sender<usize>>,
     }
 
     impl PendingTransport {
         fn new() -> Arc<Self> {
+            let (entered_tx, _) = tokio::sync::watch::channel(0usize);
+            let (unsub_tx, _) = tokio::sync::watch::channel(0usize);
             Arc::new(Self {
                 pending: Mutex::new(Vec::new()),
+                entered_tx,
                 unsubscribe_calls: Arc::new(AtomicUsize::new(0)),
+                unsub_tx: Arc::new(unsub_tx),
             })
+        }
+
+        async fn wait_entered(&self, expected: usize) {
+            let mut rx = self.entered_tx.subscribe();
+            let _ = rx.wait_for(|&n| n >= expected).await;
+        }
+
+        async fn wait_unsub(&self, expected: usize) {
+            let mut rx = self.unsub_tx.subscribe();
+            let _ = rx.wait_for(|&n| n >= expected).await;
         }
 
         fn confirm_next(&self, fail_unsub: bool) {
             let tx = self.pending.lock().remove(0);
             let counter = Arc::clone(&self.unsubscribe_calls);
+            let unsub_tx = Arc::clone(&self.unsub_tx);
             let sub = Subscription::new(
                 Box::new(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
+                    let next = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    unsub_tx.send_replace(next);
                     Box::pin(async move {
                         if fail_unsub {
                             Err(HyperliquidError::transport("socket closed"))
@@ -1959,6 +1977,8 @@ mod tests {
         ) -> Result<Subscription> {
             let (tx, rx) = oneshot::channel();
             self.pending.lock().push(tx);
+            let next = *self.entered_tx.borrow() + 1;
+            self.entered_tx.send_replace(next);
             rx.await
                 .map_err(|_| HyperliquidError::transport("dropped"))?
         }
@@ -2526,7 +2546,7 @@ mod tests {
                 .all_mids(AllMidsParams::default(), |_| {}, SubscribeOptions::default())
                 .await
         });
-        tokio::task::yield_now().await;
+        pending.wait_entered(1).await;
 
         pclient.unsubscribe_all().await.unwrap();
         assert_eq!(pending.unsub_count(), 0);
@@ -2534,7 +2554,7 @@ mod tests {
         // Confirm after unsubscribe_all with a failing teardown — caller still resolves Ok!
         pending.confirm_next(true);
         let sub = handle.await.unwrap().unwrap();
-        tokio::task::yield_now().await;
+        pending.wait_unsub(1).await;
         assert_eq!(pending.unsub_count(), 1);
         assert_eq!(pclient.tracker().active_count(), 0);
         let _ = sub;
@@ -2546,7 +2566,7 @@ mod tests {
                 .all_mids(AllMidsParams::default(), |_| {}, SubscribeOptions::default())
                 .await
         });
-        tokio::task::yield_now().await;
+        pending.wait_entered(2).await;
         pclient.unsubscribe_all().await.unwrap();
         pending.fail_next("subscription refused");
         assert!(handle2.await.unwrap().is_err());

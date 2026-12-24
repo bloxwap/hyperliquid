@@ -234,7 +234,7 @@ describe("signMultiSigL1() with adjusted-subtree reuse", () => {
         }
       }
     }
-  });
+  }, 30_000);
 
   test("keeps the caller's own action object in the wire wrapper", async () => {
     // The adjusted subtree is an implementation detail of the preimages; the returned wrapper

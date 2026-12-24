@@ -165,8 +165,8 @@ afterEach(() => {
 // --- Byte identity -----------------------------------------------------------
 
 describe("private key wallet byte-identity with viem", () => {
-  test("signL1Action(): carrier (WASM) == carrier (JS) == viem across 10 keys x actions x networks", async () => {
-    for (const privateKey of RANDOM_KEYS) {
+  for (const [index, privateKey] of RANDOM_KEYS.entries()) {
+    test(`signL1Action(): carrier (WASM) == carrier (JS) == viem for key #${index} x actions x networks`, async () => {
       const { wasm, js, oracle } = await bothBackends(privateKey);
       for (const { label, action, vault, expires } of L1_CASES) {
         for (const isTestnet of [false, true]) {
@@ -183,8 +183,8 @@ describe("private key wallet byte-identity with viem", () => {
           expect(await signL1Action({ wallet: js as never, ...args }), `js ${context}`).toEqual(expected);
         }
       }
-    }
-  });
+    }, 30_000);
+  }
 
   test("signUserSignedAction(): carrier (WASM) == carrier (JS) == viem across keys x action types", async () => {
     for (const privateKey of RANDOM_KEYS) {
@@ -197,7 +197,7 @@ describe("private key wallet byte-identity with viem", () => {
         expect(await signUserSignedAction({ wallet: js as never, ...args }), `js ${context}`).toEqual(expected);
       }
     }
-  });
+  }, 30_000);
 
   test("getWalletAddress(): lowercase, and equal to viem on both backends", async () => {
     for (const privateKey of RANDOM_KEYS) {

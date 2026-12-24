@@ -80,8 +80,16 @@ test("percentile and linearSlopeMBPerMin compute expected statistics", () => {
 test("EventLoopProbe collects drift samples and stops cleanly", async () => {
   const probe = new EventLoopProbe(5);
   probe.start();
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  const summary = probe.stop();
+  let summary: ReturnType<EventLoopProbe["stop"]>;
+  try {
+    const deadline = performance.now() + 2_000;
+    while (probe.samples < 1 && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    summary = probe.stop();
+  } finally {
+    probe.stop();
+  }
   assert(summary.samples >= 1, `expected at least 1 probe sample, got ${summary.samples}`);
   assert(summary.p50Ms >= 0 && summary.p99Ms >= summary.p50Ms && summary.maxMs >= summary.p99Ms);
 });

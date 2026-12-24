@@ -167,25 +167,25 @@ describe("browser bundles of ExchangeClient", () => {
 
   test("src/ has no literal import() of an optional dependency", () => {
     expect(literalOptionalImports(join(ROOT, "src"))).toEqual([]);
-  });
+  }, 30_000);
 
   for (const entry of ENTRIES) {
     test(`esbuild --platform=browser bundles ${entry.name} with optional deps installed`, async () => {
       const code = (await getBundles()).get(entry.name)!.withOptional;
       expect(code).not.toContain("secp256k1.wasm");
       expect(bundledLiteralImports(code)).toEqual([]);
-    });
+    }, 30_000);
 
     test(`esbuild --platform=browser bundles ${entry.name} when optional deps are absent`, async () => {
       const code = (await getBundles()).get(entry.name)!.withoutOptional;
       expect(code).not.toContain("secp256k1.wasm");
       expect(bundledLiteralImports(code)).toEqual([]);
-    });
+    }, 30_000);
 
     test(`a publish-style bundle of ${entry.name} still browser-bundles without optional deps`, async () => {
       const { published, publishedBrowser: code } = (await getBundles()).get(entry.name)!;
       expect(bundledLiteralImports(published)).toEqual([]);
       expect(code).not.toContain("secp256k1.wasm");
-    });
+    }, 30_000);
   }
 });

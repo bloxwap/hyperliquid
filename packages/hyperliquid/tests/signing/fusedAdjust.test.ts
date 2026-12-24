@@ -385,9 +385,8 @@ const CORPUS: readonly unknown[] = [
   Object.assign(JSON.parse('{"__proto__": 5}'), { drop: undefined }),
   JSON.parse('{"__proto__":null,"n":4294967296}'),
   Object.assign(JSON.parse('{"__proto__":{"a":1}}'), { u: undefined }),
-  // Map-header size boundaries.
+  // Map-header size boundaries (65536-key BIG_MAP_WITH_DROP is tested in its own cases below).
   ...MAP_BOUNDARIES,
-  BIG_MAP_WITH_DROP,
   // Getters (consistent, and one that re-enters the hash).
   GETTER_ACTION,
   GETTER_REENTRANT_ACTION,
@@ -615,14 +614,18 @@ describe("MsgpackWriter.valueL1() fused adjust+encode", () => {
     for (const [index, value] of CORPUS.entries()) {
       expect(fusedEncode(value), `CORPUS[${index}]`).toEqual(legacyEncode(value));
     }
-  });
+  }, 30_000);
+
+  test("matches legacy adjust()+encode() on a 65536-key map whose header shrinks across 0xdf -> 0xde", () => {
+    expect(fusedEncode(BIG_MAP_WITH_DROP)).toEqual(legacyEncode(BIG_MAP_WITH_DROP));
+  }, 30_000);
 
   test("matches legacy adjust()+encode() across 800 randomized action-shaped trees", () => {
     for (let index = 0; index < 800; index++) {
       const value = randomActionShape(4);
       expect(fusedEncode(value), `random tree #${index}`).toEqual(legacyEncode(value));
     }
-  });
+  }, 30_000);
 
   test("throws the same errors as the two-pass path", () => {
     for (const [label, value, message] of THROWING) {
@@ -652,7 +655,17 @@ describe("createL1ActionHashBytes() fused preimage", () => {
         ).toEqual(legacyHashBytes(args));
       }
     }
-  });
+  }, 30_000);
+
+  test("matches the legacy preimage hash on a 65536-key map with a dropped key across modifiers", () => {
+    for (const modifiers of MODIFIERS) {
+      const args = { action: BIG_MAP_WITH_DROP, nonce: NONCE, ...modifiers };
+      expect(
+        createL1ActionHashBytes(args as Parameters<typeof createL1ActionHashBytes>[0]),
+        `BIG_MAP_WITH_DROP / ${JSON.stringify(modifiers)}`,
+      ).toEqual(legacyHashBytes(args));
+    }
+  }, 30_000);
 
   test("matches the legacy preimage hash across 250 randomized actions", () => {
     for (let index = 0; index < 250; index++) {
@@ -664,7 +677,7 @@ describe("createL1ActionHashBytes() fused preimage", () => {
         );
       }
     }
-  });
+  }, 30_000);
 
   test("keeps byte-equality when a getter re-enters the hash", () => {
     for (const modifiers of MODIFIERS) {

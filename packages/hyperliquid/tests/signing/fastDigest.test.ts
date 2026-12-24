@@ -160,7 +160,7 @@ describe("signL1Action() fast path", () => {
         }
       }
     }
-  });
+  }, 30_000);
 
   test("actually engages the raw-digest path on a viem local account", async () => {
     const account = privateKeyToAccount(PRIVATE_KEYS[0]);

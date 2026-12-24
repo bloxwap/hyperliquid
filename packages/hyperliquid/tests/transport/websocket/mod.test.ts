@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import type { Server, ServerWebSocket } from "bun";
-import { assert, assertEquals, assertLess, assertRejects } from "@jsr/std__assert";
+import { assert, assertEquals, assertRejects } from "@jsr/std__assert";
 import { WebSocketRequestError, WebSocketTransport } from "@bloxwap/hyperliquid";
 
 // =============================================================================
@@ -188,9 +188,16 @@ describe("WebSocketTransport", () => {
       await using transport = createTransport(url);
       await transport.ready();
 
-      const start = performance.now();
-      await transport.ready();
-      assertLess(performance.now() - start, 20);
+      let macrotaskRan = false;
+      const timer = setTimeout(() => {
+        macrotaskRan = true;
+      }, 0);
+      try {
+        await transport.ready();
+        assertEquals(macrotaskRan, false);
+      } finally {
+        clearTimeout(timer);
+      }
     });
 
     test("rejects if already aborted", async () => {

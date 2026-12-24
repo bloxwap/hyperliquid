@@ -6,7 +6,7 @@
  * @module
  */
 
-import { beforeEach, describe, test } from "bun:test";
+import { afterEach, beforeEach, describe, setSystemTime, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { assert, assertEquals, assertIsError, assertRejects } from "@jsr/std__assert";
 import { HttpRateLimitError, HttpRequestError, HttpTransport } from "@bloxwap/hyperliquid";
@@ -20,6 +20,13 @@ import { FakeRuntime } from "../../_fakeRuntime.ts";
 
 /** Arguments the runtime's `fetch` is called with (Bun widens the init type with its own options). */
 type FetchArgs = Parameters<typeof globalThis.fetch>;
+
+const ORIGINAL_FETCH = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = ORIGINAL_FETCH;
+  setSystemTime();
+});
 
 /** One-time mock for global fetch. */
 function mockFetch(handler: (input: FetchArgs[0], init?: FetchArgs[1]) => Response | Promise<Response>): void {
@@ -660,6 +667,12 @@ describe("HttpTransport", () => {
   });
 
   describe("429 rate limit responses", () => {
+    const FROZEN_NOW = new Date("2026-06-15T12:00:00Z");
+
+    beforeEach(() => {
+      setSystemTime(FROZEN_NOW);
+    });
+
     test("429 throws HttpRateLimitError carrying status and retryAfter", async () => {
       mockFetch(() => new Response("Too Many Requests", { status: 429, headers: { "Retry-After": "30" } }));
 
@@ -684,7 +697,7 @@ describe("HttpTransport", () => {
 
       const transport = new HttpTransport();
       const error = await assertRejects(() => transport.request("info", {}), HttpRateLimitError);
-      assert(error.retryAfter !== undefined && error.retryAfter > 0 && error.retryAfter <= 30);
+      assertEquals(error.retryAfter, 30);
     });
 
     test("non-429 errors keep status on plain HttpRequestError", async () => {
@@ -756,11 +769,7 @@ describe("HttpTransport", () => {
       test("accepts all three RFC 9110 HTTP-date forms", () => {
         const future = new Date(Date.now() + 30_000);
         for (const format of [imfFixdate, rfc850Date, asctimeDate]) {
-          const retryAfter = retryAfterOf(format(future));
-          assert(
-            retryAfter !== undefined && retryAfter > 0 && retryAfter <= 30,
-            `expected (0, 30] for ${format(future)}`,
-          );
+          assertEquals(retryAfterOf(format(future)), 30, `expected 30 for ${format(future)}`);
         }
       });
 
@@ -778,9 +787,7 @@ describe("HttpTransport", () => {
         assert(header.includes("Nov  6"));
 
         const retryAfter = retryAfterOf(header);
-        assert(retryAfter !== undefined);
-        const expected = (farFuture.getTime() - Date.now()) / 1000;
-        assert(Math.abs(retryAfter - expected) < 2, `expected ~${expected}, got ${retryAfter}`);
+        assertEquals(retryAfter, (farFuture.getTime() - Date.now()) / 1000);
       });
 
       test("rejects invalid weekday and month tokens", () => {
@@ -813,8 +820,7 @@ describe("HttpTransport", () => {
         // read the same two digits as a year in the previous century.
         const future = new Date(Date.UTC(currentYear + 49, 10, 6, 8, 49, 37));
         const futureRetry = retryAfterOf(rfc850Date(future));
-        assert(futureRetry !== undefined && futureRetry > 0, `expected a future delay for ${rfc850Date(future)}`);
-        assert(Math.abs(futureRetry - (future.getTime() - Date.now()) / 1000) < 2);
+        assertEquals(futureRetry, (future.getTime() - Date.now()) / 1000);
 
         // 51 years out: rolls back 100 years, so the very same two digits mean the past.
         const resolved = new Date(Date.UTC(currentYear - 49, 10, 6, 8, 49, 37));

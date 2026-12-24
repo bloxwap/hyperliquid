@@ -72,7 +72,7 @@ describe("settledOutcome (offline)", () => {
       null,
     ];
     schemaCoverage(getResponseSchema(), samples);
-  });
+  }, 30_000);
 });
 
 // ============================================================

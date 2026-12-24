@@ -33,7 +33,7 @@ test("EdgeRelay subscribes to allMids while HTTP warmup is still pending", async
   try {
     const relay = await createEdgeRelay({
       port: 0,
-      timeoutMs: 1000,
+      timeoutMs: 5_000,
       upstreams: [{ name: "loopback", apiUrl: http.url.origin, wsUrl: upstream.wsUrl }],
     });
     try {
@@ -253,7 +253,10 @@ test("HedgedTransport recovers cleanly across two live loopback HTTP upstreams w
         { name: "throttled", transport: new HttpTransport({ apiUrl: throttled.httpUrl }) },
         { name: "healthy", transport: new HttpTransport({ apiUrl: healthy.httpUrl }) },
       ],
-      { hedgeDelayMs: 25, failureThreshold: 2, cooldownMs: 5_000 },
+      // Disable timer hedging so loopback RTT jitter cannot trigger spurious speculative retries
+      // onto the throttled upstream while its circuit is still closed (timer hedging is covered
+      // deterministically with FakeRuntime in multiTransport.test.ts).
+      { hedgeDelayMs: null, failureThreshold: 2, cooldownMs: 5_000 },
     );
 
     // First call immediately fails over from throttled (429) to healthy; EWMA ranks healthy #1

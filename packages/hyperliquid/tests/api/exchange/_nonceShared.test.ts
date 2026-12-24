@@ -5,7 +5,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -66,12 +66,15 @@ test("two copies of the nonce module share issuance for one key", async () => {
     new URL("../../../src/api/exchange/_methods/_base/_nonce.ts", import.meta.url),
     "utf8",
   ).replace('from "../../../../transport/runtime.ts"', `from ${JSON.stringify(runtimeUrl)}`);
-  const dir = join(tmpdir(), `hl-nonce-copies-${process.pid}`);
-  mkdirSync(dir, { recursive: true });
+  const dir = mkdtempSync(join(tmpdir(), "hl-nonce-copies-"));
   const copyA = join(dir, "copy-a.ts");
   const copyB = join(dir, "copy-b.ts");
-  writeFileSync(copyA, source);
-  writeFileSync(copyB, source);
+
+  const state = (globalThis as Record<symbol, { duplicateWarned?: boolean } | undefined>)[
+    Symbol.for("@bloxwap/hyperliquid/nonce-state")
+  ];
+  const prevWarned = state?.duplicateWarned;
+  if (state) state.duplicateWarned = false;
 
   const warnings: string[] = [];
   const originalWarn = console.warn;
@@ -79,6 +82,9 @@ test("two copies of the nonce module share issuance for one key", async () => {
     warnings.push(args.map((part) => String(part)).join(" "));
   };
   try {
+    writeFileSync(copyA, source);
+    writeFileSync(copyB, source);
+
     const [a, b] = await Promise.all([
       import(pathToFileURL(copyA).href) as Promise<{ globalNonceManager: NonceManager }>,
       import(pathToFileURL(copyB).href) as Promise<{ globalNonceManager: NonceManager }>,
@@ -94,13 +100,13 @@ test("two copies of the nonce module share issuance for one key", async () => {
     } finally {
       Date.now = real;
     }
+
+    const duplicateWarnings = warnings.filter((line) => line.includes("More than one copy of this package"));
+    expect(duplicateWarnings.length).toBe(1);
+    expect(state?.duplicateWarned).toBe(true);
   } finally {
     console.warn = originalWarn;
+    if (state && prevWarned !== undefined) state.duplicateWarned = prevWarned;
+    rmSync(dir, { recursive: true, force: true });
   }
-  const duplicateWarnings = warnings.filter((line) => line.includes("More than one copy of this package"));
-  expect(duplicateWarnings.length).toBeLessThanOrEqual(1);
-  const state = (globalThis as Record<symbol, { duplicateWarned?: boolean } | undefined>)[
-    Symbol.for("@bloxwap/hyperliquid/nonce-state")
-  ];
-  expect(state?.duplicateWarned).toBe(true);
 });

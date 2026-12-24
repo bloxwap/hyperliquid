@@ -17,7 +17,8 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{oneshot, Notify};
+use std::time::Duration;
+use tokio::sync::{oneshot, watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 // ============================================================
@@ -1146,6 +1147,7 @@ async fn selected_dex_starts_when_registry_resolves_and_publishes_atomically() {
     struct GatedSelectedState {
         gated: bool,
         registry_rx: Option<oneshot::Receiver<Value>>,
+        registry_entered_tx: Option<oneshot::Sender<()>>,
         outcome_rx: Option<oneshot::Receiver<Value>>,
         selected_calls: Vec<String>,
         selected_notify: Arc<Notify>,
@@ -1176,6 +1178,9 @@ async fn selected_dex_starts_when_registry_resolves_and_publishes_atomically() {
             let (rx_opt, resp) = {
                 let mut st = self.state.lock();
                 if st.gated && req_type == "perpDexs" {
+                    if let Some(entered) = st.registry_entered_tx.take() {
+                        let _ = entered.send(());
+                    }
                     (st.registry_rx.take(), None)
                 } else if st.gated && req_type == "outcomeMeta" {
                     (st.outcome_rx.take(), None)
@@ -1207,6 +1212,7 @@ async fn selected_dex_starts_when_registry_resolves_and_publishes_atomically() {
     let state = Arc::new(Mutex::new(GatedSelectedState {
         gated: false,
         registry_rx: None,
+        registry_entered_tx: None,
         outcome_rx: None,
         selected_calls: Vec::new(),
         selected_notify: Arc::clone(&selected_notify),
@@ -1226,28 +1232,32 @@ async fn selected_dex_starts_when_registry_resolves_and_publishes_atomically() {
     assert_eq!(conv.get_asset_id("test:ABC"), Some(110_000));
 
     let (reg_tx, reg_rx) = oneshot::channel();
+    let (reg_entered_tx, reg_entered_rx) = oneshot::channel();
     let (out_tx, out_rx) = oneshot::channel();
     {
         let mut st = state.lock();
         st.selected_calls.clear();
         st.gated = true;
         st.registry_rx = Some(reg_rx);
+        st.registry_entered_tx = Some(reg_entered_tx);
         st.outcome_rx = Some(out_rx);
     }
 
     let c = Arc::clone(&conv);
     let reload_task = tokio::spawn(async move { c.reload().await });
-    tokio::task::yield_now().await;
+    // Wait deterministically until reload() has entered perpDexs and blocked on reg_rx.
+    reg_entered_rx.await.unwrap();
 
     // Selected DEX fetch must not start before registry resolves
     assert!(state.lock().selected_calls.is_empty());
 
     // Resolve registry with sparse index 2 while outcomeMeta is still blocked
+    let selected_notified = selected_notify.notified();
     reg_tx
         .send(json!([null, null, { "name": "test" }]))
         .unwrap();
     if state.lock().selected_calls.is_empty() {
-        selected_notify.notified().await;
+        selected_notified.await;
     }
     assert_eq!(state.lock().selected_calls, vec!["test"]);
 
@@ -1315,6 +1325,7 @@ struct BulkBackendState {
     default_metas: Vec<Value>,
     failure: Option<String>,
     gate: Option<oneshot::Receiver<Value>>,
+    gate_entered: Option<oneshot::Sender<()>>,
     calls: Vec<(String, Option<String>)>,
 }
 
@@ -1351,6 +1362,9 @@ impl RequestTransport for BulkBackendTransport {
                 if let Some(msg) = st.failure.clone() {
                     (None, None, Some(msg))
                 } else if let Some(rx) = st.gate.take() {
+                    if let Some(entered) = st.gate_entered.take() {
+                        let _ = entered.send(());
+                    }
                     (None, Some(rx), None)
                 } else {
                     (Some(st.all_metas.clone()), None, None)
@@ -1420,6 +1434,7 @@ fn make_bulk_backend(
         default_metas: all_metas,
         failure: None,
         gate: None,
+        gate_entered: None,
         calls: Vec::new(),
     }));
     let transport = Arc::new(BulkBackendTransport {
@@ -1481,7 +1496,7 @@ async fn bulk_loading_sparse_registry_indices_and_scale() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bulk_reloads_dedup_atomic_publish_and_validation_failures() {
     let registry = json!([null, { "name": "foo" }, null, { "name": "" }, { "name": "bar" }]);
     let metas = vec![
@@ -1500,14 +1515,20 @@ async fn bulk_reloads_dedup_atomic_publish_and_validation_failures() {
 
     // Gate the next allPerpMetas fetch
     let (tx, rx) = oneshot::channel();
-    state.lock().gate = Some(rx);
+    let (entered_tx, entered_rx) = oneshot::channel();
+    {
+        let mut st = state.lock();
+        st.gate = Some(rx);
+        st.gate_entered = Some(entered_tx);
+    }
 
     let c1 = Arc::clone(&conv);
     let c2 = Arc::clone(&conv);
     let t1 = tokio::spawn(async move { c1.reload().await });
-    tokio::task::yield_now().await;
+    entered_rx.await.unwrap();
     let t2 = tokio::spawn(async move { c2.reload().await });
-    tokio::task::yield_now().await;
+    // Under start_paused=true, a 1ms virtual sleep drains t2 until it joins t1's in-flight reload.
+    tokio::time::sleep(Duration::from_millis(1)).await;
 
     // Readers still observe the previous snapshot mid-reload
     assert_eq!(conv.get_asset_id("BTC"), Some(0));
@@ -1628,7 +1649,8 @@ async fn selected_and_no_dex_modes_retain_narrow_requests() {
 struct CountingTransport {
     counts: Mutex<HashMap<String, usize>>,
     fail_next_meta: Mutex<bool>,
-    gate: Mutex<Option<Arc<Notify>>>,
+    gate: Mutex<Option<watch::Receiver<bool>>>,
+    meta_entered: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 #[async_trait]
@@ -1644,7 +1666,7 @@ impl RequestTransport for CountingTransport {
         _cancel: Option<CancellationToken>,
     ) -> Result<Value> {
         let req_type = payload["type"].as_str().unwrap().to_owned();
-        let (should_fail, notify) = {
+        let (should_fail, gate_rx) = {
             let mut counts = self.counts.lock();
             *counts.entry(req_type.clone()).or_insert(0) += 1;
             let fail = if req_type == "meta" {
@@ -1658,16 +1680,19 @@ impl RequestTransport for CountingTransport {
             } else {
                 false
             };
-            let n = if req_type == "meta" {
+            let g = if req_type == "meta" {
+                if let Some(entered) = self.meta_entered.lock().take() {
+                    let _ = entered.send(());
+                }
                 self.gate.lock().clone()
             } else {
                 None
             };
-            (fail, n)
+            (fail, g)
         };
 
-        if let Some(n) = notify {
-            n.notified().await;
+        if let Some(mut rx) = gate_rx {
+            let _ = rx.wait_for(|&v| v).await;
         }
         if should_fail {
             return Err(HyperliquidError::transport("simulated transport failure"));
@@ -1682,12 +1707,13 @@ impl RequestTransport for CountingTransport {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reload_dedup_sequential_and_error_recovery() {
     let transport = Arc::new(CountingTransport {
         counts: Mutex::new(HashMap::new()),
         fail_next_meta: Mutex::new(false),
         gate: Mutex::new(None),
+        meta_entered: Mutex::new(None),
     });
 
     // Uninitialized new() is empty until reload()
@@ -1698,20 +1724,24 @@ async fn reload_dedup_sequential_and_error_recovery() {
 
     // Concurrent reload() calls share a single in-flight round
     let conv = Arc::new(fresh);
-    let gate = Arc::new(Notify::new());
-    *transport.gate.lock() = Some(Arc::clone(&gate));
+    let (gate_tx, gate_rx) = watch::channel(false);
+    let (entered_tx, entered_rx) = oneshot::channel();
+    *transport.gate.lock() = Some(gate_rx);
+    *transport.meta_entered.lock() = Some(entered_tx);
 
     let c1 = Arc::clone(&conv);
     let c2 = Arc::clone(&conv);
     let c3 = Arc::clone(&conv);
     let h1 = tokio::spawn(async move { c1.reload().await });
-    tokio::task::yield_now().await;
+    // Wait deterministically until h1 has started the in-flight reload and blocked on gate_rx.
+    entered_rx.await.unwrap();
     let h2 = tokio::spawn(async move { c2.reload().await });
     let h3 = tokio::spawn(async move { c3.reload().await });
-    tokio::task::yield_now().await;
+    // Under start_paused=true, a 1ms virtual sleep drains h2 and h3 until they join h1's watch.
+    tokio::time::sleep(Duration::from_millis(1)).await;
 
     *transport.gate.lock() = None;
-    gate.notify_waiters();
+    let _ = gate_tx.send(true);
     h1.await.unwrap().unwrap();
     h2.await.unwrap().unwrap();
     h3.await.unwrap().unwrap();
