@@ -522,7 +522,8 @@ how tests exercise timeouts, retries, and reconnects deterministically and in is
 
 - `HttpTransport` accepts `fetch`.
 - `WebSocketTransport` (and `ReconnectingWebSocket`) accept `webSocketFactory`.
-- Both, plus `WebSocketQuota` and `InfoCacheTransport`, accept `runtime`: any subset of `now`, `monotonicNow`,
+- Both, plus `WebSocketQuota`, `InfoCacheTransport`, `HedgedTransport`, `MultiWebSocketTransport`, and
+  `TokenBucketRateLimiter`, accept `runtime`: any subset of `now`, `monotonicNow`,
   `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, and `random`. Omitted members fall back to the
   platform, and the result is resolved once at construction, not per request.
 

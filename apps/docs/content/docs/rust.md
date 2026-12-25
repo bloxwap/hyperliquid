@@ -25,7 +25,7 @@ bloxwap-hyperliquid = "0.15"
 tokio = { version = "1", features = ["full"] }
 ```
 
-Library-only consumers can set `default-features = false` on `bloxwap-hyperliquid` to omit the `cli` feature (`clap` and `tokio/signal`).
+Library-only consumers can set `default-features = false` on `bloxwap-hyperliquid` to omit the `cli` feature (`clap`, `tokio/rt-multi-thread`, `tokio/net`, and `tokio/signal`).
 
 The Rust library target is named `hyperliquid`, so import symbols directly from `hyperliquid::*`:
 

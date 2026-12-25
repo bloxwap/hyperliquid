@@ -640,7 +640,7 @@ viem's pure-JS `privateKeyToAccount` on Linux x64, WASM secp256k1 already cut pe
 on Node 24 and from ~155 µs to ~102 µs on Bun 1.4. The one-time backend initialization runs in the background from
 construction, so call `await exchange.warmup()` at start-up if the very first order is latency-sensitive.
 
-- **Where WASM loads.** The embedded libsecp256k1 0.6.0 module is base64-encoded inside the SDK (adding ~0.3 MB to the
+- **Where WASM loads.** The embedded libsecp256k1 0.6.0 module is base64-encoded inside the SDK (adding ~0.18 MB to the
   installed package) and instantiated from bytes, so it runs in Node, Bun, Deno, modern browsers, and Workers anywhere
   WebAssembly SIMD and `WebAssembly.instantiate` are allowed (in browsers with a strict CSP, that requires
   `wasm-unsafe-eval`). Where WebAssembly or SIMD is unavailable, the SDK falls back to optional `tiny-secp256k1`

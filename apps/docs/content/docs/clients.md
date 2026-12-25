@@ -467,7 +467,8 @@ names still work but are deprecated and will be removed in v1.0:
 
 The aliases exist both on `ExchangeClient` and as raw functions in `@bloxwap/hyperliquid/api/exchange`, and produce
 the exact same wire actions as the deprecated names. `agentEnableDexAbstraction` and `userDexAbstraction` are likewise
-deprecated in favor of `agentSetAbstraction` and `userSetAbstraction`.
+deprecated in favor of `agentSetAbstraction` and `userSetAbstraction`. On `InfoClient` (and `@bloxwap/hyperliquid/api/info`),
+`perpDexs` and `subAccounts2` are deprecated aliases for `perpDexes` and `subAccountsV2` and will also be removed in v1.0.
 
 ### Pre-signed payloads (sign now, submit later)
 

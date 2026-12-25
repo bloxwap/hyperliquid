@@ -112,7 +112,11 @@ import { l2Book } from "@bloxwap/hyperliquid/api/info/l2Book";
 
 Canonical builders are available at `@bloxwap/hyperliquid/actions/<method>` (for example `buildOrder` from
 `actions/order`). Import execution stages separately from `actions/execution` when you need only a few builders.
-The `actions` barrel contains every builder and the optional order batcher.
+The `actions` barrel re-exports every builder, `actions/execution`, and the optional order batcher; because
+`actions/execution` depends on signing, bundling `@bloxwap/hyperliquid/actions` without code splitting pulls in the
+signing core and the ~176 KB embedded libsecp256k1 WASM module (the same applies to unsplit single-file bundles of
+`@bloxwap/hyperliquid/signing` or `@bloxwap/hyperliquid/api/exchange/*`). Prefer individual `actions/<method>` imports
+when you only construct payloads.
 
 Underscore-prefixed paths such as `api/info/_base` are private and are not exported; everything a caller needs is
 reachable through the paths above.
