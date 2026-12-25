@@ -233,7 +233,7 @@ impl ExchangeConfig {
     }
 
     #[inline]
-    pub(crate) fn nonce_manager_ref(&self) -> &NonceManager {
+    fn nonce_manager_ref(&self) -> &NonceManager {
         match &self.nonce_manager {
             Some(nm) => nm.as_ref(),
             None => NonceManager::global(),
@@ -248,7 +248,7 @@ impl ExchangeConfig {
     }
 
     /// Resolve and validate `signatureChainId` (from config override or leader wallet).
-    pub(crate) fn resolve_signature_chain_id(&self) -> Result<String> {
+    fn resolve_signature_chain_id(&self) -> Result<String> {
         let raw = match &self.signature_chain_id {
             Some(cid) => cid.as_str(),
             None => self.signer.leader()?.chain_id(),

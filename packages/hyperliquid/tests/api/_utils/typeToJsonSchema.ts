@@ -27,6 +27,12 @@
  * @module
  */
 
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type Config, createGenerator } from "ts-json-schema-generator";
 import ts from "typescript";
 import type { JsonSchema } from "./schemaCoverage.ts";
@@ -68,6 +74,82 @@ const generatorConfig: Config = {
 let cachedHost: ts.CompilerHost | undefined;
 let lastProgram: ts.Program | undefined;
 const schemaCache = new Map<string, JsonSchema>();
+
+// ============================================================
+// Cross-Worker Disk Schema Cache
+// ============================================================
+
+const DISK_CACHE_VERSION = 1;
+const DISK_CACHE_DIR = join(tmpdir(), "hyperliquid-schema-cache");
+const SELF_PATH = fileURLToPath(import.meta.url);
+const GENERATOR_VERSION: string = (
+  createRequire(import.meta.url)("ts-json-schema-generator/package.json") as { version: string }
+).version;
+const CONFIG_HASH = createHash("sha256")
+  .update(
+    JSON.stringify({
+      version: DISK_CACHE_VERSION,
+      tsVersion: ts.version,
+      generatorVersion: GENERATOR_VERSION,
+      compilerOptions,
+      generatorConfig,
+    }),
+  )
+  .digest("hex");
+
+interface DiskCacheEntry {
+  configHash: string;
+  deps: [filePath: string, size: number, mtimeMs: number][];
+  schema: JsonSchema;
+}
+
+function getDiskCachePath(normalizedPath: string, typeName: string): string {
+  const key = createHash("sha256").update(`${normalizedPath}\0${typeName}`).digest("hex");
+  return join(DISK_CACHE_DIR, `${key}.json`);
+}
+
+function readDiskCache(cachePath: string): JsonSchema | undefined {
+  try {
+    const raw = readFileSync(cachePath, "utf8");
+    const entry = JSON.parse(raw) as Partial<DiskCacheEntry>;
+    if (entry.configHash !== CONFIG_HASH || !Array.isArray(entry.deps) || entry.deps.length === 0 || !entry.schema) {
+      return undefined;
+    }
+    for (const [depPath, expectedSize, expectedMtimeMs] of entry.deps) {
+      const st = statSync(depPath);
+      if (st.size !== expectedSize || st.mtimeMs !== expectedMtimeMs) {
+        return undefined;
+      }
+    }
+    return entry.schema;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeDiskCache(cachePath: string, tsProgram: ts.Program, schema: JsonSchema): void {
+  const tmpPath = `${cachePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    const deps: DiskCacheEntry["deps"] = [];
+    const selfStat = statSync(SELF_PATH);
+    deps.push([SELF_PATH, selfStat.size, selfStat.mtimeMs]);
+    for (const sf of tsProgram.getSourceFiles()) {
+      if (tsProgram.isSourceFileDefaultLibrary(sf)) continue;
+      const st = statSync(sf.fileName);
+      deps.push([sf.fileName, st.size, st.mtimeMs]);
+    }
+    mkdirSync(DISK_CACHE_DIR, { recursive: true });
+    const entry: DiskCacheEntry = { configHash: CONFIG_HASH, deps, schema };
+    writeFileSync(tmpPath, JSON.stringify(entry), "utf8");
+    renameSync(tmpPath, cachePath);
+  } catch {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
 
 /**
  * Returns a shared `ts.CompilerHost` that memoizes parsed `SourceFile`s and filesystem probes
@@ -154,12 +236,20 @@ export function typeToJsonSchema(filePath: string, typeName: string): JsonSchema
   const cached = schemaCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
+  const diskCachePath = getDiskCachePath(normalizedPath, typeName);
+  const diskCached = readDiskCache(diskCachePath);
+  if (diskCached !== undefined) {
+    schemaCache.set(cacheKey, diskCached);
+    return diskCached;
+  }
+
   const tsProgram = ts.createProgram([normalizedPath], compilerOptions, getCompilerHost(), lastProgram);
   lastProgram = tsProgram;
   const schemaGen = createGenerator({ ...generatorConfig, tsProgram });
   const rawTypeSchema = schemaGen.createSchema(typeName);
   const normalized = normalizeSchema(rawTypeSchema as Record<string, unknown>);
   schemaCache.set(cacheKey, normalized);
+  writeDiskCache(diskCachePath, tsProgram, normalized);
   return normalized;
 }
 

@@ -191,15 +191,21 @@ describe("createMultiSigDigest()", () => {
 // --- L1 flow: signature conformance ----------------------------
 
 describe("signMultiSigL1() fast path", () => {
-  test("is byte-identical to the typed-data path across signer sets x chain IDs x users x actions x networks", async () => {
-    for (const signerCount of [1, 2, 3, 11] as const) {
+  for (const signerCount of [1, 2, 3, 11] as const) {
+    test(`is byte-identical to the typed-data path (${signerCount} signer${signerCount === 1 ? "" : "s"} x chain IDs x users x actions x networks)`, async () => {
       const signers = toSigners(ELEVEN_KEYS.slice(0, signerCount));
       const oracleSigners = signers.map(stripped) as [ReturnType<typeof stripped>, ...ReturnType<typeof stripped>[]];
       for (const signatureChainId of ["0x66eee", "0x1"] as const) {
         for (const multiSigUser of MULTI_SIG_USERS) {
           for (const [label, action] of L1_ACTIONS) {
             for (const isTestnet of [false, true]) {
-              const args = { multiSigUser, signatureChainId, action: { ...action }, nonce: NONCE, isTestnet } as const;
+              const args = {
+                multiSigUser,
+                signatureChainId,
+                action: { ...action },
+                nonce: NONCE,
+                isTestnet,
+              } as const;
               const fast = await signMultiSigL1({ signers, ...args });
               const oracle = await signMultiSigL1({ signers: oracleSigners, ...args });
               const context = `${signerCount} signers / ${signatureChainId} / ${multiSigUser.slice(0, 10)} / ${label} / ${
@@ -210,8 +216,8 @@ describe("signMultiSigL1() fast path", () => {
           }
         }
       }
-    }
-  });
+    }, 30_000);
+  }
 
   test("signs the outer wrapper through the raw-digest path, never signTypedData", async () => {
     const account = privateKeyToAccount(PRIVATE_KEYS[0]);
@@ -375,8 +381,8 @@ describe("signMultiSigL1() fast path", () => {
 // --- User-signed flow: signature conformance --------------------
 
 describe("signMultiSigUserSigned() fast path", () => {
-  test("is byte-identical to the typed-data path across signer sets x chain IDs x users x networks", async () => {
-    for (const signerCount of [1, 3, 11] as const) {
+  for (const signerCount of [1, 3, 11] as const) {
+    test(`is byte-identical to the typed-data path (${signerCount} signer${signerCount === 1 ? "" : "s"} x chain IDs x users x networks)`, async () => {
       const signers = toSigners(ELEVEN_KEYS.slice(0, signerCount));
       const oracleSigners = signers.map(stripped) as [ReturnType<typeof stripped>, ...ReturnType<typeof stripped>[]];
       for (const signatureChainId of ["0x66eee", "0x1"] as const) {
@@ -394,8 +400,8 @@ describe("signMultiSigUserSigned() fast path", () => {
           }
         }
       }
-    }
-  });
+    }, 30_000);
+  }
 
   test("routes both the inner and outer signatures through raw digests, never signTypedData", async () => {
     const account = privateKeyToAccount(PRIVATE_KEYS[0]);

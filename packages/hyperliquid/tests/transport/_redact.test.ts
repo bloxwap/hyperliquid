@@ -223,4 +223,39 @@ describe("redactSignature", () => {
     const error = new HttpRequestError({ detail: "x", request: payload });
     assertEquals(error.request, "[Unserializable]");
   });
+
+  test("throwing getters, throwing toJSON getters, and throwing Proxy ownKeys never crash redaction", () => {
+    const throwingGetter = {
+      get x() {
+        throw new Error("getter exploded");
+      },
+      signature: SIGNATURE,
+    };
+    const redactedGetter = redactSignature(throwingGetter) as Record<string, unknown>;
+    assertEquals(redactedGetter, { x: "[Unserializable]", signature: "0x<redacted>" });
+    const err1 = new HttpRequestError({ detail: "x", request: throwingGetter });
+    assertEquals(err1.request, { x: "[Unserializable]", signature: "0x<redacted>" });
+
+    const throwingToJsonGetter = {
+      get toJSON() {
+        throw new Error("toJSON getter exploded");
+      },
+      signature: SIGNATURE,
+    };
+    assertEquals(redactSignature(throwingToJsonGetter) as unknown, "[Unserializable]");
+    const err2 = new HttpRequestError({ detail: "x", request: throwingToJsonGetter });
+    assertEquals(err2.request, "[Unserializable]");
+
+    const throwingProxy = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error("ownKeys exploded");
+        },
+      },
+    );
+    assertEquals(redactSignature(throwingProxy) as unknown, "[Unserializable]");
+    const err3 = new HttpRequestError({ detail: "x", request: throwingProxy });
+    assertEquals(err3.request, "[Unserializable]");
+  });
 });

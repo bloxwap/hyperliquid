@@ -101,12 +101,12 @@ values, and mirrors Python exactly.
 A signed order carries `a: number`, not a symbol. Hyperliquid assigns asset IDs across four disjoint ranges, each driven
 by a different info endpoint:
 
-| Market type               | Asset ID                                  | Driven by                      |
-| ------------------------- | ----------------------------------------- | ------------------------------ |
-| Perpetuals                | `0, 1, 2, …`                              | `meta().universe`              |
-| Spot markets              | `10000 + market.index`                    | `spotMeta()`                   |
-| Builder DEX (HIP-3 perps) | `100000 + dexIndex * 10000 + asset.index` | `perpDexs()` + `meta({ dex })` |
-| Outcome markets           | `100000000 + outcomeId * 10 + sideIndex`  | `outcomeMeta()`                |
+| Market type               | Asset ID                                  | Driven by                       |
+| ------------------------- | ----------------------------------------- | ------------------------------- |
+| Perpetuals                | `0, 1, 2, …`                              | `meta().universe`               |
+| Spot markets              | `10000 + market.index`                    | `spotMeta()`                    |
+| Builder DEX (HIP-3 perps) | `100000 + dexIndex * 10000 + asset.index` | `perpDexes()` + `meta({ dex })` |
+| Outcome markets           | `100000000 + outcomeId * 10 + sideIndex`  | `outcomeMeta()`                 |
 
 For reliability, prefer fetching these mappings at runtime over hardcoding them. Use `SymbolConverter` to do that — it
 fetches the metadata once and exposes the lookups as plain methods.

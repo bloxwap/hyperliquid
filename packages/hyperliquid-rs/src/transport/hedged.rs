@@ -250,6 +250,27 @@ impl HedgedTransport {
                 "HedgedTransport requires at least one upstream",
             ));
         }
+        if !options.ewma_alpha.is_finite() || options.ewma_alpha <= 0.0 || options.ewma_alpha > 1.0
+        {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: ewma_alpha must be a finite number in (0, 1]",
+            ));
+        }
+        if !options.hedge_factor.is_finite() || options.hedge_factor <= 0.0 {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: hedge_factor must be a positive finite number",
+            ));
+        }
+        if options.failure_threshold == 0 {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: failure_threshold must be at least 1",
+            ));
+        }
+        if options.min_hedge_delay_ms > options.max_hedge_delay_ms {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: min_hedge_delay_ms must not exceed max_hedge_delay_ms",
+            ));
+        }
 
         let is_testnet = upstreams[0].transport.is_testnet();
         let mut entries = Vec::with_capacity(upstreams.len());
@@ -824,6 +845,7 @@ fn is_duplicate_nonce_response(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::runtime::FakeRuntime;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -833,6 +855,7 @@ mod tests {
         fail: AtomicBool,
         response: Value,
         aborted: AtomicBool,
+        runtime: Option<Arc<FakeRuntime>>,
     }
 
     #[async_trait]
@@ -847,17 +870,39 @@ mod tests {
             _payload: &Value,
             cancel: Option<CancellationToken>,
         ) -> Result<Value> {
+            struct AbortObserver<'a> {
+                tok: CancellationToken,
+                aborted: &'a AtomicBool,
+            }
+            impl Drop for AbortObserver<'_> {
+                fn drop(&mut self) {
+                    if self.tok.is_cancelled() {
+                        self.aborted.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
             if self.delay_ms > 0 {
                 if let Some(tok) = cancel {
+                    let _observer = AbortObserver {
+                        tok: tok.clone(),
+                        aborted: &self.aborted,
+                    };
                     tokio::select! {
                         _ = tok.cancelled() => {
                             self.aborted.store(true, Ordering::SeqCst);
                             return Err(HyperliquidError::transport("Request aborted"));
                         }
-                        _ = tokio::time::sleep(Duration::from_millis(self.delay_ms)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(self.delay_ms)) => {
+                            if let Some(ref rt) = self.runtime {
+                                rt.advance_ms(self.delay_ms as f64);
+                            }
+                        }
                     }
                 } else {
                     tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+                    if let Some(ref rt) = self.runtime {
+                        rt.advance_ms(self.delay_ms as f64);
+                    }
                 }
             }
             if self.fail.load(Ordering::SeqCst) {
@@ -880,6 +925,7 @@ mod tests {
             fail: AtomicBool::new(false),
             response: json!({}),
             aborted: AtomicBool::new(false),
+            runtime: None,
         });
         let test = Arc::new(ScriptedTransport {
             is_testnet: true,
@@ -887,6 +933,7 @@ mod tests {
             fail: AtomicBool::new(false),
             response: json!({}),
             aborted: AtomicBool::new(false),
+            runtime: None,
         });
         assert!(matches!(
             HedgedTransport::new(
@@ -910,14 +957,16 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hedges_slow_primary_and_aborts_loser() {
+        let rt = Arc::new(FakeRuntime::default());
         let slow = Arc::new(ScriptedTransport {
             is_testnet: false,
             delay_ms: 150,
             fail: AtomicBool::new(false),
             response: json!({ "from": "slow" }),
             aborted: AtomicBool::new(false),
+            runtime: Some(rt.clone()),
         });
         let fast = Arc::new(ScriptedTransport {
             is_testnet: false,
@@ -925,6 +974,7 @@ mod tests {
             fail: AtomicBool::new(false),
             response: json!({ "from": "fast" }),
             aborted: AtomicBool::new(false),
+            runtime: Some(rt.clone()),
         });
 
         let hedged = HedgedTransport::new(
@@ -943,6 +993,7 @@ mod tests {
                 },
             ],
             HedgedTransportOptions {
+                runtime: Some(rt.clone()),
                 hedge_delay: HedgeDelay::Fixed(15),
                 ..Default::default()
             },
@@ -954,6 +1005,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res, json!({ "from": "fast" }));
+        tokio::task::yield_now().await;
+        assert!(slow.aborted.load(Ordering::SeqCst), "expected slow primary arm to be aborted");
 
         let stats = hedged.stats();
         assert_eq!(stats[1].hedges_triggered, 1);
@@ -961,14 +1014,16 @@ mod tests {
         assert!(stats[1].ewma_ms.is_some());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn exchange_race_holds_duplicate_nonce_until_winner_arrives() {
+        let rt = Arc::new(FakeRuntime::default());
         let dup_arm = Arc::new(ScriptedTransport {
             is_testnet: false,
             delay_ms: 5,
             fail: AtomicBool::new(false),
             response: json!({ "status": "err", "response": "Duplicate nonce already used" }),
             aborted: AtomicBool::new(false),
+            runtime: Some(rt.clone()),
         });
         let win_arm = Arc::new(ScriptedTransport {
             is_testnet: false,
@@ -976,6 +1031,7 @@ mod tests {
             fail: AtomicBool::new(false),
             response: json!({ "status": "ok", "response": { "type": "order" } }),
             aborted: AtomicBool::new(false),
+            runtime: Some(rt.clone()),
         });
 
         let hedged = HedgedTransport::new(
@@ -994,6 +1050,7 @@ mod tests {
                 },
             ],
             HedgedTransportOptions {
+                runtime: Some(rt.clone()),
                 exchange_policy: ExchangePolicy::Race,
                 max_hedges: 1,
                 ..Default::default()
@@ -1008,14 +1065,16 @@ mod tests {
         assert_eq!(res["status"], json!("ok"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn circuit_breaker_opens_after_threshold_and_fails_over() {
+        let rt = Arc::new(FakeRuntime::default());
         let primary = Arc::new(ScriptedTransport {
             is_testnet: false,
             delay_ms: 0,
             fail: AtomicBool::new(false),
             response: json!({ "from": "primary" }),
             aborted: AtomicBool::new(false),
+            runtime: Some(rt.clone()),
         });
         let backup = Arc::new(ScriptedTransport {
             is_testnet: false,
@@ -1023,6 +1082,7 @@ mod tests {
             fail: AtomicBool::new(false),
             response: json!({ "from": "backup" }),
             aborted: AtomicBool::new(false),
+            runtime: Some(rt.clone()),
         });
 
         let hedged = HedgedTransport::new(
@@ -1041,6 +1101,7 @@ mod tests {
                 },
             ],
             HedgedTransportOptions {
+                runtime: Some(rt.clone()),
                 hedge_delay: HedgeDelay::Disabled,
                 failure_threshold: 2,
                 cooldown_ms: 5_000,

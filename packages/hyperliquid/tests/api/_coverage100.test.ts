@@ -12,12 +12,14 @@ import { Decimal } from "../../src/api/_schemas.ts";
 import { reserveDispatch } from "../../src/api/exchange/_methods/_base/_dispatch.ts";
 import { executeWithShell } from "../../src/api/exchange/_methods/_base/_shell.ts";
 import { assertExpiresAfterTimestamp } from "../../src/api/exchange/_methods/_base/_timestamp.ts";
+import { configWallet } from "../../src/api/exchange/_methods/_base/_wallet.ts";
 import { executeL1Action } from "../../src/api/exchange/_methods/_base/execute.ts";
 import { ExchangeClient } from "../../src/api/exchange/client.ts";
 import { ON_TRACKED_UNSUBSCRIBE } from "../../src/api/subscription/_methods/_base/_identity.ts";
 import { SubscriptionTracker } from "../../src/api/subscription/_methods/_base/_tracking.ts";
 import { fastAssetCtxs } from "../../src/api/subscription/_methods/fastAssetCtxs.ts";
 import { createFastLocalWallet } from "../../src/signing/_fastWallet.ts";
+import { preloadPrivateKeyWallet } from "../../src/signing/_privateKeyWallet.ts";
 import type { IRequestTransport, ISubscriptionTransport } from "../../src/transport/mod.ts";
 import { FormatError, floatToWire } from "../../src/utils/_format.ts";
 import { SymbolConverter } from "../../src/utils/_symbolConverter.ts";
@@ -298,24 +300,33 @@ describe("api/exchange/client coverage", () => {
     const zeroKey = `0x${"00".repeat(32)}` as const;
     const client = new ExchangeClient({ transport, wallet: zeroKey });
     expect(client).toBeInstanceOf(ExchangeClient);
-    // Wait for background preload rejection microtask so the `.catch(() => {})` handler executes.
-    await new Promise((r) => setTimeout(r, 20));
+    // Await the memoized preload promise directly so the constructor's `.catch(() => {})` handler settles deterministically.
+    await expect(preloadPrivateKeyWallet(configWallet(client.config))).rejects.toThrow("secp256k1 scalar range");
   });
 });
 
+let dupNonceModuleCounter = 0;
+
 describe("api/exchange/_methods/_base/_nonce duplicate realm warning coverage", () => {
   test("loading a second module instance triggers the one-time duplicate-package warning", async () => {
+    const state = (globalThis as Record<symbol, { duplicateWarned?: boolean } | undefined>)[
+      Symbol.for("@bloxwap/hyperliquid/nonce-state")
+    ];
+    const prevWarned = state?.duplicateWarned;
+    if (state) state.duplicateWarned = false;
+
     const warnings: string[] = [];
     const origWarn = console.warn;
     console.warn = (...args: unknown[]) => {
       warnings.push(args.map(String).join(" "));
     };
     try {
-      const dupSpec = "../../src/api/exchange/_methods/_base/_nonce.ts?cov-dup=1";
+      const dupSpec = `../../src/api/exchange/_methods/_base/_nonce.ts?cov-dup=${++dupNonceModuleCounter}`;
       const dup = (await import(dupSpec)) as typeof import("../../src/api/exchange/_methods/_base/_nonce.ts");
       expect(typeof dup.globalNonceManager.getNonce).toBe("function");
     } finally {
       console.warn = origWarn;
+      if (state && prevWarned !== undefined) state.duplicateWarned = prevWarned;
     }
     expect(warnings.some((w) => w.includes("More than one copy of this package"))).toBe(true);
   });

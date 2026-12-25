@@ -5,15 +5,10 @@
 
 import * as v from "valibot";
 import { HyperliquidError, parse } from "../../../../_base.ts";
-import {
-  getWalletChainId,
-  signL1Action,
-  signMultiSigL1,
-  signMultiSigUserSigned,
-  signUserSignedAction,
-} from "../../../../signing/mod.ts";
-import { signL1ActionSync } from "../../../../signing/_l1.ts";
-import { userSignedPrimaryType } from "../../../../signing/_userSigned.ts";
+import { signL1Action, signL1ActionSync } from "../../../../signing/_l1.ts";
+import { signMultiSigL1, signMultiSigUserSigned } from "../../../../signing/_multiSig.ts";
+import { getWalletChainId } from "../../../../signing/_privateKeyWallet.ts";
+import { signUserSignedAction, userSignedPrimaryType } from "../../../../signing/_userSigned.ts";
 import { isValidatedWireAction, registerValidatedWireAction } from "../../../../transport/_wire.ts";
 import { Address, Hex, UnsignedInteger } from "../../../_schemas.ts";
 import type { ExchangeConfig } from "./_config.ts";

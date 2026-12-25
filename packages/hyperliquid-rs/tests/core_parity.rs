@@ -32,10 +32,25 @@ use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 const USER: &str = "0x1111111111111111111111111111111111111111";
+
+/// Advances virtual time in 1ms steps (under `start_paused = true`) until `cond()` becomes true,
+/// draining every ready spawned task on each step without real-time sleep races.
+async fn wait_until<F>(max_ms: u64, mut cond: F)
+where
+    F: FnMut() -> bool,
+{
+    for _ in 0..max_ms {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(cond(), "condition not satisfied within {max_ms}ms");
+}
 
 // =============================================================================
 // Shared Test Helpers & Mock Transports
@@ -479,7 +494,7 @@ async fn metrics_samples_event_race_and_gossip_priority_monitor() {
 // 3. Routing: FreshInfoTransport
 // =============================================================================
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
     let query = json!({ "type": "l2Book", "coin": "BTC" });
 
@@ -616,12 +631,15 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
     // Abort and timeout cancel hung arms.
     let canceled = Arc::new(AtomicUsize::new(0));
     let canceled_c = Arc::clone(&canceled);
+    let (entered_tx, mut entered_rx) = watch::channel(false);
     let hung = FreshInfoTransport::new(
         vec![ReadProvider::new(
             "hung",
             MockRequestTransport::async_fn(false, move |_, cancel| {
                 let c = Arc::clone(&canceled_c);
+                let entered_tx = entered_tx.clone();
                 async move {
+                    let _ = entered_tx.send(true);
                     if let Some(tok) = cancel {
                         tok.cancelled().await;
                         c.fetch_add(1, Ordering::SeqCst);
@@ -633,7 +651,7 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
             }),
         )],
         FreshInfoOptions {
-            timeout_ms: 15,
+            timeout_ms: 5_000,
             ..Default::default()
         },
     )
@@ -645,7 +663,7 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
         let q = json!({ "type": "l2Book", "coin": "BTC" });
         hung.request(Endpoint::Info, &q, Some(tok_child)).await
     });
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    let _ = entered_rx.wait_for(|&v| v).await;
     tok.cancel();
     assert!(pending.await.unwrap().is_err());
 
@@ -674,7 +692,10 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
     .unwrap();
     let timeout_err = hung2.request(Endpoint::Info, &query, None).await.unwrap_err();
     assert!(timeout_err.to_string().contains("timed out"));
-    tokio::task::yield_now().await;
+    wait_until(10, || {
+        canceled.load(Ordering::SeqCst) == 1 && canceled2.load(Ordering::SeqCst) == 1
+    })
+    .await;
     assert_eq!(canceled.load(Ordering::SeqCst), 1);
     assert_eq!(canceled2.load(Ordering::SeqCst), 1);
 
@@ -712,11 +733,12 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
     .unwrap();
     let win = hedged.request(Endpoint::Info, &query, None).await.unwrap();
     assert_eq!(win["coin"], "BTC");
-    tokio::task::yield_now().await;
+    wait_until(10, || aborted_primary.load(Ordering::SeqCst) == 1).await;
     assert_eq!(aborted_primary.load(Ordering::SeqCst), 1);
 
     // 3e. Selected response expires during selection window.
     let rt_exp = Arc::new(FakeRuntime::new(1000));
+    let (hung_entered_tx, mut hung_entered_rx) = watch::channel(false);
     let delayed = Arc::new(
         FreshInfoTransport::new(
             vec![
@@ -726,11 +748,15 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
                 ),
                 ReadProvider::new(
                     "hung",
-                    MockRequestTransport::async_fn(false, |_, cancel| async move {
-                        if let Some(tok) = cancel {
-                            tok.cancelled().await;
+                    MockRequestTransport::async_fn(false, move |_, cancel| {
+                        let hung_entered_tx = hung_entered_tx.clone();
+                        async move {
+                            let _ = hung_entered_tx.send(true);
+                            if let Some(tok) = cancel {
+                                tok.cancelled().await;
+                            }
+                            Err(HyperliquidError::transport("aborted"))
                         }
-                        Err(HyperliquidError::transport("aborted"))
                     }),
                 ),
             ],
@@ -750,6 +776,8 @@ async fn fresh_info_transport_ranking_watermarks_failover_probing_and_abort() {
             .request(Endpoint::Info, &json!({ "type": "exchangeStatus" }), None)
             .await
     });
+    let _ = hung_entered_rx.wait_for(|&v| v).await;
+    // Virtual time advances 5ms (strictly inside the 25ms selection window) after fast has settled.
     tokio::time::sleep(Duration::from_millis(5)).await;
     rt_exp.set_wall_ms(2000);
     let exp_err = req_task.await.unwrap().unwrap_err();
@@ -1080,7 +1108,7 @@ async fn node_book_feed_continuity_ndjson_and_node_transport_allowlist_fallback(
 // 6. RegionalBookRelay: Byte-Exact Binary v1 Codec, Cold Waiters, Slow Eviction
 // =============================================================================
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn relay_binary_v1_byte_exact_codec_fanout_cold_waiters_and_eviction() {
     assert_eq!(CONTENT_TYPE, "application/vnd.hypercore.book-v1");
 
@@ -1135,7 +1163,8 @@ async fn relay_binary_v1_byte_exact_codec_fanout_cold_waiters_and_eviction() {
     let r2 = Arc::clone(&relay);
     let first_waiter = tokio::spawn(async move { r1.subscribe_when_ready("BTC", None, None).await });
     let second_waiter = tokio::spawn(async move { r2.subscribe_when_ready("BTC", None, None).await });
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    // Under start_paused=true, a 1ms virtual sleep drains all runnable tasks until both waiters park.
+    tokio::time::sleep(Duration::from_millis(1)).await;
 
     // Stale publish rejected.
     assert!(!relay.publish(relay_book(40_000, "1")));
@@ -1233,7 +1262,7 @@ async fn relay_binary_v1_byte_exact_codec_fanout_cold_waiters_and_eviction() {
     let r_abort = Arc::clone(&relay3);
     let tok_c = tok.clone();
     let aborted = tokio::spawn(async move { r_abort.subscribe_when_ready("BTC", Some(5000), Some(tok_c)).await });
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     tok.cancel();
     assert!(aborted.await.unwrap().unwrap_err().to_string().contains("503"));
 
@@ -1244,7 +1273,9 @@ async fn relay_binary_v1_byte_exact_codec_fanout_cold_waiters_and_eviction() {
             r.subscribe_when_ready("BTC", Some(5000), None).await
         }));
     }
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    // Under start_paused=true on current_thread, Tokio drains all 256 spawned tasks into topic.waiting
+    // before advancing virtual time by 1ms.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     // 257th waiter immediately rejected with 503.
     assert!(relay3
         .subscribe_when_ready("BTC", Some(5000), None)
@@ -1458,7 +1489,7 @@ async fn reader_accounts_order_updates_fills_dedup_and_validation() {
     assert!(CoreReader::create(mixed).await.unwrap_err().to_string().contains("Mixed"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_protection() {
     // 7a. REST info fallback and WS compete on exchange time without rebasing L2 chain.
     let primary = MockSubTransport::new();
@@ -1520,7 +1551,7 @@ async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_prote
             )
             .await
     });
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     primary.send(
         "l2",
         json!({ "u": { "c": "BTC", "t": 1100, "l": [[], []], "r": [[], []] } }),
@@ -1557,7 +1588,7 @@ async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_prote
             )
             .await
     });
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     abort_tok.cancel();
     assert!(pending_abort.await.unwrap().unwrap_err().is_aborted());
 
@@ -1573,7 +1604,7 @@ async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_prote
             )
             .await
     });
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     reader.close().await;
     assert!(pending_close.await.unwrap().is_err());
 
@@ -1606,6 +1637,7 @@ async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_prote
         )
         .await
     });
+    // Advance 5ms of virtual time (strictly before the 45ms deferred hedge timer).
     tokio::time::sleep(Duration::from_millis(5)).await;
     rt_cad.advance_ms(40.0);
     sub_cad.send(
@@ -1613,6 +1645,7 @@ async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_prote
         json!({ "u": { "c": "BTC", "t": 1100, "l": [[], []], "r": [[], []] } }),
     );
     assert_eq!(wait_cad.await.unwrap().unwrap().time, 1100);
+    // Advance 60ms of virtual time past the original 45ms hedge deadline to prove cancellation.
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     reader_cad.close().await;
@@ -1632,23 +1665,23 @@ async fn reader_book_fresh_hedge_cadence_deferral_and_disconnect_watermark_prote
     p_ws.send("l2", json!({ "s": sample_book(100, "100") }));
     b_ws.send("l2", json!({ "s": sample_book(50, "99.5") }));
     p_ws.set_state(WebSocketConnectionState::Disconnected);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    wait_until(100, || reader_wm.book("BTC").is_none()).await;
     assert!(reader_wm.book("BTC").is_none()); // Standby at 50 blocked by watermark 100!
     b_ws.send("l2", json!({ "u": sample_diff(200) }));
     assert_eq!(reader_wm.book("BTC").unwrap().time, 200);
     reader_wm.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reader_startup_first_stall_failover_ingest_book_and_reconcile() {
     // 7d. StartupMode::First lets fast backup serve while slow primary connects.
-    let gate = Arc::new(Notify::new());
+    let (gate_tx, gate_rx) = watch::channel(false);
     let primary_inner = MockSubTransport::new();
     let backup = MockSubTransport::new();
 
     struct GatedSub {
         inner: Arc<MockSubTransport>,
-        gate: Arc<Notify>,
+        gate: watch::Receiver<bool>,
     }
     #[async_trait]
     impl SubscriptionTransport for GatedSub {
@@ -1663,7 +1696,8 @@ async fn reader_startup_first_stall_failover_ingest_book_and_reconcile() {
             options: SubscribeOptions,
         ) -> Result<Subscription> {
             if channel == "l2" {
-                self.gate.notified().await;
+                let mut rx = self.gate.clone();
+                let _ = rx.wait_for(|&v| v).await;
             }
             self.inner.subscribe(channel, payload, listener, options).await
         }
@@ -1671,7 +1705,7 @@ async fn reader_startup_first_stall_failover_ingest_book_and_reconcile() {
 
     let gated = Arc::new(GatedSub {
         inner: Arc::clone(&primary_inner),
-        gate: Arc::clone(&gate),
+        gate: gate_rx,
     });
     let mut opts_first = CoreReaderOptions::new(gated);
     opts_first.markets = vec!["BTC".to_owned()];
@@ -1683,8 +1717,8 @@ async fn reader_startup_first_stall_failover_ingest_book_and_reconcile() {
     backup.send("l2", json!({ "s": sample_book(100, "100") }));
     assert_eq!(reader_first.book("BTC").unwrap().source, "backup");
 
-    gate.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    let _ = gate_tx.send(true);
+    wait_until(100, || primary_inner.count() == 2).await;
     primary_inner.send("l2", json!({ "s": sample_book(101, "101") }));
     assert_eq!(reader_first.book("BTC").unwrap().source, "primary");
     reader_first.close().await;
@@ -1750,7 +1784,13 @@ async fn reader_startup_first_stall_failover_ingest_book_and_reconcile() {
     }));
 
     let reader_rec = CoreReader::create(opts_rec).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(90)).await;
+    wait_until(500, || {
+        reader_rec.book("BTC").is_some()
+            && reader_rec.account(USER).is_some()
+            && reader_rec.open_orders(USER).is_some()
+            && !errors.lock().is_empty()
+    })
+    .await;
 
     assert_eq!(reader_rec.book("BTC").unwrap().time, 500);
     assert_eq!(reader_rec.account(USER).unwrap().time, Some(600));
@@ -1791,7 +1831,7 @@ async fn reader_startup_first_stall_failover_ingest_book_and_reconcile() {
     reader_rec.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reader_invalid_diff_reconnect_resume_once_and_partial_startup_cleanup() {
     // 1. Invalid diff invalidates state, triggers on_error, and recovers via 500ms timer.
     let sub = MockSubTransport::new();
@@ -1815,18 +1855,21 @@ async fn reader_invalid_diff_reconnect_resume_once_and_partial_startup_cleanup()
     assert!(reader.book("BTC").is_none());
     assert_eq!(errors.lock().len(), 1);
 
-    // Wait for 500ms fallback restart timer, then fresh snapshot recovers cleanly.
-    tokio::time::sleep(Duration::from_millis(550)).await;
+    // Wait deterministically for handle retirement and the 500ms virtual restart timer to re-subscribe both channels.
+    wait_until(100, || sub.count() == 0).await;
+    wait_until(1000, || sub.count() == 2).await;
     sub.send("l2", json!({ "s": sample_book(300, "100") }));
     assert_eq!(reader.book("BTC").unwrap().time, 300);
 
     // 2. Reconnecting clears state; multiple Connected events resume only ONCE (2 subs: bbo + l2).
     sub.set_state(WebSocketConnectionState::Reconnecting);
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    wait_until(100, || reader.book("BTC").is_none() && sub.count() == 0).await;
     assert!(reader.book("BTC").is_none());
     sub.set_state(WebSocketConnectionState::Connected);
     sub.set_state(WebSocketConnectionState::Connected);
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    wait_until(100, || sub.count() == 2).await;
+    // Advance past the 500ms fallback timer to verify it does not duplicate subscriptions.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(sub.count(), 2);
     sub.send("l2", json!({ "s": sample_book(310, "100") }));
     assert_eq!(reader.book("BTC").unwrap().time, 310);
@@ -1838,14 +1881,17 @@ async fn reader_invalid_diff_reconnect_resume_once_and_partial_startup_cleanup()
 
     // 4. Disconnected supersedes pending reconnect and leaves 0 active subs.
     sub.set_state(WebSocketConnectionState::Disconnected);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    wait_until(100, || sub.count() == 0).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(sub.count(), 0);
     reader.close().await;
 
     // 5. Partial startup failure cleans up late-confirming sibling subscriptions!
     let released = Arc::new(AtomicUsize::new(0));
+    let (late_tx, late_rx) = watch::channel(false);
     struct PartialFailSub {
         released: Arc<AtomicUsize>,
+        late_rx: watch::Receiver<bool>,
     }
     #[async_trait]
     impl SubscriptionTransport for PartialFailSub {
@@ -1862,7 +1908,8 @@ async fn reader_invalid_diff_reconnect_resume_once_and_partial_startup_cleanup()
             if channel == "l2" {
                 return Err(HyperliquidError::transport("confirmation failed"));
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            let mut rx = self.late_rx.clone();
+            let _ = rx.wait_for(|&v| v).await;
             let rel = Arc::clone(&self.released);
             Ok(Subscription::from_sync(move || {
                 rel.fetch_add(1, Ordering::SeqCst);
@@ -1872,6 +1919,7 @@ async fn reader_invalid_diff_reconnect_resume_once_and_partial_startup_cleanup()
 
     let mut pf_opts = CoreReaderOptions::new(Arc::new(PartialFailSub {
         released: Arc::clone(&released),
+        late_rx,
     }));
     pf_opts.markets = vec!["BTC".to_owned()];
     pf_opts.prices = false;
@@ -1880,7 +1928,8 @@ async fn reader_invalid_diff_reconnect_resume_once_and_partial_startup_cleanup()
         .unwrap_err()
         .to_string()
         .contains("confirmation"));
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let _ = late_tx.send(true);
+    wait_until(100, || released.load(Ordering::SeqCst) == 1).await;
     assert_eq!(released.load(Ordering::SeqCst), 1);
 }
 
@@ -2001,4 +2050,121 @@ async fn bounded_rings_fifo_eviction_and_codec_error_bounds() {
         .unwrap_err()
         .to_string()
         .contains("frame size"));
+}
+
+#[tokio::test]
+async fn fuzz_regressions_relay_metrics_book_node_and_routing_boundaries() {
+    // 1. RegionalBookRelay: extreme timestamps never panic; max_age_ms = u64::MAX does not sign-wrap.
+    let rt = Arc::new(FakeRuntime::new(10_000));
+    let relay = RegionalBookRelay::with_runtime(["BTC"], Some(u64::MAX), rt.clone());
+    assert_eq!(
+        relay
+            .try_publish(CoreBook {
+                coin: "BTC".to_owned(),
+                time: 1u64 << 63,
+                levels: [vec![], vec![]],
+            })
+            .unwrap(),
+        false
+    );
+    assert_eq!(
+        relay
+            .try_publish(CoreBook {
+                coin: "BTC".to_owned(),
+                time: u64::MAX,
+                levels: [vec![], vec![]],
+            })
+            .unwrap(),
+        false
+    );
+    assert_eq!(
+        relay
+            .try_publish(CoreBook {
+                coin: "BTC".to_owned(),
+                time: 10_000,
+                levels: [vec![], vec![]],
+            })
+            .unwrap(),
+        true
+    );
+    assert!(relay.subscribe("BTC").is_ok());
+    assert!(relay
+        .subscribe_when_ready("BTC", Some(50), None)
+        .await
+        .is_ok());
+    relay.close();
+
+    // 2. HyperCoreNodeTransport and FreshInfoTransport handle max_age_ms = u64::MAX cleanly.
+    let node_transport = HyperCoreNodeTransport::new(HyperCoreNodeOptions {
+        node: Some(MockRequestTransport::sync(|payload| {
+            if payload.get("type").and_then(Value::as_str) == Some("exchangeStatus") {
+                Ok(json!({ "time": 10_000 }))
+            } else {
+                Ok(json!({ "ok": true }))
+            }
+        })),
+        max_age_ms: Some(u64::MAX),
+        runtime: Some(rt.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        node_transport
+            .request(Endpoint::Info, &json!({ "type": "meta" }), None)
+            .await
+            .unwrap(),
+        json!({ "ok": true })
+    );
+
+    let fresh = FreshInfoTransport::new(
+        vec![ReadProvider::new(
+            "p1",
+            MockRequestTransport::sync(|_| Ok(json!({ "time": 10_000 }))),
+        )],
+        FreshInfoOptions {
+            max_age_ms: u64::MAX,
+            runtime: Some(rt.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fresh
+            .request(Endpoint::Info, &json!({ "type": "exchangeStatus" }), None)
+            .await
+            .unwrap(),
+        json!({ "time": 10_000 })
+    );
+
+    // 3. EventRace::record handles i64::MIN/i64::MAX source_time_ms without overflow, and Samples ignores NaN/Inf.
+    let race = EventRace::new(Some(rt.clone()));
+    race.record("feed-a", "evt-min", Some(i64::MIN));
+    race.record("feed-a", "evt-max", Some(i64::MAX));
+    assert_eq!(race.stats()[0].wins, 2);
+
+    let mut samples = Samples::new();
+    samples.add(10.0);
+    samples.add(f64::NAN);
+    samples.add(f64::INFINITY);
+    samples.add(f64::NEG_INFINITY);
+    samples.add(5.0);
+    samples.add(20.0);
+    let summary = samples.summary();
+    assert_eq!(summary.count, 3);
+    assert_eq!(summary.p50, Some(10.0));
+    assert_eq!(summary.p95, Some(20.0));
+    assert_eq!(summary.p99, Some(20.0));
+
+    // 4. core::book::project rejects mismatched coin deltas.
+    let base = sample_book(1000, "100");
+    let wrong_coin = project(
+        &base,
+        &[PendingLevel {
+            coin: "ETH".to_owned(),
+            side: "B".to_owned(),
+            px: "100".to_owned(),
+            size_delta: "2".to_owned(),
+        }],
+    );
+    assert!(matches!(wrong_coin, Err(HyperliquidError::Validation(_))));
 }

@@ -26,7 +26,7 @@ thread_local! {
 /// Encode the non-msgpack L1 preimage suffix into a fixed 38-byte stack buffer:
 /// `u64_be(nonce) || (if vault { 0x01 || addr_20 } else { 0x00 }) || (if expires { 0x00 || u64_be(exp) } else { empty })`.
 #[inline]
-pub(crate) fn encode_l1_tail(
+fn encode_l1_tail(
     nonce: u64,
     vault_address: Option<&str>,
     expires_after: Option<u64>,

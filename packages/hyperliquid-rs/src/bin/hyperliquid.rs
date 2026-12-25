@@ -1326,7 +1326,7 @@ async fn handle_rpc_connection(
         let path = target.split('?').next().unwrap_or(target).to_owned();
         let method = method.to_owned();
 
-        let mut content_length: usize = 0;
+        let mut content_length: Option<usize> = None;
         let mut is_ws_upgrade = false;
         let mut is_chunked = false;
         let mut host: Option<String> = None;
@@ -1341,8 +1341,19 @@ async fn handle_rpc_connection(
                 let val = value.trim();
                 match name_lower.as_str() {
                     "content-length" => {
+                        if content_length.is_some() {
+                            let _ = send_http_json(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({ "error": "Duplicate Content-Length header" }),
+                                state.pretty,
+                            )
+                            .await;
+                            return Ok(());
+                        }
                         content_length = match val.parse::<usize>() {
-                            Ok(n) => n,
+                            Ok(n) => Some(n),
                             Err(_) => {
                                 let _ = send_http_json(
                                     &mut stream,
@@ -1359,8 +1370,20 @@ async fn handle_rpc_connection(
                     "upgrade" if val.eq_ignore_ascii_case("websocket") => {
                         is_ws_upgrade = true;
                     }
-                    "transfer-encoding" if val.to_ascii_lowercase().contains("chunked") => {
-                        is_chunked = true;
+                    "transfer-encoding" => {
+                        if val.eq_ignore_ascii_case("chunked") {
+                            is_chunked = true;
+                        } else {
+                            let _ = send_http_json(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({ "error": "Unsupported Transfer-Encoding" }),
+                                state.pretty,
+                            )
+                            .await;
+                            return Ok(());
+                        }
                     }
                     "host" => {
                         if host.is_some() {
@@ -1377,9 +1400,31 @@ async fn handle_rpc_connection(
                         host = Some(val.to_owned());
                     }
                     "origin" => {
+                        if origin.is_some() {
+                            let _ = send_http_json(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({ "error": "Duplicate Origin header" }),
+                                state.pretty,
+                            )
+                            .await;
+                            return Ok(());
+                        }
                         origin = Some(val.to_owned());
                     }
                     "content-type" => {
+                        if content_type.is_some() {
+                            let _ = send_http_json(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({ "error": "Duplicate Content-Type header" }),
+                                state.pretty,
+                            )
+                            .await;
+                            return Ok(());
+                        }
                         content_type = Some(val.to_owned());
                     }
                     _ => {}
@@ -1389,7 +1434,7 @@ async fn handle_rpc_connection(
         (
             method,
             path,
-            content_length,
+            content_length.unwrap_or(0),
             is_ws_upgrade,
             is_chunked,
             host,
@@ -1692,10 +1737,29 @@ async fn send_http_json(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
-    stream.flush().await?;
+    let write_all = async {
+        stream.write_all(header.as_bytes()).await?;
+        stream.write_all(body.as_bytes()).await?;
+        stream.flush().await
+    };
+    tokio::time::timeout(WS_WRITE_TIMEOUT, write_all)
+        .await
+        .map_err(|_| HyperliquidError::transport("HTTP response write timed out"))??;
     Ok(())
+}
+
+fn is_blocked_ws_client_frame(text: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    if val.get("type").and_then(Value::as_str) == Some("fileSnapshot") {
+        return true;
+    }
+    val.get("request")
+        .and_then(|r| r.get("payload"))
+        .and_then(|p| p.get("type"))
+        .and_then(Value::as_str)
+        == Some("fileSnapshot")
 }
 
 async fn handle_ws_session(
@@ -1728,17 +1792,38 @@ async fn handle_ws_session(
                             Ok(val) => render_json(&json!({ "channel": "echo", "data": val }), false)?,
                             Err(_) => text.to_string(),
                         };
-                        if client_ws.send(Message::Text(reply.into())).await.is_err() {
+                        if !matches!(
+                            tokio::time::timeout(
+                                WS_WRITE_TIMEOUT,
+                                client_ws.send(Message::Text(reply.into())),
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
                             break;
                         }
                     }
                     Some(Ok(Message::Binary(bin))) => {
-                        if client_ws.send(Message::Binary(bin)).await.is_err() {
+                        if !matches!(
+                            tokio::time::timeout(
+                                WS_WRITE_TIMEOUT,
+                                client_ws.send(Message::Binary(bin)),
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
                             break;
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
-                        if client_ws.send(Message::Pong(payload)).await.is_err() {
+                        if !matches!(
+                            tokio::time::timeout(
+                                WS_WRITE_TIMEOUT,
+                                client_ws.send(Message::Pong(payload)),
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
                             break;
                         }
                     }
@@ -1807,6 +1892,20 @@ async fn handle_ws_session(
             }
             from_client = client_source.next() => match from_client {
                 Some(Ok(Message::Text(t))) => {
+                    if is_blocked_ws_client_frame(t.as_str()) {
+                        let err_frame = r#"{"channel":"error","data":"fileSnapshot RPC is blocked by hyperliquid rpc proxy"}"#;
+                        if !matches!(
+                            tokio::time::timeout(
+                                WS_WRITE_TIMEOUT,
+                                client_sink.send(Message::Text(err_frame.into())),
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
+                            break;
+                        }
+                        continue;
+                    }
                     if !matches!(tokio::time::timeout(WS_WRITE_TIMEOUT, upstream_sink.send(Message::Text(t))).await, Ok(Ok(()))) {
                         break;
                     }
@@ -1972,28 +2071,31 @@ mod tests {
 
         // 1. HTTP GET /health
         let client = reqwest::Client::new();
-        let health: Value = client
+        let health_bytes = client
             .get(format!("http://{addr}/health"))
             .send()
             .await
             .unwrap()
-            .json()
+            .bytes()
             .await
             .unwrap();
+        let health: Value = serde_json::from_slice(&health_bytes).unwrap();
         assert_eq!(health["ok"], true);
         assert_eq!(health["mode"], "echo");
         assert_eq!(health["network"], "testnet");
 
         // 2. HTTP POST /info echo
-        let info_resp: Value = client
+        let info_bytes = client
             .post(format!("http://{addr}/info"))
-            .json(&json!({ "type": "allMids" }))
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({ "type": "allMids" })).unwrap())
             .send()
             .await
             .unwrap()
-            .json()
+            .bytes()
             .await
             .unwrap();
+        let info_resp: Value = serde_json::from_slice(&info_bytes).unwrap();
         assert_eq!(info_resp["echo"], true);
         assert_eq!(info_resp["endpoint"], "info");
         assert_eq!(info_resp["payload"]["type"], "allMids");
@@ -2047,14 +2149,15 @@ mod tests {
         let client = reqwest::Client::new();
 
         // 1. /health redacts userinfo and query strings.
-        let health: Value = client
+        let health_bytes = client
             .get(format!("http://{addr}/health"))
             .send()
             .await
             .unwrap()
-            .json()
+            .bytes()
             .await
             .unwrap();
+        let health: Value = serde_json::from_slice(&health_bytes).unwrap();
         let health_str = health.to_string();
         assert!(!health_str.contains("secretpass"));
         assert!(!health_str.contains("TOPSECRET"));
@@ -2122,12 +2225,34 @@ mod tests {
         // 6. fileSnapshot RPC on POST /info is blocked with 403.
         let status = client
             .post(format!("http://{addr}/info"))
-            .json(&json!({ "type": "fileSnapshot", "outPath": "/tmp/pwn" }))
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({ "type": "fileSnapshot", "outPath": "/tmp/pwn" })).unwrap())
             .send()
             .await
             .unwrap()
             .status();
         assert_eq!(status.as_u16(), 403);
+
+        // 7. Duplicate Content-Length / Origin / Content-Type and non-chunked Transfer-Encoding return 400.
+        for bad_req in [
+            format!("POST /info HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"),
+            format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nOrigin: http://{addr}\r\nConnection: close\r\n\r\n"),
+            format!("POST /info HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"),
+            format!("POST /info HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: gzip\r\nConnection: close\r\n\r\n"),
+        ] {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(bad_req.as_bytes()).await.unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).await.unwrap();
+            assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "got: {resp}");
+        }
+
+        // 8. WS client frame filter blocks fileSnapshot requests.
+        assert!(is_blocked_ws_client_frame(
+            r#"{"method":"post","id":1,"request":{"type":"info","payload":{"type":"fileSnapshot","outPath":"/tmp/pwn"}}}"#
+        ));
+        assert!(is_blocked_ws_client_frame(r#"{"type":"fileSnapshot"}"#));
+        assert!(!is_blocked_ws_client_frame(r#"{"method":"ping"}"#));
 
         shutdown.cancel();
         let _ = server_task.await;

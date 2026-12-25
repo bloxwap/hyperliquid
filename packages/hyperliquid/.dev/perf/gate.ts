@@ -153,9 +153,7 @@ if (import.meta.main) {
       console.error(incomparable);
       exitCode = 2;
     } else {
-      const result = compareReports(baseline, current, thresholdPct, {
-        allowUnfingerprintedBase: args.includes("--allow-unfingerprinted-base"),
-      });
+      const result = compareReports(baseline, current, thresholdPct);
 
       console.log(`\n${renderComparison(baseline, current, result, thresholdPct)}`);
 

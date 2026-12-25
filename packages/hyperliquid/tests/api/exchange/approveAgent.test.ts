@@ -102,19 +102,27 @@ function recordingTransport(): { transport: IRequestTransport; payloads: { actio
   return { transport, payloads };
 }
 
+const OFFLINE_AGENT_1 = "0x1111111111111111111111111111111111111111" as const;
+const OFFLINE_AGENT_2 = "0x2222222222222222222222222222222222222222" as const;
+const FROZEN = 1_700_000_000_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 describe("approveAgent (offline)", () => {
   test("posted action omits agentName when the agent is unnamed", async () => {
     const unnamed: ApproveAgentParameters[] = [
-      { agentAddress: randomAddress() },
+      { agentAddress: OFFLINE_AGENT_1 },
       {
-        agentAddress: randomAddress(),
+        agentAddress: OFFLINE_AGENT_2,
         agentName: null,
       },
     ];
 
     for (const params of unnamed) {
       const { transport, payloads } = recordingTransport();
-      await approveAgent({ transport, wallet, signatureChainId: "0x66eee", nonceManager: () => Date.now() }, params);
+      await approveAgent(
+        { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => FROZEN, runtime: { now: () => FROZEN } },
+        params,
+      );
       assertEquals("agentName" in payloads[0].action, false);
     }
   });
@@ -123,8 +131,8 @@ describe("approveAgent (offline)", () => {
     const { transport, payloads } = recordingTransport();
 
     await approveAgent(
-      { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => Date.now() },
-      { agentAddress: randomAddress(), agentName: "myAgent" },
+      { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => FROZEN, runtime: { now: () => FROZEN } },
+      { agentAddress: OFFLINE_AGENT_1, agentName: "myAgent" },
     );
 
     assertEquals(payloads[0].action.agentName, "myAgent");
@@ -139,9 +147,10 @@ describe("approveAgent (offline)", () => {
         signers: [wallet],
         multiSigUser: "0x0000000000000000000000000000000000000001",
         signatureChainId: "0x66eee",
-        nonceManager: () => Date.now(),
+        nonceManager: () => FROZEN,
+        runtime: { now: () => FROZEN },
       },
-      { agentAddress: randomAddress() },
+      { agentAddress: OFFLINE_AGENT_1 },
     );
 
     const wrapper = payloads[0].action;
@@ -156,8 +165,6 @@ describe("approveAgent (offline)", () => {
 // `Date.now()` at call time, so these tests freeze the clock); no expiration is not guarded
 // ============================================================
 
-const FROZEN = 1_700_000_000_000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 const realDateNow = Date.now;
 
 afterEach(() => {
@@ -171,7 +178,7 @@ describe("approveAgent expiration guard (offline)", () => {
 
     await approveAgent(
       { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => Date.now() },
-      { agentAddress: randomAddress(), agentName: `agent valid_until ${FROZEN + 180 * DAY_MS}` },
+      { agentAddress: OFFLINE_AGENT_1, agentName: `agent valid_until ${FROZEN + 180 * DAY_MS}` },
     );
 
     assertEquals(payloads.length, 1);
@@ -185,7 +192,7 @@ describe("approveAgent expiration guard (offline)", () => {
       () =>
         approveAgent(
           { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => Date.now() },
-          { agentAddress: randomAddress(), agentName: `agent valid_until ${FROZEN + 180 * DAY_MS + 1}` },
+          { agentAddress: OFFLINE_AGENT_1, agentName: `agent valid_until ${FROZEN + 180 * DAY_MS + 1}` },
         ),
       ValidationError,
       "at most 180 days in the future",
@@ -201,7 +208,7 @@ describe("approveAgent expiration guard (offline)", () => {
       () =>
         approveAgent(
           { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => Date.now() },
-          { agentAddress: randomAddress(), agentName: `agent valid_until ${FROZEN + 181 * DAY_MS}` },
+          { agentAddress: OFFLINE_AGENT_1, agentName: `agent valid_until ${FROZEN + 181 * DAY_MS}` },
           { skipValidation: true },
         ),
       ValidationError,
@@ -216,7 +223,7 @@ describe("approveAgent expiration guard (offline)", () => {
 
     await approveAgent(
       { transport, wallet, signatureChainId: "0x66eee", nonceManager: () => Date.now() },
-      { agentAddress: randomAddress(), agentName: "myAgent" },
+      { agentAddress: OFFLINE_AGENT_1, agentName: "myAgent" },
     );
 
     assertEquals(payloads.length, 1);

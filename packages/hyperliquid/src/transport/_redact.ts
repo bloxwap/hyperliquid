@@ -13,7 +13,7 @@
  */
 
 /** Placeholder that replaces every `signature`/`signatures` value when a payload is copied into an error. */
-export const REDACTED_SIGNATURE = "0x<redacted>";
+const REDACTED_SIGNATURE = "0x<redacted>";
 
 /** Placeholder for a reference that closes a reference cycle (see {@linkcode redactSignature}). */
 const CIRCULAR_REFERENCE = "[Circular]";
@@ -48,9 +48,15 @@ interface Frame {
   changed: boolean;
   /** The key this node sits under in its parent frame. */
   keyInParent: string | number;
+  /** Cached length of the array or keys list, captured inside `try/catch` when descending. */
+  length: number;
+  /** Number of `toJSON` expansions on the active stack path, bounding recursive `toJSON` chains. */
+  toJsonDepth: number;
   /** Objects added to the cycle path for this frame (the node plus any `toJSON` originals). */
   pathNodes: readonly object[];
 }
+
+const MAX_TO_JSON_DEPTH = 64;
 
 /**
  * Returns `payload` unchanged unless the form `JSON.stringify` would produce from it carries a
@@ -89,16 +95,17 @@ export function redactSignature<T>(payload: T): T {
     copy: {},
     changed: false,
     keyInParent: "",
+    length: 1,
+    toJsonDepth: 0,
     pathNodes: [holder],
   };
   const stack: Frame[] = [rootFrame];
 
   while (stack.length > 0) {
     const frame = stack[stack.length - 1];
-    const length = frame.isArray ? (frame.node as readonly unknown[]).length : frame.keys!.length;
 
     // --- Frame complete: settle the result into the parent frame ------------
-    if (frame.index >= length) {
+    if (frame.index >= frame.length) {
       const result = frame.changed ? frame.copy : frame.node;
       memo.set(frame.node, result);
       for (const pathNode of frame.pathNodes) path.delete(pathNode);
@@ -114,18 +121,33 @@ export function redactSignature<T>(payload: T): T {
     // --- Next child ----------------------------------------------------------
     const key: string | number = frame.isArray ? frame.index : frame.keys![frame.index];
     frame.index++;
-    const child: unknown = frame.isArray
-      ? (frame.node as readonly unknown[])[key as number]
-      : (frame.node as Record<string, unknown>)[key as string];
 
-    // Signature keys are replaced inline, never traversed.
+    // Signature keys are replaced inline without invoking getters or traversing children.
     if (!frame.isArray && key === "signature") {
       assign(frame, key, REDACTED_SIGNATURE);
       frame.changed = true;
       continue;
     }
+
+    let child: unknown;
+    try {
+      child = frame.isArray
+        ? (frame.node as readonly unknown[])[key as number]
+        : (frame.node as Record<string, unknown>)[key as string];
+    } catch {
+      assign(frame, key, UNSERIALIZABLE_VALUE);
+      frame.changed = true;
+      continue;
+    }
+
     if (!frame.isArray && key === "signatures") {
-      assign(frame, key, Array.isArray(child) ? child.map(() => REDACTED_SIGNATURE) : REDACTED_SIGNATURE);
+      let redacted: unknown = REDACTED_SIGNATURE;
+      try {
+        if (Array.isArray(child)) redacted = child.map(() => REDACTED_SIGNATURE);
+      } catch {
+        redacted = REDACTED_SIGNATURE;
+      }
+      assign(frame, key, redacted);
       frame.changed = true;
       continue;
     }
@@ -153,8 +175,22 @@ export function redactSignature<T>(payload: T): T {
     // `toJSON` decides the serialized form, so its output is what gets walked.
     let node = child as Record<string, unknown> | readonly unknown[];
     const pathNodes: object[] = [child];
-    const toJSON = (child as { toJSON?: unknown }).toJSON;
+    let toJSON: unknown;
+    try {
+      toJSON = (child as { toJSON?: unknown }).toJSON;
+    } catch {
+      assign(frame, key, UNSERIALIZABLE_VALUE);
+      frame.changed = true;
+      continue;
+    }
+    let toJsonDepth = frame.toJsonDepth;
     if (typeof toJSON === "function") {
+      if (toJsonDepth >= MAX_TO_JSON_DEPTH) {
+        assign(frame, key, UNSERIALIZABLE_VALUE);
+        frame.changed = true;
+        continue;
+      }
+      toJsonDepth++;
       // Adding the owner before invoking terminates a `toJSON` graph that mentions itself.
       path.add(child);
       let output: unknown;
@@ -181,16 +217,30 @@ export function redactSignature<T>(payload: T): T {
     }
 
     // Descend.
+    let isArray: boolean;
+    let keys: readonly string[] | null;
+    let length: number;
+    try {
+      isArray = Array.isArray(node);
+      keys = isArray ? null : Object.keys(node as Record<string, unknown>);
+      length = isArray ? (node as readonly unknown[]).length : keys!.length;
+    } catch {
+      assign(frame, key, UNSERIALIZABLE_VALUE);
+      frame.changed = true;
+      path.delete(child);
+      continue;
+    }
     path.add(node);
-    const isArray = Array.isArray(node);
     stack.push({
       node,
       isArray,
-      keys: isArray ? null : Object.keys(node as Record<string, unknown>),
+      keys,
       index: 0,
       copy: isArray ? [] : {},
       changed: false,
       keyInParent: key,
+      length,
+      toJsonDepth,
       pathNodes,
     });
   }

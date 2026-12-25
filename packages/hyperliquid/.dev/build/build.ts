@@ -3,7 +3,7 @@
  *
  * The SDK's `package.json` deliberately points its `exports` at TypeScript sources so Bun, the tests and the
  * JSDoc examples can consume the SDK without a build step. npm consumers need real JavaScript and declaration files,
- * so this script emits declarations with `tsc`, bundles the JavaScript with esbuild, and writes a second,
+ * so this script emits declarations with `tsrs`, bundles the JavaScript with esbuild, and writes a second,
  * publish-only manifest whose `exports` point at the emitted `.js`/`.d.ts` files.
  *
  * The JavaScript is bundled rather than emitted file-for-file because module count, not code size, dominated
@@ -25,7 +25,7 @@
 import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative as pathRelative, resolve } from "node:path";
+import { basename, dirname, join, relative as pathRelative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
 import ts from "typescript";
@@ -102,20 +102,10 @@ async function readRootManifest(): Promise<RootManifest> {
   return manifest;
 }
 
-/** Platforms tsrs publishes a native binary for (`@tsrs/*` optional dependencies). */
-const TSRS_PLATFORMS: ReadonlySet<string> = new Set(["darwin-arm64", "linux-x64", "linux-arm64"]);
-
-/**
- * Declaration compiler: tsrs (the Rust port of the TypeScript 7 compiler) by default, or TypeScript 5 `tsc` when
- * `HL_TSC=tsc` or on a platform tsrs ships no binary for (Windows, Intel macOS).
- */
-const DECLARATION_COMPILER: string =
-  process.env.HL_TSC === "tsc" || !TSRS_PLATFORMS.has(`${process.platform}-${process.arch}`) ? "tsc" : "tsrs";
-
-/** Resolves a locally installed compiler binary (`tsrs` or `tsc`), falling back to `bunx`. */
-function compilerCommand(compiler: string, args: string[]): string[] {
-  const localBin = join(ROOT_DIR, "node_modules", ".bin", compiler);
-  return existsSync(localBin) ? [localBin, ...args] : ["bunx", compiler, ...args];
+/** Resolves the locally installed `tsrs` compiler binary, falling back to `bunx`. */
+function tsrsCommand(args: string[]): string[] {
+  const localBin = join(ROOT_DIR, "node_modules", ".bin", "tsrs");
+  return existsSync(localBin) ? [localBin, ...args] : ["bunx", "tsrs", ...args];
 }
 
 /**
@@ -124,19 +114,19 @@ function compilerCommand(compiler: string, args: string[]): string[] {
  * @throws If the compiler reports any diagnostic; its output is streamed to this process' stdio.
  */
 async function emitDeclarations(): Promise<void> {
-  const compiler = Bun.spawn(compilerCommand(DECLARATION_COMPILER, ["--project", BUILD_TSCONFIG]), {
+  const compiler = Bun.spawn(tsrsCommand(["--project", BUILD_TSCONFIG]), {
     cwd: ROOT_DIR,
     stdio: ["inherit", "inherit", "inherit"],
   });
   const code = await compiler.exited;
-  if (code !== 0) throw new Error(`${DECLARATION_COMPILER} exited with code ${code}`);
+  if (code !== 0) throw new Error(`tsrs exited with code ${code}`);
 }
 
 /**
  * Bundles every export entry point into `dist/` as ESM, with shared modules split into `dist/_chunks/`.
  *
  * Entry files keep their source-relative paths (`src/api/info/client.ts` → `dist/api/info/client.js`), so they sit
- * next to the declaration files `tsc` emits for them. Bare specifiers — the dependencies, and the optional ones
+ * next to the declaration files `tsrs` emits for them. Bare specifiers — the dependencies, and the optional ones
  * loaded through dynamic `import()` — stay external. `platform: "neutral"` because the SDK runs in browsers as well
  * as Node and Bun, and reaches Node built-ins only through runtime feature checks.
  *
@@ -155,11 +145,16 @@ async function bundleSources(root: RootManifest): Promise<number> {
     "_errors.ts",
     "_base.ts",
     "api/_errors.ts",
+    "api/_schemas.ts",
     "signing/mod.ts",
     "signing/_canonicalize.ts",
     "transport/_base.ts",
     "transport/_wire.ts",
     "transport/runtime.ts",
+    "api/info/_methods/_base/_options.ts",
+    "api/info/_methods/_base/_pagination.ts",
+    "api/exchange/_methods/_base/_action.ts",
+    "api/exchange/_methods/_base/_wallet.ts",
     "api/exchange/_methods/_base/_shell.ts",
     "api/exchange/_methods/_base/_nonce.ts",
     "api/exchange/_methods/_base/_dispatch.ts",
@@ -168,6 +163,7 @@ async function bundleSources(root: RootManifest): Promise<number> {
     "actions/execution.ts",
     "api/subscription/_methods/fastAssetCtxs.ts",
     "api/subscription/_methods/l2.ts",
+    "api/subscription/_methods/_base/_compressed.ts",
     "api/subscription/_methods/_base/_identity.ts",
     "api/subscription/_methods/_base/_tracking.ts",
   ];
@@ -186,18 +182,28 @@ async function bundleSources(root: RootManifest): Promise<number> {
         ? "runtime"
         : name === "_base.ts"
           ? "validation"
-          : name === "signing/mod.ts"
-            ? "signing"
-            : ["actions/_canonical.ts", "signing/_canonicalize.ts"].includes(name)
-              ? "canonical"
-              : ["api/subscription/_methods/fastAssetCtxs.ts", "api/subscription/_methods/l2.ts"].includes(name)
-                ? "subscriptions"
-                : [
-                      "api/subscription/_methods/_base/_identity.ts",
-                      "api/subscription/_methods/_base/_tracking.ts",
-                    ].includes(name)
-                  ? "subscription-tracking"
-                  : "exchange";
+          : name === "api/_schemas.ts"
+            ? "schemas"
+            : name === "api/info/_methods/_base/_options.ts"
+              ? "info-options"
+              : name === "api/info/_methods/_base/_pagination.ts"
+                ? "info-pagination"
+                : name === "api/exchange/_methods/_base/_action.ts"
+                  ? "action-base"
+                  : name === "signing/mod.ts"
+                    ? "signing"
+                    : ["actions/_canonical.ts", "signing/_canonicalize.ts"].includes(name)
+                      ? "canonical"
+                      : ["api/subscription/_methods/fastAssetCtxs.ts", "api/subscription/_methods/l2.ts"].includes(name)
+                        ? "subscriptions"
+                        : name === "api/subscription/_methods/_base/_compressed.ts"
+                          ? "subscription-compressed"
+                          : [
+                                "api/subscription/_methods/_base/_identity.ts",
+                                "api/subscription/_methods/_base/_tracking.ts",
+                              ].includes(name)
+                            ? "subscription-tracking"
+                            : "exchange";
       const names = Object.keys(await import(file));
       return { index, file, group, names };
     }),
@@ -249,8 +255,9 @@ async function bundleSources(root: RootManifest): Promise<number> {
     target: "es2024",
     packages: "external" as const,
     entryNames: "[dir]/[name]",
-    // Keep readable identifiers while avoiding comment/whitespace parsing at startup.
+    // Keep readable identifiers while avoiding comment/whitespace and verbose syntax overhead at startup.
     minifyWhitespace: true,
+    minifySyntax: true,
     metafile: true as const,
     logLevel: "warning" as const,
   };
@@ -475,6 +482,67 @@ async function rewriteDeclarationExtensions(dir: string): Promise<number> {
   return counts.reduce((sum, n) => sum + n, 0);
 }
 
+/** Collects all `.d.ts` files under `dir`. */
+async function listDeclarationFiles(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const nested = await Promise.all(
+    entries.map(async (entry): Promise<string[]> => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return listDeclarationFiles(path);
+      return entry.name.endsWith(".d.ts") ? [path] : [];
+    }),
+  );
+  return nested.flat();
+}
+
+/**
+ * Deletes internal `_*.d.ts` declaration files that are unreachable from every public `exports`
+ * entry point. `tsrs` emits a `.d.ts` for every source file, including private implementation
+ * modules (e.g. `signing/_msgpack.d.ts`, `transport/_wire.d.ts`) that no public declaration
+ * references and `dist/package.json` blocks consumers from importing directly.
+ *
+ * @param root - The parsed root manifest whose `exports` define the public `.d.ts` roots.
+ * @returns The number of unreachable internal `.d.ts` files removed.
+ */
+async function pruneUnreachableDeclarations(root: RootManifest): Promise<number> {
+  const reachable = new Set<string>();
+  const pending: string[] = [];
+  for (const target of new Set(Object.values(root.exports))) {
+    const entry = join(DIST_DIR, target.slice("./src/".length).replace(/\.ts$/, ".d.ts"));
+    if (existsSync(entry)) pending.push(entry);
+  }
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (reachable.has(file)) continue;
+    reachable.add(file);
+    const source = ts.createSourceFile(file, await Bun.file(file).text(), ts.ScriptTarget.ESNext, true);
+    const specifiers: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const mod = node.moduleSpecifier;
+        if (mod && ts.isStringLiteral(mod)) specifiers.push(mod.text);
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      ) {
+        specifiers.push(node.argument.literal.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(source, visit);
+    for (const specifier of specifiers) {
+      if (!specifier.startsWith(".")) continue;
+      const target = resolve(dirname(file), specifier.replace(/\.js$/, ".d.ts"));
+      if (existsSync(target) && !reachable.has(target)) pending.push(target);
+    }
+  }
+  const allDts = await listDeclarationFiles(DIST_DIR);
+  const toDelete = allDts.filter((file) => !reachable.has(file) && basename(file).startsWith("_"));
+  await Promise.all(toDelete.map((file) => rm(file)));
+  return toDelete.length;
+}
+
 /**
  * Translates a root export target (`./src/signing/mod.ts`) into an emitted-file conditions object.
  *
@@ -556,15 +624,7 @@ async function verifyConsumer(root: RootManifest, entries: Record<string, string
       ),
     ]);
     const typecheck = (...resolution: string[]): string[] =>
-      compilerCommand(DECLARATION_COMPILER, [
-        "consumer.ts",
-        "--noEmit",
-        "--strict",
-        "--skipLibCheck",
-        "--target",
-        "es2024",
-        ...resolution,
-      ]);
+      tsrsCommand(["consumer.ts", "--noEmit", "--strict", "--skipLibCheck", "--target", "es2024", ...resolution]);
     // Every resolution mode that honours `exports`: Node's two ESM modes, and the bundler mode that
     // Vite, esbuild, webpack and Bun projects use.
     const validationFreeEntries = ["transport/http", "transport/websocket", "signing"];
@@ -610,10 +670,11 @@ export async function build(): Promise<void> {
     copyDocs(),
   ]);
   const [rewritten] = await Promise.all([rewriteDeclarationExtensions(DIST_DIR), verifyReadOnlyClosures()]);
+  const pruned = await pruneUnreachableDeclarations(root);
   await verifyConsumer(root, entries);
 
   console.log(
-    `Built ${root.name}@${root.version} into dist/ (${bundled} JavaScript files, ${rewritten} declaration files rewritten).`,
+    `Built ${root.name}@${root.version} into dist/ (${bundled} JavaScript files, ${rewritten} declaration files rewritten, ${pruned} unreachable internal declarations pruned).`,
   );
 }
 

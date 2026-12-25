@@ -4,7 +4,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { siteName, socialMetadata } from "@/lib/social";
 
 const description =
-  "About the Bloxwap Hyperliquid SDK: an open-source, fully typed TypeScript client for the Hyperliquid API, maintained by Bloxwap, Inc.";
+  "About the Bloxwap Hyperliquid SDK: open-source, full-parity TypeScript and Rust clients for the Hyperliquid API, maintained by Bloxwap, Inc.";
 
 export const metadata: Metadata = {
   ...socialMetadata("/about/", `About · ${siteName}`, description, "/"),
@@ -17,15 +17,17 @@ export default function AboutPage() {
       <main id="main-content" className="landing prose trust-page" tabIndex={-1}>
         <h1>About the Hyperliquid SDK</h1>
         <p>
-          The Hyperliquid SDK (<code>@bloxwap/hyperliquid</code>) is an open-source TypeScript and JavaScript client for
-          the <a href="https://hyperliquid.xyz">Hyperliquid</a> exchange API. It covers market data, trading, account
-          management, and real-time subscriptions over HTTP and WebSocket, with types from request to response. The SDK
-          runs on Bun, Node.js, browsers, and React Native, and is published under the MIT license.
+          The Bloxwap Hyperliquid SDK ships two full-parity open-source clients for the{" "}
+          <a href="https://hyperliquid.xyz">Hyperliquid</a> exchange API: <code>@bloxwap/hyperliquid</code> for
+          TypeScript and JavaScript (Bun, Node.js, browsers, and React Native) and <code>bloxwap-hyperliquid</code> for
+          native Rust (library plus bundled <code>hyperliquid</code> CLI and local RPC proxy). Both cover market data,
+          trading, account management, real-time subscriptions, and live HyperCore reads under the MIT license.
         </p>
         <p>
           The SDK is developed and maintained by <a href="https://bloxwap.com">Bloxwap, Inc.</a>, a company building
-          open-source trading tools. Bloxwap publishes the package on{" "}
-          <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid">npm</a> and develops it in public on{" "}
+          open-source trading tools. Bloxwap publishes the packages on{" "}
+          <a href="https://www.npmjs.com/package/@bloxwap/hyperliquid">npm</a> and{" "}
+          <a href="https://crates.io/crates/bloxwap-hyperliquid">crates.io</a> and develops them in public on{" "}
           <a href="https://github.com/bloxwap/hyperliquid">GitHub</a>, where every release, test run, and documentation
           deployment is produced by CI.
         </p>

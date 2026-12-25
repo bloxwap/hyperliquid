@@ -220,23 +220,25 @@ export function exchangeWeight(payload: unknown): number {
 
 /** The length of the longest array found in `value` at any depth (0 when there is none). */
 function maxArrayLength(value: unknown): number {
-  if (Array.isArray(value)) {
-    let max = value.length;
-    for (let i = 0; i < value.length; i++) {
-      const nested = maxArrayLength(value[i]);
-      if (nested > max) max = nested;
+  let max = 0;
+  const stack: unknown[] = [value];
+  const seen = new WeakSet<object>();
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (Array.isArray(cur)) {
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      if (cur.length > max) max = cur.length;
+      for (let i = 0; i < cur.length; i++) stack.push(cur[i]);
+    } else if (isRecord(cur)) {
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      for (const key in cur) {
+        if (Object.hasOwn(cur, key)) stack.push(cur[key]);
+      }
     }
-    return max;
   }
-  if (isRecord(value)) {
-    let max = 0;
-    for (const key in value) {
-      const nested = maxArrayLength(value[key]);
-      if (nested > max) max = nested;
-    }
-    return max;
-  }
-  return 0;
+  return max;
 }
 
 /**

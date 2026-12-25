@@ -113,7 +113,7 @@ export function candle(
     payload,
     // Keep the interval guard for custom transports that do not use the SDK's compound routing.
     (e) => {
-      if (e.detail.i === payload.interval) listener(e.detail);
+      if (e.detail?.i === payload.interval) listener(e.detail);
     },
     options,
   );

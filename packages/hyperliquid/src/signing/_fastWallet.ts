@@ -2,22 +2,21 @@
  * Opt-in WASM-accelerated local wallet.
  *
  * {@linkcode createFastLocalWallet} builds an {@linkcode AbstractViemLocalAccount} whose raw-digest
- * `sign({ hash })` — the capability the L1 signing path uses via `signRawDigest` — runs on
- * `tiny-secp256k1` (WASM libsecp256k1) instead of viem's pure-JS noble secp256k1, cutting the
- * ECDSA cost roughly in half (~56 µs vs ~85 µs per signature). Both signers are RFC 6979
- * deterministic with low-S normalization, so the WASM signature is byte-identical to the
- * noble/viem one; `tests/signing/fastWallet.test.ts` pins that identity across keys, networks,
- * and actions.
+ * `sign({ hash })` — the capability the L1 signing path uses via `signRawDigest` — runs on the
+ * embedded libsecp256k1 0.6.0 WASM signer (falling back to optional `tiny-secp256k1`, then viem's
+ * pure-JS noble secp256k1). All signers are RFC 6979 deterministic with low-S normalization, so
+ * the WASM signature is byte-identical to the noble/viem one; `tests/signing/fastWallet.test.ts`
+ * pins that identity across keys, networks, and actions.
  *
- * The acceleration is strictly opt-in and lazy: `tiny-secp256k1` is an optional dependency loaded
- * through an opaque dynamic import (`import(SPEC)`, not a string literal, with `webpackIgnore` /
- * `@vite-ignore`) inside the factory, so users who never call it never load the WASM module and
- * bundlers of `ExchangeClient` never follow the import. The browser build of the package imports
- * a `.wasm` file, which breaks esbuild, Vite, and webpack without a WASM plugin. Node, Bun, and
- * Deno still resolve the specifier at runtime. The module must pass the same known-answer
- * self-check as the raw-key wallet before it is trusted; the check is cached for the life of the
- * loader. If the package is missing, fails to initialize, or fails that check, the factory warns
- * once and returns the plain viem account — signing keeps working through the noble path.
+ * The embedded WASM build loads lazily via dynamic import and works anywhere WebAssembly SIMD and
+ * `WebAssembly.instantiate` are permitted (Node, Bun, Deno, modern browsers, Workers) without any
+ * optional dependency. When it cannot instantiate, `importSecp256k1` tries the optional
+ * `tiny-secp256k1` package through an opaque dynamic import (`import(SPEC)` with `webpackIgnore` /
+ * `@vite-ignore`, so browser bundlers never pull in its `.wasm` file). Whichever module loads must
+ * pass the same known-answer self-check as the raw-key wallet before it is trusted; the check is
+ * cached for the life of the loader. If neither WASM signer can initialize or pass that check, the
+ * factory warns once and returns the plain viem account — signing keeps working through the noble
+ * path.
  *
  * `signTypedData` (user-signed actions, multi-sig wrappers) is not accelerated: it delegates to a
  * viem local account created from the same key, imported lazily on first use through the same
@@ -47,10 +46,10 @@ import { acceptTinySecp256k1, importSecp256k1, type TinySecp256k1 } from "./_sec
 let fallbackWarningShown = false;
 
 /**
- * Dynamically imports `tiny-secp256k1` and accepts it only after the shared known-answer
- * self-check, returning `undefined` when the optional dependency is missing or unusable. The
- * shape check and the self-check both route to the viem/noble fallback, the same way a thrown
- * import does.
+ * Loads the WASM secp256k1 backend (embedded libsecp256k1 0.6.0, then optional `tiny-secp256k1`)
+ * and accepts it only after the shared known-answer self-check, returning `undefined` when no
+ * WASM backend is usable. The shape check and the self-check both route to the viem/noble
+ * fallback, the same way a thrown import does.
  *
  * Exported (never from `mod.ts`) so tests can drive the failure arms through the same code the
  * real path uses: ESM module records are immutable, so a rejecting or partially linked real
@@ -157,9 +156,9 @@ export async function resolvePrivateKeyToAccount(
  *
  * The natural mistake in exactly the hosts `options.privateKeyToAccount` exists for is passing a
  * bound or curried helper closed over a different key — `() => myAccount` type-checks. On the WASM
- * path the wallet's `address` and raw-digest signer come from `tiny-secp256k1` over `privateKey`
- * while `signTypedData` delegates to this factory, so a mismatch would sign L1 actions and
- * user-signed actions with two different keys and report only one of them.
+ * path the wallet's `address` and raw-digest signer come from the WASM secp256k1 backend over
+ * `privateKey` while `signTypedData` delegates to this factory, so a mismatch would sign L1
+ * actions and user-signed actions with two different keys and report only one of them.
  */
 function assertDelegateMatches(delegate: AbstractViemLocalAccount, expected: `0x${string}`): void {
   if (delegate.address?.toLowerCase() !== expected.toLowerCase()) {
@@ -171,11 +170,12 @@ function assertDelegateMatches(delegate: AbstractViemLocalAccount, expected: `0x
 }
 
 /**
- * Internal test hook: swaps the `tiny-secp256k1` loader (pass `undefined` to restore the real one)
- * and resets the one-time warning latch. Module mocking cannot reliably simulate a missing
- * dependency — a mocked specifier stays poisoned for the rest of the process and a previously
- * loaded real module shadows the mock, so which path a test sees would depend on file order. Not
- * re-exported from `mod.ts`; the public surface is {@linkcode createFastLocalWallet} only.
+ * Internal test hook: swaps the WASM secp256k1 loader (pass `undefined` to restore the real
+ * embedded -> `tiny-secp256k1` chain) and resets the one-time warning latch. Module mocking
+ * cannot reliably simulate a missing dependency — a mocked specifier stays poisoned for the rest
+ * of the process and a previously loaded real module shadows the mock, so which path a test sees
+ * would depend on file order. Not re-exported from `mod.ts`; the public surface is
+ * {@linkcode createFastLocalWallet} only.
  */
 export function _setEccLoaderForTests(loader: (() => Promise<unknown>) | undefined): void {
   eccLoader = loader ?? loadTinySecp256k1;
@@ -208,25 +208,27 @@ function toChecksumAddress(address: `0x${string}`): `0x${string}` {
 }
 
 /**
- * Creates a local wallet from a private key, accelerating raw-digest signing with the optional
- * `tiny-secp256k1` WASM module when it is available.
+ * Creates a local wallet from a private key, accelerating raw-digest signing with the embedded
+ * libsecp256k1 0.6.0 WASM signer (falling back to optional `tiny-secp256k1`, then viem/noble).
  *
  * The returned wallet satisfies {@linkcode AbstractViemLocalAccount} and is accepted anywhere the
- * SDK takes a wallet. With the WASM module loaded, `sign({ hash })` produces a signature
- * byte-identical to viem's (RFC 6979 nonce, low-S normalized, `v` = 27/28) at roughly half the
- * CPU cost, which is what `signL1Action` pays per L1 action.
+ * SDK takes a wallet. With WASM loaded, `sign({ hash })` produces a signature byte-identical to
+ * viem's (RFC 6979 nonce, low-S normalized, `v` = 27/28) at a fraction of the pure-JS CPU cost,
+ * which is what `signL1Action` pays per L1 action.
  *
  * Fallbacks, in order:
- * - `tiny-secp256k1` missing, broken, or failing its known-answer self-check → a one-time
- *   `console.warn`, and the factory returns the plain viem local account (the noble path).
+ * - Embedded libsecp256k1 0.6.0 WASM unavailable (no WebAssembly/SIMD or restricted CSP) → tries
+ *   optional `tiny-secp256k1` via an opaque dynamic import.
+ * - Neither WASM signer loads or passes the known-answer self-check → a one-time `console.warn`,
+ *   and the factory returns the plain viem local account (the noble path).
  * - `signTypedData` → always delegated to viem (imported lazily on first use), since the WASM
- *   module accelerates raw digests only.
+ *   signers accelerate raw digests only.
  *
- * Both fallbacks need `viem/accounts`, which this package can only reach through a dynamic import
- * (viem is not a dependency of it). Environments that cannot service one — Jest without
- * `--experimental-vm-modules`, some React Native bundlers — must pass `options.privateKeyToAccount`;
- * otherwise those two paths throw with an explanation. With `tiny-secp256k1` present and only L1
- * actions signed, viem is never needed at all.
+ * The viem fallback and `signTypedData` need `viem/accounts`, which this package can only reach
+ * through a dynamic import (viem is not a dependency of it). Environments that cannot service one
+ * — Jest without `--experimental-vm-modules`, some React Native bundlers — must pass
+ * `options.privateKeyToAccount`; otherwise those two paths throw with an explanation. When WASM
+ * is available and only L1 actions are signed, viem is never needed at all.
  *
  * @param privateKey The 32-byte private key as a hex string.
  * @param options Set `wasm: false` to skip the WASM accelerator and use the viem/noble path directly,
@@ -254,8 +256,8 @@ export async function createFastLocalWallet(
     /**
      * `privateKeyToAccount` from `viem/accounts`, for environments where this package cannot
      * `import()` it (Jest without `--experimental-vm-modules`, some React Native bundlers). When
-     * supplied it is used instead of the dynamic import on both viem-dependent paths: the
-     * `tiny-secp256k1` fallback and `signTypedData`.
+     * supplied it is used instead of the dynamic import on both viem-dependent paths: the WASM
+     * fallback and `signTypedData`.
      */
     privateKeyToAccount?: PrivateKeyToAccount;
   },

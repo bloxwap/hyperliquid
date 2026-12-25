@@ -17,8 +17,10 @@ A client uses a [transport](transports.md) to call a specific part of the Hyperl
 
 ## Info endpoint
 
-`InfoClient` is read-only and works with any transport. See all
-[Info methods](https://nktkas.gitbook.io/hyperliquid/api-reference/info-methods).
+`InfoClient` is read-only and works with any transport. Browse all exported
+[Info methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/info/_methods) in the
+repository (shared upstream methods are also listed in the
+[upstream Info reference](https://nktkas.gitbook.io/hyperliquid/api-reference/info-methods)).
 
 ```ts
 import { HttpTransport, InfoClient } from "@bloxwap/hyperliquid";
@@ -159,8 +161,10 @@ request is aborted only once every caller waiting on it has aborted.
 
 `ExchangeClient` requires a wallet for [signing](signing.md#wallet-compatibility) and works with any transport. The
 `wallet` option also accepts a raw 32-byte hex private key string, which signs with WASM secp256k1 by default (see
-[Private keys (WASM by default)](signing.md#private-keys-wasm-by-default)). See all
-[Exchange methods](https://nktkas.gitbook.io/hyperliquid/api-reference/exchange-methods).
+[Private keys (WASM by default)](signing.md#private-keys-wasm-by-default)). Browse all exported
+[Exchange methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/exchange/_methods) in
+the repository (shared upstream methods are also listed in the
+[upstream Exchange reference](https://nktkas.gitbook.io/hyperliquid/api-reference/exchange-methods)).
 
 <details>
 <summary>Private key string (WASM by default)</summary>
@@ -463,7 +467,8 @@ names still work but are deprecated and will be removed in v1.0:
 
 The aliases exist both on `ExchangeClient` and as raw functions in `@bloxwap/hyperliquid/api/exchange`, and produce
 the exact same wire actions as the deprecated names. `agentEnableDexAbstraction` and `userDexAbstraction` are likewise
-deprecated in favor of `agentSetAbstraction` and `userSetAbstraction`.
+deprecated in favor of `agentSetAbstraction` and `userSetAbstraction`. On `InfoClient` (and `@bloxwap/hyperliquid/api/info`),
+`perpDexs` and `subAccounts2` are deprecated aliases for `perpDexes` and `subAccountsV2` and will also be removed in v1.0.
 
 ### Pre-signed payloads (sign now, submit later)
 
@@ -615,8 +620,11 @@ made.
 
 ## WebSocket subscriptions
 
-`SubscriptionClient` requires a [`WebSocketTransport`](transports.md#websocket) — subscriptions can't run over HTTP. See
-all [Subscription methods](https://nktkas.gitbook.io/hyperliquid/api-reference/subscription-methods).
+`SubscriptionClient` requires a [`WebSocketTransport`](transports.md#websocket) — subscriptions can't run over HTTP.
+Browse all exported
+[Subscription methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/subscription/_methods)
+in the repository (shared upstream methods are also listed in the
+[upstream Subscription reference](https://nktkas.gitbook.io/hyperliquid/api-reference/subscription-methods)).
 
 ```ts
 import { SubscriptionClient, WebSocketTransport } from "@bloxwap/hyperliquid";
@@ -759,7 +767,10 @@ How each kind of union is typed against that:
 ## Explorer endpoint
 
 `ExplorerClient` reads the Hyperliquid blockchain [explorer](https://app.hyperliquid.xyz/explorer), which lives on the
-RPC endpoint. See all [Explorer methods](https://nktkas.gitbook.io/hyperliquid/api-reference/explorer-methods).
+RPC endpoint. Browse all exported
+[Explorer methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/explorer/_methods) in
+the repository (shared upstream methods are also listed in the
+[upstream Explorer reference](https://nktkas.gitbook.io/hyperliquid/api-reference/explorer-methods)).
 
 Requests take an `HttpTransport`:
 
@@ -1019,7 +1030,7 @@ instead of 100. Address-based limits still count every order individually; batch
 
 Batching trades latency for throughput. It helps when many orders arrive together, and costs a timer hop when they
 arrive one at a time. Measured with 300 single-order callers, real secp256k1 signing, and a 5 ms mock transport
-(`bun .dev/perf/order_batching.ts`, Bun 1.4.0, Apple M3 Max, median of 5 rounds):
+(Bun 1.4.0, Apple M3 Max, median of 5 rounds):
 
 | Callers arrive      | Mode                  | Orders/s | p50 / p99 latency | Signatures and requests | Weight |
 | ------------------- | --------------------- | -------- | ----------------- | ----------------------- | ------ |

@@ -373,6 +373,8 @@ export class LoopbackServer {
   onWsMessage: ((conn: LoopbackWsConnection, text: string) => boolean | undefined) | undefined;
   onWsConnect: ((conn: LoopbackWsConnection) => void) | undefined;
   http429: Http429Config | null;
+  /** Optional delay (ms) before completing 200 OK HTTP responses (for deterministic coalescing tests). */
+  httpDelayMs = 0;
 
   /** Active and blackholed WS connections. */
   readonly connections: Set<LoopbackWsConnection> = new Set();
@@ -582,12 +584,17 @@ export class LoopbackServer {
         }
       }
 
-      const body = req.url === "/exchange" ? JSON.stringify(ORDER_SUCCESS_PAYLOAD) : JSON.stringify(DEFAULT_INFO_DATA);
-      res.writeHead(200, {
-        "Content-Type": "application/json",
-        Connection: "keep-alive",
-      });
-      res.end(body);
+      const send = (): void => {
+        const body =
+          req.url === "/exchange" ? JSON.stringify(ORDER_SUCCESS_PAYLOAD) : JSON.stringify(DEFAULT_INFO_DATA);
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          Connection: "keep-alive",
+        });
+        res.end(body);
+      };
+      if (this.httpDelayMs > 0) setTimeout(send, this.httpDelayMs);
+      else send();
     });
   }
 }

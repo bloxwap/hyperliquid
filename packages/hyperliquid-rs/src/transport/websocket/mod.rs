@@ -1526,17 +1526,23 @@ async fn run_connection_actor(
             return;
         }
 
-        let ping_interval_dur = Duration::from_millis(inner.keep_alive_opts.interval_ms.max(1));
-        let pong_timeout_dur = Duration::from_millis(inner.keep_alive_opts.timeout_ms.max(1));
-        let mut ping_interval = tokio::time::interval_at(
-            tokio::time::Instant::now() + ping_interval_dur,
-            ping_interval_dur,
-        );
+        const MAX_TIMER_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+        let ping_interval_dur =
+            Duration::from_millis(inner.keep_alive_opts.interval_ms.clamp(1, MAX_TIMER_MS));
+        let pong_timeout_dur =
+            Duration::from_millis(inner.keep_alive_opts.timeout_ms.clamp(1, MAX_TIMER_MS));
+        let ping_start = tokio::time::Instant::now()
+            .checked_add(ping_interval_dur)
+            .unwrap_or_else(tokio::time::Instant::now);
+        let mut ping_interval = tokio::time::interval_at(ping_start, ping_interval_dur);
         ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         let mut pong_deadline: Option<(tokio::time::Instant, u64)> = None;
+        let stable_dur =
+            Duration::from_millis(inner.reconnect_opts.stable_timeout_ms.min(MAX_TIMER_MS));
         let stable_deadline = tokio::time::Instant::now()
-            + Duration::from_millis(inner.reconnect_opts.stable_timeout_ms);
+            .checked_add(stable_dur)
+            .unwrap_or_else(tokio::time::Instant::now);
         let mut stable_reset_done = false;
 
         enum LoopExit {
@@ -1673,7 +1679,9 @@ async fn run_connection_actor(
                     }
                     inner.quota.charge_send();
                     if pong_deadline.is_none() {
-                        pong_deadline = Some((tokio::time::Instant::now() + pong_timeout_dur, seq_before));
+                        if let Some(deadline) = tokio::time::Instant::now().checked_add(pong_timeout_dur) {
+                            pong_deadline = Some((deadline, seq_before));
+                        }
                     }
                 }
 
@@ -2823,13 +2831,16 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let conn_num = Arc::new(AtomicU64::new(0));
         let sub_count = Arc::new(AtomicU64::new(0));
+        let frame_sent = Arc::new(AtomicBool::new(false));
         let conn_num_srv = conn_num.clone();
         let sub_count_srv = sub_count.clone();
+        let frame_sent_srv = frame_sent.clone();
 
-        tokio::spawn(async move {
+        let server_task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let n = conn_num_srv.fetch_add(1, Ordering::SeqCst);
                 let sc = sub_count_srv.clone();
+                let fs = frame_sent_srv.clone();
                 tokio::spawn(async move {
                     let Ok(ws) = tokio_tungstenite::accept_async(stream).await else { return };
                     let (mut sink, mut source) = ws.split();
@@ -2849,7 +2860,7 @@ mod tests {
                                     "data": { "method": "subscribe", "subscription": val["subscription"] }
                                 });
                                 let _ = sink.send(Message::Text(resp.to_string().into())).await;
-                                if n >= 1 {
+                                if n >= 1 && !fs.swap(true, Ordering::SeqCst) {
                                     let _ = sink
                                         .send(Message::Text(
                                             r#"{"channel":"allMids","data":{"mids":{"BTC":"2"}}}"#.into(),
@@ -2869,7 +2880,7 @@ mod tests {
             quota: Some(Arc::new(WebSocketQuota::default())),
             keep_alive: WebSocketKeepAliveOptions {
                 interval_ms: 40,
-                timeout_ms: 50,
+                timeout_ms: 80,
             },
             resubscribe: true,
             ..Default::default()
@@ -2903,6 +2914,7 @@ mod tests {
 
         // Closing transport permanently triggers failure_signal on surviving confirmed subscriptions!
         transport.close().await;
+        server_task.abort();
         assert!(sub.failure_signal().is_cancelled());
         assert!(sub.failure_reason().is_some());
     }

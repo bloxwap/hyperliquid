@@ -245,7 +245,7 @@ impl ScenarioMeta {
         });
         let raw = serde_json::to_vec(&payload).unwrap_or_default();
         let digest = keccak256(&raw);
-        hex::encode(&digest[..8])
+        hex_lower(&digest[..8])
     }
 }
 
@@ -591,10 +591,19 @@ fn detect_runtime() -> String {
     format!("rustc {ver} ({profile})")
 }
 
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 fn suite_fingerprint() -> String {
     let src = include_str!("perf.rs");
     let digest = keccak256(src.as_bytes());
-    hex::encode(&digest[..8])
+    hex_lower(&digest[..8])
 }
 
 fn collect_meta(label: &str) -> PerfMeta {

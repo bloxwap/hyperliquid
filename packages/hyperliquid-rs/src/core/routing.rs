@@ -233,7 +233,7 @@ impl EvalContext {
 
         if self.versioned && !null_book {
             let now = self.runtime.now_ms();
-            let age = time.map(|t| (now - t) as f64);
+            let age = time.map(|t| (i128::from(now) - i128::from(t)) as f64);
             let coin_mismatch = self.req_type == "l2Book"
                 && value.get("coin").and_then(Value::as_str) != self.req_coin.as_deref();
 
@@ -379,7 +379,7 @@ impl FreshInfoTransport {
         if let Some(t) = time {
             let mut inner = self.inner.lock();
             let wm = inner.latest.get(key).copied().unwrap_or(0);
-            if t < wm || (self.runtime.now_ms() - t) > max_age_ms as i64 {
+            if t < wm || (i128::from(self.runtime.now_ms()) - i128::from(t)) > i128::from(max_age_ms) {
                 return Err(HyperliquidError::transport("Selected response expired"));
             }
             inner.record_watermark(key, t);
@@ -521,7 +521,11 @@ impl RequestTransport for FreshInfoTransport {
         // Release candidate vec references beyond what remains needed.
         let _ = &mut candidates;
 
-        let deadline_instant = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        const MAX_TIMEOUT_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+        let bounded_timeout = Duration::from_millis(timeout_ms.min(MAX_TIMEOUT_MS));
+        let deadline_instant = tokio::time::Instant::now()
+            .checked_add(bounded_timeout)
+            .unwrap_or_else(tokio::time::Instant::now);
         let mut overall_deadline = Box::pin(tokio::time::sleep_until(deadline_instant));
         let mut selection_sleep: Option<Pin<Box<tokio::time::Sleep>>> = None;
         let mut chosen: Option<ChosenCandidate> = None;

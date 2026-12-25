@@ -100,7 +100,7 @@ export function allMids(
     payload.type,
     payload,
     (e) => {
-      if (e.detail.dex === payload.dex) {
+      if (typeof e.detail === "object" && e.detail !== null && e.detail.dex === payload.dex) {
         listener(e.detail);
       }
     },

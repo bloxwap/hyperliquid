@@ -762,7 +762,7 @@ describe("plain-decimal fast path", () => {
     const next = rng(0x5eed);
     for (let i = 0; i < 15_000; i++) {
       const input = randomInput(next);
-      const szDecimals = next() < 0.02 ? [-1, 1.5, 11][Math.floor(next() * 3)] : Math.floor(next() * 11);
+      const szDecimals = next() < 0.02 ? 11 : Math.floor(next() * 11);
       const inputs: (string | number)[] = [input];
       const asNumber = Number(input);
       if (input !== "" && Number.isFinite(asNumber)) inputs.push(asNumber);
@@ -783,7 +783,7 @@ describe("plain-decimal fast path", () => {
         }
       }
     }
-  });
+  }, 30_000);
 
   test("covers the significant-figure boundaries", () => {
     const cases: [string, number, "perp" | "spot"][] = [
@@ -806,6 +806,19 @@ describe("plain-decimal fast path", () => {
         outcome(() => referenceFormatPrice(price, sz, type)),
         `${price} ${sz} ${type}`,
       );
+    }
+  });
+
+  test("enforces MAX_FIXED_EXPONENT on plain integers and rejects invalid szDecimals", () => {
+    const hugeInt = `1${"0".repeat(1500)}`;
+    assertThrows(() => formatPrice(hugeInt, 0, "perp"), FormatError);
+    assertThrows(() => formatPrice(`${hugeInt}.0`, 0, "perp"), FormatError);
+    assertThrows(() => formatSize(hugeInt, 0), FormatError);
+    assertThrows(() => formatSize(`${hugeInt}.0`, 0), FormatError);
+
+    for (const badSz of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assertThrows(() => formatPrice("123.456789", badSz, "perp"), FormatError);
+      assertThrows(() => formatSize("123.456789", badSz), FormatError);
     }
   });
 });

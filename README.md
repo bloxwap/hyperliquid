@@ -20,11 +20,11 @@ This monorepo ships two full-parity Hyperliquid SDKs side by side:
 | ---------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------- |
 | [`@bloxwap/hyperliquid`](packages/hyperliquid/README.md)   | [npm](https://www.npmjs.com/package/@bloxwap/hyperliquid) | Bun 1.3.3+, Node.js 22.12+, browsers, React Native                         | [Docs](https://bloxwap.github.io/hyperliquid/docs/) |
 | [`bloxwap-hyperliquid`](packages/hyperliquid-rs/README.md) | [crates.io](https://crates.io/crates/bloxwap-hyperliquid) | Native Rust library (`use hyperliquid::*;`) + `hyperliquid` CLI/RPC binary | [Rust SDK docs](apps/docs/content/docs/rust.md)     |
-| [`hypercore-book`](packages/core-book/Cargo.toml)          | Workspace binary                                          | Local HyperCore L4-to-L2 order book companion                              | [HyperCore reads](docs/hypercore-reads.md)          |
+| [`hypercore-book`](packages/core-book/Cargo.toml)          | Standalone binary                                         | Local HyperCore L4-to-L2 order book companion                              | [HyperCore reads](docs/hypercore-reads.md)          |
 
 ## Features
 
-- **Full feature parity.** Both TypeScript and Rust SDKs cover all 91 Info endpoints (with pagination helpers), 73 Exchange actions (single-wallet and multi-sig), 32 WebSocket subscriptions, 5 Explorer endpoints, 67 canonical action builders, `OrderBatcher`, and `CoreReader`.
+- **Full feature parity.** Both TypeScript and Rust SDKs cover all 91 Info endpoints (with pagination helpers), 73 Exchange actions (single-wallet and multi-sig), 31 WebSocket subscription channels (plus `unsubscribeAll`), 5 Explorer endpoints, 67 canonical action builders, `OrderBatcher`, and `CoreReader`.
 - **Concurrent orders.** Orders sent at the same time from one wallet overlap instead of queuing: 10 at once finish in about one round trip, ~10x faster than `@nktkas/hyperliquid` 0.33.2.
 - **Native Rust speed.** `bloxwap-hyperliquid` uses `libsecp256k1`, `tiny-keccak`, `zlib-rs`, `tokio`, `reqwest`, and `tokio-tungstenite` — delivering ~3.2x faster signing, ~4.8x faster single-order ECDSA, and 500k+ frames/s WebSocket fan-out on Apple Silicon.
 - **Cross-environment TypeScript.** Compatible with Bun, Node.js, browsers, and React Native with minimal dependencies and `viem`, raw private key, or browser wallet support.
@@ -46,7 +46,7 @@ pnpm add @bloxwap/hyperliquid
 yarn add @bloxwap/hyperliquid
 ```
 
-> React Native needs polyfills for the `fastAssetCtxs` subscription and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
+> React Native needs polyfills for compressed subscriptions (`fastAssetCtxs`, `l2`, `pac`, `sac`, and `CoreReader`) and for versions below 0.86. See the [documentation](https://bloxwap.github.io/hyperliquid/docs/).
 
 ### Rust
 
@@ -61,9 +61,11 @@ Or declare it in `Cargo.toml`:
 
 ```toml
 [dependencies]
-bloxwap-hyperliquid = "0.14"
+bloxwap-hyperliquid = "0.15"
 tokio = { version = "1", features = ["full"] }
 ```
+
+Library-only consumers can set `default-features = false` on `bloxwap-hyperliquid` to omit the `cli` feature (`clap`, `tokio/rt-multi-thread`, `tokio/net`, and `tokio/signal`).
 
 The library target is named `hyperliquid` (`use hyperliquid::*;`). To install the bundled CLI and local HTTP/WebSocket RPC proxy binary:
 
@@ -73,7 +75,7 @@ cargo install bloxwap-hyperliquid
 
 ## Release status
 
-`0.14.0` is an early developer preview for both `@bloxwap/hyperliquid` (npm) and `bloxwap-hyperliquid` (crates.io). Expect breaking changes before `1.0`. See the [TypeScript changelog](packages/hyperliquid/CHANGELOG.md) and [Rust changelog](packages/hyperliquid-rs/CHANGELOG.md) for release notes.
+`0.15.x` is an early developer preview for both `@bloxwap/hyperliquid` (npm) and `bloxwap-hyperliquid` (crates.io). Expect breaking changes before `1.0`. See the [TypeScript changelog](packages/hyperliquid/CHANGELOG.md) and [Rust changelog](packages/hyperliquid-rs/CHANGELOG.md) for release notes.
 
 ## Usage (TypeScript)
 
@@ -141,7 +143,7 @@ const result = await exchange.order({
 });
 
 await exchange.updateLeverage({ asset: 0, isCross: true, leverage: 5 });
-await exchange.withdraw3({ destination: "0x...", amount: "1" });
+await exchange.withdraw({ destination: "0x...", amount: "1" });
 ```
 
 For low-latency bots, pass the raw private key string as `wallet` to sign with WASM secp256k1 by default (with a pure-JS fallback), install optional `hash-wasm` for keccak acceleration, and batch orders into one `exchange.order({ orders: [...] })` call. Details in the [low-latency recipe](https://bloxwap.github.io/hyperliquid/docs/signing/#low-latency-recipe-bots--hft).
@@ -254,7 +256,7 @@ bun run build:all
 bun run bench:compare
 ```
 
-Type-checking and declaration emit use [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the TypeScript 7 compiler, which ships native binaries for macOS arm64 and Linux x64/arm64. On other platforms, or to compare against TypeScript 5, run `bun run typecheck:tsc` and build with `HL_TSC=tsc bun run build`.
+Type-checking and declaration emit use [tsrs](https://github.com/oxc-project/tsrs), the Rust port of the TypeScript 7 compiler, which ships native binaries for macOS (arm64/x64), Linux (arm64/x64), and Windows (arm64/x64).
 
 To develop the documentation, run `bun run docs:dev` and open `http://localhost:3901`. See the [documentation app guide](apps/docs/README.md) for content checks, production builds, and GitHub Pages deployment.
 

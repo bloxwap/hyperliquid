@@ -27,16 +27,16 @@ Error
       └─ WebSocketRequestError
 ```
 
-| Class                   | Thrown from                                                                    | Inspect                         |
-| ----------------------- | ------------------------------------------------------------------------------ | ------------------------------- |
-| `ValidationError`       | Schema parsing, before any network I/O                                         | `message`, `cause.issues`       |
-| `FormatError`           | `formatPrice` / `formatSize`, before network I/O                               | `message`                       |
-| `AbstractWalletError`   | Signing layer (viem / custom adapter)                                          | `cause`                         |
-| `CanonicalizeError`     | `canonicalize()` helper during low-level signing                               | `message`                       |
-| `ApiRequestError`       | Hyperliquid API returned an error response                                     | `message`, `response`           |
-| `HttpRequestError`      | `fetch` failed, non-2xx / non-JSON, or a 200-OK `{ "type": "error" }` envelope | `response`, `status`, `cause`   |
-| `HttpRateLimitError`    | Server answered 429 (rate limited)                                             | `status`, `retryAfter`, `cause` |
-| `WebSocketRequestError` | WebSocket operation failed                                                     | `message`, `cause`              |
+| Class                   | Thrown from                                                                                                                  | Inspect                         |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `ValidationError`       | Schema parsing, before any network I/O                                                                                       | `message`, `cause.issues`       |
+| `FormatError`           | `formatPrice`, `formatSize`, `floatToWire`, `SymbolConverter` tick helpers (`roundPrice`, `getTickSize`), before network I/O | `message`                       |
+| `AbstractWalletError`   | Signing layer (viem / custom adapter)                                                                                        | `cause`                         |
+| `CanonicalizeError`     | `canonicalize()` helper during low-level signing                                                                             | `message`                       |
+| `ApiRequestError`       | Hyperliquid API returned an error response                                                                                   | `message`, `response`           |
+| `HttpRequestError`      | `fetch` failed, non-2xx / non-JSON, or a 200-OK `{ "type": "error" }` envelope                                               | `response`, `status`, `cause`   |
+| `HttpRateLimitError`    | Server answered 429 (rate limited)                                                                                           | `status`, `retryAfter`, `cause` |
+| `WebSocketRequestError` | WebSocket operation failed                                                                                                   | `message`, `cause`              |
 
 Both transport errors also carry a `request` field with the request payload **as it went over the wire**: a snapshot
 of the exact serialization the transport sent, with every `signature`/`signatures` value replaced by
@@ -72,8 +72,10 @@ try {
 
 ## `FormatError`
 
-Thrown by the [`formatPrice` and `formatSize`](utilities.md) helpers when a value cannot be turned into a valid
-Hyperliquid price or size — the input is not a finite number, or truncation collapses it to `0`.
+Thrown by the [`formatPrice`, `formatSize`, `floatToWire`, and `SymbolConverter` tick helpers (`roundPrice`, `getTickSize`)](utilities.md)
+when a value cannot be turned into a valid Hyperliquid wire decimal — for example when the input is not a finite number,
+`szDecimals` is not a non-negative integer, truncation or tick rounding collapses the value to `0`, a tick price is not
+greater than `0`, `floatToWire` would round by `>= 1e-12`, or a decimal exponent exceeds the `±1000` fixed-point bound.
 
 ```ts
 import { FormatError, formatPrice } from "@bloxwap/hyperliquid/utils";
@@ -96,6 +98,7 @@ Thrown when Hyperliquid's API processed the request and returned an error respon
 - `{ response: { type, data: { statuses: [...] } } }` — a bulk action (`order`, `cancel`, …) where individual
   entries carry `{ error: string }`;
 - `{ response: { data: { status: { error: string } } } }` — a single-status action (`twapOrder`, `twapCancel`);
+- `{ response: { data: { error: string } } }` — a data-level error response (`trailingStop`);
 - `{ type: "error", message?: string }` — the explorer endpoint's error envelope.
 
 `message` is the error text extracted from whichever shape matched.

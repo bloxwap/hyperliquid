@@ -7,7 +7,7 @@ import { source } from "@/lib/source";
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 export default function Layout({ children }: { children: ReactNode }) {
-  const { links: _links, ...options } = baseOptions();
+  const options = baseOptions();
   return (
     <DocsLayout
       tree={source.getPageTree()}
@@ -21,7 +21,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             </a>
             <div className="docs-sidebar-links">
               <a href="https://bloxwap.github.io/">Bloxwap</a>
-              <a href="https://bloxwap.github.io/privacy/">Privacy</a>
+              <a href={`${basePath}/privacy/`}>Privacy</a>
               <a href={`${basePath}/llms.txt`}>llms.txt</a>
             </div>
           </div>

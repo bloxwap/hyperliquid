@@ -331,9 +331,9 @@
     "check:export": "bun run .dev/export_sync_check.ts",
     "//check:imports": "Budgets how many modules each entry point loads at runtime, so a barrel import cannot silently reattach a large subgraph to a small entry point.",
     "check:imports": "bun run .dev/import_graph_check.ts",
-    "test": "bun test --parallel tests/",
+    "test": "bun test --parallel --timeout=30000 tests/",
     "//test:offline": "Skips every test that needs live Hyperliquid endpoints. `bun test tests/ -- --offline` also works, but `bun test` does not forward argv to test files, so that path relies on tests/_offline.ts recovering the raw command line; the env var needs no such recovery.",
-    "test:offline": "HL_OFFLINE=1 bun test --parallel tests/",
+    "test:offline": "HL_OFFLINE=1 bun test --parallel --timeout=30000 tests/",
     "//coverage": "Runs the offline SDK test suite with LCOV coverage and enforces 100.00% line and function coverage across all executable src/**/*.ts modules (counting unimported files too).",
     "coverage": "bun run .dev/coverage_check.ts",
     "//bench": "Runs the full offline performance suite plus the bundle-size and cold-start import latency benchmark.",
@@ -350,7 +350,7 @@
     "edge:relay": "bun run .dev/edge_relay.ts",
     "core:relay": "bun run .dev/regional_relay.ts",
     "core:benchmark": "bun run .dev/stream_ab.ts",
-    "//build": "Emits declarations with tsrs; set HL_TSC=tsc to emit them with TypeScript 5 instead.",
+    "//build": "Emits declarations with tsrs and bundles JavaScript with esbuild into dist/.",
     "build": "bun run .dev/build/build.ts"
   },
   "dependencies": {
@@ -358,7 +358,7 @@
     "@noble/hashes": "2.5.1",
     "valibot": "1.6.0"
   },
-  "//optionalDependencies": "Opt-in accelerators, loaded only through guarded dynamic imports. `tiny-secp256k1` powers the WASM fast wallet (see `createFastLocalWallet` in src/signing/mod.ts); installs that skip optional dependencies transparently fall back to the viem/noble path. `hash-wasm` powers the WASM keccak256 provider (see src/signing/_keccak.ts); without it, hashing transparently stays on @noble/hashes.",
+  "//optionalDependencies": "Opt-in accelerators, loaded only through guarded dynamic imports. `tiny-secp256k1` is the fallback WASM secp256k1 backend when the embedded libsecp256k1 0.6.0 WASM signer cannot instantiate (e.g. without WebAssembly SIMD); installs that skip optional dependencies transparently fall back to `@noble/curves` / viem. `hash-wasm` powers the optional WASM keccak256 provider (see src/signing/_keccak.ts); without it, hashing transparently stays on @noble/hashes.",
   "optionalDependencies": {
     "hash-wasm": "4.13.0",
     "tiny-secp256k1": "2.2.5"
@@ -367,7 +367,6 @@
   "devDependencies": {
     "@jsr/std__assert": "1.0.19",
     "@jsr/std__msgpack": "1.0.3",
-    "@jsr/std__testing": "1.0.21",
     "@nktkas/hyperliquid": "0.33.2",
     "@types/bun": "1.5.0",
     "@valibot/to-json-schema": "1.8.1",

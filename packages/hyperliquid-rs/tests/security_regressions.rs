@@ -135,6 +135,42 @@ fn raw_deflate_bombs_are_rejected_in_both_decompressors() {
 // 3. HTTP redirect SSRF disabled & bounded response / gzip bomb protection
 // ---------------------------------------------------------------------------
 
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut pending = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        let n = socket.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        pending.extend_from_slice(&tmp[..n]);
+    };
+    let header_str = String::from_utf8_lossy(&pending[..header_end]);
+    let content_length = header_str
+        .lines()
+        .find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                val.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    let total_len = header_end + content_length;
+    while pending.len() < total_len {
+        let n = socket.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        pending.extend_from_slice(&tmp[..n]);
+    }
+    Some(String::from_utf8_lossy(&pending[..total_len]).into_owned())
+}
+
 async fn spawn_raw_http_server(
     handler: impl Fn(usize, String) -> Vec<u8> + Send + Sync + 'static,
 ) -> (String, Arc<AtomicUsize>) {
@@ -149,9 +185,7 @@ async fn spawn_raw_http_server(
             let h = Arc::clone(&handler);
             let idx = hits_srv.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 8192];
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let req = read_http_request(&mut socket).await.unwrap_or_default();
                 let resp = h(idx, req);
                 let _ = socket.write_all(&resp).await;
                 let _ = socket.shutdown().await;
@@ -275,6 +309,10 @@ impl MockSubUpstream {
         })
     }
 
+    fn listener_count(&self) -> usize {
+        self.listeners.lock().len()
+    }
+
     fn emit(&self, val: Value) {
         let ls = self.listeners.lock().clone();
         for l in ls {
@@ -331,7 +369,13 @@ async fn multi_ws_rejects_future_and_invalid_watermark_poisoning() {
         )
         .await
         .unwrap();
-    tokio::task::yield_now().await;
+    for _ in 0..100 {
+        if healthy.listener_count() >= 1 && malicious.listener_count() >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(healthy.listener_count() >= 1 && malicious.listener_count() >= 1);
 
     healthy.emit(json!({"coin": "BTC", "time": now}));
     // Malicious upstream tries to poison the shared monotonic watermark with absurd future / invalid timestamps.
@@ -531,4 +575,359 @@ async fn websocket_transport_does_not_wedge_on_stalled_peer() {
         .expect("WebSocketTransport::close wedged on stalled peer");
 
     server.abort();
+}
+
+// ---------------------------------------------------------------------------
+// 8. Fuzz regressions: SymbolConverter/DecimalParts/time/FakeRuntime/format overflow safety
+// ---------------------------------------------------------------------------
+
+#[test]
+fn symbol_converter_skips_overflowing_spot_and_outcome_asset_ids_without_panicking() {
+    let empty_meta = json!({ "universe": [] });
+    let empty_spot = json!({ "tokens": [], "universe": [] });
+
+    let spot = json!({
+        "tokens": [
+            { "index": 0, "name": "USDC", "szDecimals": 2 },
+            { "index": 1, "name": "HYPE", "szDecimals": 2 }
+        ],
+        "universe": [
+            { "index": u64::MAX, "name": "@overflow", "tokens": [1, 0] },
+            { "index": 1, "name": "@1", "tokens": [1, 0] }
+        ]
+    });
+    let sc_spot = SymbolConverter::from_raw_metadata(&empty_meta, &spot, None, None).unwrap();
+    assert_eq!(sc_spot.get_asset_id("HYPE/USDC"), Some(10_001));
+
+    let outcome = json!({
+        "outcomes": [
+            {
+                "outcome": u64::MAX / 10,
+                "name": "OverflowAdd",
+                "description": "plain",
+                "sideSpecs": [{ "name": "Yes" }]
+            },
+            {
+                "outcome": u64::MAX,
+                "name": "OverflowMul",
+                "description": "plain",
+                "sideSpecs": [{ "name": "Yes" }]
+            },
+            {
+                "outcome": 42,
+                "name": "Valid",
+                "description": "plain",
+                "sideSpecs": [{ "name": "Yes" }]
+            }
+        ],
+        "questions": []
+    });
+    let sc_out =
+        SymbolConverter::from_raw_metadata(&empty_meta, &empty_spot, Some(&outcome), None).unwrap();
+    assert_eq!(sc_out.get_asset_id("overflowadd-yes"), None);
+    assert_eq!(sc_out.get_asset_id("overflowmul-yes"), None);
+    assert_eq!(sc_out.get_asset_id("valid-yes"), Some(100_000_420));
+}
+
+#[test]
+fn decimal_parts_half_even_rounding_saturates_extreme_exponents_without_panicking() {
+    let mut d1 = DecimalParts::new(1, "6".to_owned(), i64::MAX).unwrap();
+    d1.to_decimal_places_half_even(-i64::MAX);
+    assert!(matches!(d1.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    let mut d2 = DecimalParts::new(1, "99".to_owned(), i64::MAX).unwrap();
+    d2.to_significant_digits_half_even(1);
+    assert!(matches!(d2.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    let mut d3 = DecimalParts::new(1, "6".to_owned(), i64::MAX).unwrap();
+    d3.to_significant_digits_half_even(0);
+    assert!(matches!(d3.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    // Plain integer fast path enforces MAX_FIXED_EXPONENT identically to the slow path.
+    let huge_int = format!("1{}", "0".repeat(1_500));
+    assert!(matches!(
+        format_price(&huge_int, 0, MarketType::Perp),
+        Err(HyperliquidError::Format(_))
+    ));
+    assert!(matches!(
+        format_size(&huge_int, 0),
+        Err(HyperliquidError::Format(_))
+    ));
+}
+
+#[test]
+fn time_calendar_helpers_and_fake_runtime_do_not_overflow_at_i64_extremes() {
+    use hyperliquid::utils::time::{civil_from_days, days_from_civil, weekday_from_days};
+
+    assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
+    assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
+
+    let (max_y, max_m, max_d) = civil_from_days(i64::MAX);
+    assert!(max_y > 0 && (1..=12).contains(&max_m) && (1..=31).contains(&max_d));
+    assert_eq!(days_from_civil(max_y, max_m, max_d), Some(i64::MAX));
+
+    let (min_y, min_m, min_d) = civil_from_days(i64::MIN);
+    assert!(min_y < 0 && (1..=12).contains(&min_m) && (1..=31).contains(&min_d));
+    assert_eq!(days_from_civil(min_y, min_m, min_d), Some(i64::MIN));
+
+    assert!(weekday_from_days(i64::MAX) < 7);
+    assert!(weekday_from_days(i64::MIN) < 7);
+
+    let rt = FakeRuntime::new(i64::MAX);
+    rt.advance_ms(100.0);
+    assert_eq!(rt.now_ms(), i64::MAX);
+    rt.advance_ms(f64::NAN);
+    assert!(rt.monotonic_ms().is_finite());
+}
+
+#[test]
+fn decimal_utf8_boundaries_exact_decimal_non_finite_and_symbol_sz_decimals_overflow() {
+    use hyperliquid::utils::format::exact_decimal_parts;
+
+    // Multi-byte UTF-8 in public DecimalParts.digits must never panic on truncate or slice.
+    let mut d1 = DecimalParts {
+        sign: 1,
+        digits: "é6".to_owned(),
+        exp: 1,
+    };
+    d1.to_decimal_places(0);
+    assert!(std::str::from_utf8(d1.digits.as_bytes()).is_ok());
+
+    let mut d2 = DecimalParts {
+        sign: 1,
+        digits: "é6".to_owned(),
+        exp: 1,
+    };
+    d2.to_significant_digits(1);
+    assert!(std::str::from_utf8(d2.digits.as_bytes()).is_ok());
+
+    let d3 = DecimalParts {
+        sign: 1,
+        digits: "é6".to_owned(),
+        exp: 1,
+    };
+    assert!(matches!(d3.try_to_fixed(), Err(HyperliquidError::Format(_))));
+
+    // exact_decimal_parts guards NaN / Infinity cleanly.
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let parts = exact_decimal_parts(bad);
+        assert!(parts.digits.is_empty());
+        assert_eq!(parts.exp, 0);
+    }
+
+    // SymbolConverter skips szDecimals > u32::MAX instead of truncating to 0.
+    let meta = json!({
+        "universe": [
+            { "name": "WRAP", "szDecimals": (u32::MAX as u64) + 1 },
+            { "name": "BTC", "szDecimals": 5 }
+        ]
+    });
+    let spot = json!({
+        "tokens": [
+            { "index": 0, "name": "BAD", "szDecimals": (u32::MAX as u64) + 1 },
+            { "index": 1, "name": "USDC", "szDecimals": 8 }
+        ],
+        "universe": [{ "index": 0, "name": "@0", "tokens": [0, 1] }]
+    });
+    let sc = SymbolConverter::from_raw_metadata(&meta, &spot, None, None).unwrap();
+    assert_eq!(sc.get_asset_id("WRAP"), None);
+    assert_eq!(sc.get_asset_id("BTC"), Some(1));
+    assert_eq!(sc.get_asset_id("BAD/USDC"), None);
+}
+
+#[test]
+fn msgpack_depth_limit_nonce_i64_max_and_routing_deep_trees_do_not_panic() {
+    use hyperliquid::signing::msgpack::encode_l1_to_vec;
+    use hyperliquid::signing::user_signed::hyperliquid_sign_domain_separator;
+    use hyperliquid::transport::websocket::routing::{
+        is_subset, normalize_value, normalized_equals, specificity,
+    };
+
+    // Deeply nested JSON returns Err instead of overflowing the stack.
+    let mut deep = json!(1);
+    for _ in 0..300 {
+        deep = json!({ "a": deep });
+    }
+    assert!(matches!(
+        encode_l1_to_vec(&deep),
+        Err(HyperliquidError::Validation(_))
+    ));
+
+    // Routing helpers handle deep JSON trees without stack overflow.
+    assert_eq!(specificity(&deep), 1);
+    assert!(normalized_equals(&deep, &deep));
+    assert!(is_subset(&deep, &deep));
+    let _ = normalize_value(&deep);
+
+    // NonceManager at i64::MAX saturates safely without debug-mode overflow panic.
+    let rt = Arc::new(FakeRuntime::new(i64::MAX));
+    let nm = NonceManager::with_config(64, rt);
+    let n1 = nm.get_nonce("k");
+    let n2 = nm.get_nonce("k");
+    assert_eq!(n1, i64::MAX as u64);
+    assert_eq!(n2, i64::MAX as u64);
+
+    // Domain separator cache remains bounded under high chain_id cardinality.
+    for cid in 1..400u64 {
+        let sep = hyperliquid_sign_domain_separator(cid);
+        assert_ne!(sep, [0u8; 32]);
+    }
+}
+
+#[tokio::test]
+async fn transport_option_validation_extreme_timeouts_and_reader_clock_bounds() {
+    use hyperliquid::core::book::{snapshot, CoreBook, CoreLevel};
+    use hyperliquid::core::reader::{BookReadOptions, CoreReader, CoreReaderOptions};
+    use hyperliquid::transport::hedged::{HedgedTransport, HedgedTransportOptions, HedgedUpstream};
+    use hyperliquid::transport::info_cache::{InfoCacheOptions, InfoCacheTransport};
+
+    struct DummyReq;
+    #[async_trait]
+    impl RequestTransport for DummyReq {
+        fn is_testnet(&self) -> bool {
+            true
+        }
+        async fn request(
+            &self,
+            _: Endpoint,
+            _: &Value,
+            _: Option<CancellationToken>,
+        ) -> Result<Value> {
+            Ok(json!({ "ok": true }))
+        }
+    }
+
+    struct DummySub;
+    #[async_trait]
+    impl SubscriptionTransport for DummySub {
+        fn is_testnet(&self) -> bool {
+            true
+        }
+        async fn subscribe(
+            &self,
+            _: &str,
+            _: Value,
+            _: SubscriptionListener,
+            _: SubscribeOptions,
+        ) -> Result<Subscription> {
+            Ok(Subscription::new(
+                Box::new(|| Box::pin(async { Ok(()) })),
+                CancellationToken::new(),
+                Arc::new(Mutex::new(None)),
+            ))
+        }
+    }
+
+    // HedgedTransport rejects invalid numeric options instead of poisoning EWMA with NaN.
+    for opts in [
+        HedgedTransportOptions {
+            ewma_alpha: f64::NAN,
+            ..Default::default()
+        },
+        HedgedTransportOptions {
+            ewma_alpha: 0.0,
+            ..Default::default()
+        },
+        HedgedTransportOptions {
+            hedge_factor: f64::INFINITY,
+            ..Default::default()
+        },
+        HedgedTransportOptions {
+            failure_threshold: 0,
+            ..Default::default()
+        },
+        HedgedTransportOptions {
+            min_hedge_delay_ms: 500,
+            max_hedge_delay_ms: 100,
+            ..Default::default()
+        },
+    ] {
+        assert!(HedgedTransport::new(
+            vec![HedgedUpstream {
+                name: "a".into(),
+                transport: Arc::new(DummyReq),
+                endpoints: None,
+                info_types: None,
+            }],
+            opts,
+        )
+        .is_err());
+    }
+
+    // MultiWebSocketTransport rejects absurd dedup_cache_size instead of OOM-aborting.
+    assert!(MultiWebSocketTransport::new(
+        vec![MultiWebSocketUpstream {
+            name: "a".into(),
+            transport: Arc::new(DummySub),
+        }],
+        MultiWebSocketTransportOptions {
+            dedup_cache_size: usize::MAX,
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    // InfoCacheTransport handles deeply nested keys iteratively without stack overflow.
+    let cache = InfoCacheTransport::new(Arc::new(DummyReq), InfoCacheOptions::default()).unwrap();
+    let mut deep = json!({ "type": "allMids" });
+    for _ in 0..300 {
+        deep = json!({ "nested": deep, "type": "allMids" });
+    }
+    assert!(cache.request(Endpoint::Info, &deep, None).await.is_ok());
+
+    // HttpTransport with u64::MAX timeout_ms never panics on Instant + Duration.
+    let http = HttpTransport::new(HttpTransportOptions {
+        is_testnet: Some(true),
+        timeout_ms: Some(u64::MAX),
+        api_url: Some("http://127.0.0.1:1".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(http
+        .request(Endpoint::Info, &json!({ "type": "allMids" }), Some(cancel))
+        .await
+        .is_err());
+
+    // CoreReader does not overflow i64 at i64::MAX / i64::MIN or u64::MAX reconcile/max_age.
+    for now in [i64::MAX, i64::MIN] {
+        let mut opts = CoreReaderOptions::new(Arc::new(DummySub));
+        opts.markets = vec!["BTC".into()];
+        opts.runtime = Some(Arc::new(FakeRuntime::new(now)));
+        opts.reconcile_ms = u64::MAX;
+        let reader = CoreReader::create(opts).await.unwrap();
+        let book = snapshot(CoreBook {
+            coin: "BTC".into(),
+            time: 1000,
+            levels: [
+                vec![CoreLevel {
+                    px: "100".into(),
+                    sz: "1".into(),
+                    n: Some(1),
+                }],
+                vec![CoreLevel {
+                    px: "101".into(),
+                    sz: "1".into(),
+                    n: Some(1),
+                }],
+            ],
+        })
+        .unwrap();
+        let _ = reader.ingest_book("s", book);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let _ = reader
+            .book_fresh(
+                "BTC",
+                BookReadOptions {
+                    max_age_ms: Some(u64::MAX),
+                    after_time: None,
+                    timeout_ms: u64::MAX,
+                    cancel: Some(cancel),
+                },
+            )
+            .await;
+        reader.close().await;
+    }
 }

@@ -50,7 +50,7 @@ export interface DecimalParts {
 const MAX_EXP = 9e15;
 const MIN_EXP = -9e15;
 /** Maximum fixed-point exponent magnitude allowed when expanding to plain decimal notation. */
-const MAX_FIXED_EXPONENT = 1_000;
+export const MAX_FIXED_EXPONENT = 1_000;
 
 /** Whether an ASCII char code is a digit — the `\d` of decimal.js's acceptance grammar. */
 function isDigit(code: number): boolean {
@@ -124,6 +124,9 @@ function scanDecimal(str: string, sign: 1 | -1): DecimalParts | null {
  * @throws {FormatError} If the value is unparsable or not finite.
  */
 export function toDecimal(value: string | number, field: "price" | "size"): DecimalParts {
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new FormatError(`Invalid ${field}: expected string or number`);
+  }
   let str = typeof value === "number" ? String(value) : value;
 
   let sign: 1 | -1 = 1;

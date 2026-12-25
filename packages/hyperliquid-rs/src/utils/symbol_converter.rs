@@ -628,10 +628,11 @@ fn process_perps(draft: &mut SymbolSnapshot, perp_meta: &Value) {
         ) else {
             continue;
         };
+        let Ok(sz_decimals) = u32::try_from(sz_decimals) else {
+            continue;
+        };
         draft.name_to_asset_id.insert(name.to_owned(), index as u64);
-        draft
-            .name_to_sz_decimals
-            .insert(name.to_owned(), sz_decimals as u32);
+        draft.name_to_sz_decimals.insert(name.to_owned(), sz_decimals);
     }
 }
 
@@ -646,7 +647,10 @@ fn process_spot(draft: &mut SymbolSnapshot, spot_meta: &Value) {
             ) else {
                 continue;
             };
-            token_map.insert(idx, (name, sz_decimals as u32));
+            let Ok(sz_decimals) = u32::try_from(sz_decimals) else {
+                continue;
+            };
+            token_map.insert(idx, (name, sz_decimals));
         }
     }
 
@@ -674,7 +678,9 @@ fn process_spot(draft: &mut SymbolSnapshot, spot_meta: &Value) {
             continue;
         };
 
-        let asset_id = 10_000 + market_index;
+        let Some(asset_id) = 10_000u64.checked_add(market_index) else {
+            continue;
+        };
         let base_quote_key = format!("{base_name}/{quote_name}");
         draft
             .name_to_asset_id
@@ -732,7 +738,12 @@ async fn load_builder_dexs(
 }
 
 fn process_builder_meta(draft: &mut SymbolSnapshot, data: &Value, dex_index: usize) {
-    let offset = 100_000 + (dex_index as u64) * 10_000;
+    let Some(offset) = (dex_index as u64)
+        .checked_mul(10_000)
+        .and_then(|v| 100_000u64.checked_add(v))
+    else {
+        return;
+    };
     let Some(universe) = data.get("universe").and_then(Value::as_array) else {
         return;
     };
@@ -743,12 +754,14 @@ fn process_builder_meta(draft: &mut SymbolSnapshot, data: &Value, dex_index: usi
         ) else {
             continue;
         };
-        draft
-            .name_to_asset_id
-            .insert(name.to_owned(), offset + index as u64);
-        draft
-            .name_to_sz_decimals
-            .insert(name.to_owned(), sz_decimals as u32);
+        let Some(asset_id) = offset.checked_add(index as u64) else {
+            continue;
+        };
+        let Ok(sz_decimals) = u32::try_from(sz_decimals) else {
+            continue;
+        };
+        draft.name_to_asset_id.insert(name.to_owned(), asset_id);
+        draft.name_to_sz_decimals.insert(name.to_owned(), sz_decimals);
     }
 }
 
@@ -882,9 +895,14 @@ fn process_outcome_markets(draft: &mut SymbolSnapshot, outcome_meta: &Value) {
             if slug.is_empty() {
                 continue;
             }
-            draft
-                .name_to_asset_id
-                .insert(slug.clone(), 100_000_000 + 10 * outcome_id + side_idx as u64);
+            let Some(asset_id) = outcome_id
+                .checked_mul(10)
+                .and_then(|v| 100_000_000u64.checked_add(v))
+                .and_then(|v| v.checked_add(side_idx as u64))
+            else {
+                continue;
+            };
+            draft.name_to_asset_id.insert(slug.clone(), asset_id);
             draft.name_to_sz_decimals.insert(slug.clone(), 0);
             draft.outcome_names.insert(slug);
         }

@@ -111,15 +111,16 @@ release itself.
 `subscription/l2book_dispatch_50_coins` subscribes 50 coins on one channel, injects 500 frames for **one** coin, and
 reports **`invocationsPerTick`**: how many listeners a single frame runs.
 
-|                     | invocationsPerTick                      |
-| ------------------- | --------------------------------------- |
-| Pre-fix (this tree) | 50 (every listener runs, 49 discard)    |
-| Post-fix (expected) | 1 (routed to the matching subscription) |
+|                      | invocationsPerTick                      |
+| -------------------- | --------------------------------------- |
+| Pre-fix (historical) | 50 (every listener runs, 49 discard)    |
+| Post-fix (this tree) | 1 (routed to the matching subscription) |
 
 `subscription/*_frame_dispatch_e2e` times a raw frame's full path — socket JSON text through parse and routing to the
 subscribed listener — for `l2Book` and for the three user-account channels a balance feed lives on:
 `clearinghouseState`, `spotState`, and `webData3` (`scenarios/user_account_channels.ts`). `subscription/user_dispatch_15_users`
-crowds the maximum allowed 15 users onto one channel and asserts a frame for one user still runs exactly one listener
+exercises the maximum allowed 14 unique users (historical scenario name) onto one channel and asserts a frame for one
+user still runs exactly one listener
 (the `BY_USER` route); `subscription/subscribe_user_trio` measures establishing the three account subscriptions a feed
 makes at session start and on every reconnect.
 
@@ -232,14 +233,14 @@ Exchange-side processing and rate limits are not part of either measurement.
 `fastAssetCtxs` events are base64 + raw-DEFLATE payloads decompressed through a sequential promise queue. The test
 subscribes with a listener that throws on the 2nd message, sends 5 messages, and asserts messages 3–5 still arrive.
 
-|                     | result                                                                     |
-| ------------------- | -------------------------------------------------------------------------- |
-| Pre-fix (this tree) | **FAILS** — the throw rejects the shared queue, later messages are dropped |
-| Post-fix (expected) | passes                                                                     |
+|                      | result                                                                     |
+| -------------------- | -------------------------------------------------------------------------- |
+| Pre-fix (historical) | **FAILS** — the throw rejects the shared queue, later messages are dropped |
+| Post-fix (this tree) | passes                                                                     |
 
-Pre-fix, the dead queue also produces an unhandled rejection, and Bun's test runner fails a test on an unhandled
-rejection unconditionally — so the reported failure is `error: listener boom` and the assertion is never reached. Both
-symptoms have the same cause; a fix that isolates listener errors per message removes both.
+Pre-fix, the dead queue also produced an unhandled rejection, and Bun's test runner fails a test on an unhandled
+rejection unconditionally — so the reported failure was `error: listener boom` and the assertion was never reached.
+Both symptoms had the same cause; isolating listener errors per message removed both.
 
 ## Notes
 
@@ -255,12 +256,8 @@ symptoms have the same cause; a fix that isolates listener errors per message re
 - Every report carries a **suite fingerprint**: a hash of the suite's source files (`scenarios/*.ts`, `_fixtures.ts`,
   `_helpers.ts`, `_harness.ts`, `run.ts`). The gate fails closed when it differs between the two revisions — a PR that
   edits anything under `tests/perf` changes the workload being compared and is flagged for explicit review rather than
-  waved through. Reports recorded before fingerprinting trip a presence-parity check; `--allow-unfingerprinted-base`
-  excuses ONLY a pre-fingerprint base (never a current side that dropped fingerprints), and the fix is to re-record
-  the baseline / merge a fingerprinted base.
-- [`results/baseline.txt`](results/baseline.txt), `results/baseline_bench.log` and `results/baseline_test.log` are
-  historical artifacts: the pre-fix output of the original Deno `bench`/`test` suite this harness replaced. They are kept
-  as evidence of the pre-fix numbers and are not read by any tooling.
+  waved through. Reports recorded before fingerprinting fail the presence-parity check unconditionally; the fix is to
+  re-record the baseline / merge a fingerprinted base.
 
 ## Quota isolation
 
@@ -286,8 +283,7 @@ regression workload and its fingerprint remain unchanged.
    serializing each signature and metadata afresh. Unknown inputs, altered descriptors, replacement actions or
    signatures, and custom `toJSON` behavior fall back to native serialization. Caches are weakly owned.
 3. **Turn MessagePack field names into atoms.** Rejected: a single-character ASCII shortcut and a bounded
-   encoded-key dictionary both slowed the existing writer on both engines. Those candidates remain in the
-   experiment script, with no production encoder changes.
+   encoded-key dictionary both slowed the existing writer on both engines, so no production encoder changes were made.
 
 Warm execution of a reused action, with a real WASM local signer and mock transports that materialize the
 outgoing UTF-8 bytes, measured on Apple M3 Max:
@@ -325,21 +321,5 @@ For the separate sign/submit path with a real WASM signer, a reused 1,000-order 
 measured 1,292.6 → 60.1 µs on Bun and 1,372.3 → 150.5 µs on Node. These timings include signing, immutable
 request preparation, transport overhead, and outgoing UTF-8 materialization; network latency is excluded.
 
-Run the candidate search from the SDK directory with either engine:
-
-```sh
-bun .dev/perf/optimization_search.ts --out /tmp/search-bun.json
-node .dev/perf/optimization_search.ts --out /tmp/search-node.json
-
-# Pair actual implementations with an original package snapshot containing src/, package.json,
-# and access to the same dependencies. Both optional accelerators should be installed.
-bun .dev/perf/optimization_verify.ts --compare-dir /path/to/original-sdk --out /tmp/verify-bun.json
-node .dev/perf/optimization_verify.ts --compare-dir /path/to/original-sdk --out /tmp/verify-node.json
-
-# Measure the separate sign/submit path alone.
-bun .dev/perf/optimization_verify.ts --compare-dir /path/to/original-sdk --filter staged --out /tmp/staged-bun.json
-node .dev/perf/optimization_verify.ts --compare-dir /path/to/original-sdk --filter staged --out /tmp/staged-node.json
-```
-
-The recorded medians, p90s, environment, decisions, and validation are in
-[`optimization_summary.json`](../../.dev/perf/results/optimization_summary.json).
+The one-off optimization search scripts and raw summary logs used for this comparison were retired after the winning
+optimizations landed; ongoing regressions are gated by `bun run perf:gate`.

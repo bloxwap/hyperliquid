@@ -16,8 +16,8 @@ on:
   # Re-run the full scan (enforced) when the scan setup or its ignore lists change.
   pull_request:
     paths:
-      - .github/workflows/security-nightly.yml
       - .github/workflows/** # enforced workflow lint runs on workflow changes
+      - .github/actionlint.yaml
       - .github/actions/**
       - osv-scanner.toml
       - .gitleaksignore
@@ -27,7 +27,7 @@ permissions: {}
 
 concurrency:
   group: security-nightly-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scan:

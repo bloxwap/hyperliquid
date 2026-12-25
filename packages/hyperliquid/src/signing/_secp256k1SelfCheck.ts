@@ -1,16 +1,18 @@
 /**
- * Known-answer self-check for the optional `tiny-secp256k1` module.
+ * Known-answer self-check and loader for the WASM secp256k1 backends: the embedded libsecp256k1
+ * 0.6.0 signer (`_secp256k1Embedded.ts`) and the optional `tiny-secp256k1` fallback.
  *
- * Both the raw-key wallet and {@linkcode createFastLocalWallet} sign with this module, so a build
- * that has the right three functions but the wrong curve, nonce, or recovery id must be refused
- * before it touches a real key. The vector is a fixed key over a fixed digest; the expected
- * signature (64-byte `r || s`, then `v` = 27/28) was captured from viem.
+ * Both the raw-key wallet and {@linkcode createFastLocalWallet} sign with these backends, so a
+ * build that has the right three functions but the wrong curve, nonce, public-key derivation, or
+ * recovery id must be refused before it touches a real key. The vector is a fixed key over a
+ * fixed digest; the expected signature (64-byte `r || s`, then `v` = 27/28) was captured from
+ * viem.
  * @module
  */
 
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 
-/** The subset of the `tiny-secp256k1` API both WASM signers rely on. */
+/** The `tiny-secp256k1`-compatible API both WASM secp256k1 backends implement. */
 export interface TinySecp256k1 {
   isPrivate(d: Uint8Array): boolean;
   pointFromScalar(d: Uint8Array, compressed?: boolean): Uint8Array | null;

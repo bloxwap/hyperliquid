@@ -48,15 +48,26 @@ export class NodeBookFeed {
   constructor(private readonly onBook?: (frame: NodeBookFrame) => void) {}
   ingest(frame: NodeBookFrame): void {
     try {
-      const prior = this.books.get(frame.coin);
       if (
-        !Number.isSafeInteger(frame.height) ||
-        frame.height < 0 ||
+        typeof frame !== "object" ||
+        frame === null ||
         typeof frame.coin !== "string" ||
         !frame.coin ||
-        (prior && (frame.height !== prior.height + 1 || frame.time < prior.book.time)) ||
-        frame.levels.some((side) => side.some((level) => !Number.isSafeInteger(level.n) || level.n < 1))
+        !Number.isSafeInteger(frame.height) ||
+        frame.height < 0 ||
+        !Array.isArray(frame.levels) ||
+        frame.levels.length !== 2 ||
+        frame.levels.some(
+          (side) =>
+            !Array.isArray(side) ||
+            side.some(
+              (level) => typeof level !== "object" || level === null || !Number.isSafeInteger(level.n) || level.n < 1,
+            ),
+        )
       )
+        throw new TransportError("Invalid or discontinuous node stream");
+      const prior = this.books.get(frame.coin);
+      if (prior && (frame.height !== prior.height + 1 || frame.time < prior.book.time))
         throw new TransportError("Invalid or discontinuous node stream");
       this.books.set(frame.coin, { height: frame.height, book: snapshot(frame) });
     } catch (error) {
@@ -167,14 +178,16 @@ export class HyperCoreNodeTransport implements IRequestTransport<"info"> {
       if (!supported.has(query.type)) throw new TransportError("Unsupported local read");
       if (query.type === "exchangeStatus" || !this.fresh(this.lastTime)) {
         const status = await this.node.request<{ time: number }>("info", { type: "exchangeStatus" }, signal);
-        if (!this.fresh(status.time)) throw new TransportError("Local node is stale");
+        if (!status || typeof status !== "object" || !this.fresh(status.time))
+          throw new TransportError("Local node is stale");
         this.lastTime = status.time;
         if (query.type === "exchangeStatus") return status as T;
       }
       const response = await this.node.request<T>("info", safePayload, signal);
       if (
         !this.fresh(this.lastTime) ||
-        (query.type === "clearinghouseState" && !this.fresh((response as { time: number }).time))
+        (query.type === "clearinghouseState" &&
+          (!response || typeof response !== "object" || !this.fresh((response as unknown as { time: number }).time)))
       )
         throw new TransportError("Local state expired");
       return response;

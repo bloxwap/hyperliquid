@@ -38,23 +38,6 @@ export type MsgpackValue =
   | { readonly [key: string]: MsgpackValue };
 
 /**
- * Opaque marker wrapping a subtree that has already been through the L1 normalization (`preadjustL1Action`
- * in `_l1.ts`). {@linkcode MsgpackWriter.valueL1} unwraps it on sight and encodes the subtree with the
- * strict path: the normalization is idempotent, so the bytes are exactly what normalizing the raw subtree
- * inline would produce, without paying the per-node checks twice. Multi-sig hashes the same action in two
- * preimages, so the second hash reuses the marked subtree instead of re-walking it.
- *
- * Only meaningful inside L1 action-hash preimages — never place it in a wire payload.
- */
-export class Adjusted {
-  readonly value: MsgpackValue;
-  constructor(/** The adjusted subtree. */ value: MsgpackValue) {
-    // Marker only — the wrapped subtree is already L1-normalized.
-    this.value = value;
-  }
-}
-
-/**
  * Opaque marker wrapping already-serialized MessagePack bytes for a subtree.
  * {@linkcode MsgpackWriter.valueL1} and {@linkcode MsgpackWriter.value} copy the bytes verbatim
  * via {@linkcode MsgpackWriter.raw}, letting multi-sig encode an action once and splice it into
@@ -74,8 +57,7 @@ export class RawMsgpack {
  * normalization it applies inline also tolerates `undefined` properties (dropped), exotic objects such as
  * class instances and `Uint8Array` (encoded as maps of their own enumerable properties — the two-pass
  * `adjust` rebuilds those into plain objects before the strict encoder ever sees them), and
- * {@linkcode Adjusted} markers. The `Uint8Array` arm is intersected with a string index signature so the
- * shared map code indexes it without a cast — the same quirk `ValueType` in `_l1.ts` carries.
+ * {@linkcode RawMsgpack} markers.
  */
 export type L1Value =
   | string
@@ -84,7 +66,6 @@ export type L1Value =
   | boolean
   | null
   | undefined
-  | Adjusted
   | RawMsgpack
   | (Uint8Array & { readonly [key: string]: L1Value })
   | readonly L1Value[]
@@ -93,6 +74,8 @@ export type L1Value =
 const TEXT_ENCODER = new TextEncoder();
 const BIGINT_INT64_MIN = -(2n ** 63n);
 const BIGINT_UINT64_MAX = 2n ** 64n;
+const MAX_MSGPACK_DEPTH = 256;
+const MAX_RETAINED_BUFFER = 65_536;
 
 // --- Writer ----------------------------------------------------------------
 
@@ -112,16 +95,30 @@ export class MsgpackWriter {
   private buffer: Uint8Array<ArrayBuffer>;
   private dataView: DataView<ArrayBuffer>;
   private offset: number;
+  private depth: number;
 
   constructor() {
     this.buffer = new Uint8Array(1024);
     this.dataView = new DataView(this.buffer.buffer);
     this.offset = 0;
+    this.depth = 0;
   }
 
-  /** Rewinds to an empty payload, retaining the allocated storage. */
+  /** Rewinds to an empty payload, trimming oversized buffers so singleton writers stay bounded. */
   reset(): void {
     this.offset = 0;
+    this.depth = 0;
+    if (this.buffer.length > MAX_RETAINED_BUFFER) {
+      this.buffer = new Uint8Array(1024);
+      this.dataView = new DataView(this.buffer.buffer);
+    }
+  }
+
+  private enterContainer(): void {
+    if (this.depth >= MAX_MSGPACK_DEPTH) {
+      throw new Error("MessagePack nesting depth exceeded");
+    }
+    this.depth++;
   }
 
   /**
@@ -236,12 +233,6 @@ export class MsgpackWriter {
       }
       if (value instanceof RawMsgpack) {
         this.raw(value.bytes);
-        return;
-      }
-      if (value instanceof Adjusted) {
-        // Pre-normalized subtree: no `undefined`s remain and wide integers are already `bigint`,
-        // so the strict path reproduces the two-pass bytes with no per-node checks.
-        this.value(value.value);
         return;
       }
       this.mapL1Exotic(value as { readonly [key: string]: L1Value });
@@ -524,23 +515,28 @@ export class MsgpackWriter {
   }
 
   private array(value: readonly MsgpackValue[]): void {
-    if (value.length < 16) {
-      this.byte(0x90 | value.length);
-    } else if (value.length < 65536) {
-      this.ensure(3);
-      this.buffer[this.offset] = 0xdc;
-      this.dataView.setUint16(this.offset + 1, value.length);
-      this.offset += 3;
-    } else if (value.length < 4294967296) {
-      this.ensure(5);
-      this.buffer[this.offset] = 0xdd;
-      this.dataView.setUint32(this.offset + 1, value.length);
-      this.offset += 5;
-    } else {
-      throw new Error("Cannot safely encode array with size larger than 32 bits");
-    }
-    for (const entry of value) {
-      this.value(entry);
+    this.enterContainer();
+    try {
+      if (value.length < 16) {
+        this.byte(0x90 | value.length);
+      } else if (value.length < 65536) {
+        this.ensure(3);
+        this.buffer[this.offset] = 0xdc;
+        this.dataView.setUint16(this.offset + 1, value.length);
+        this.offset += 3;
+      } else if (value.length < 4294967296) {
+        this.ensure(5);
+        this.buffer[this.offset] = 0xdd;
+        this.dataView.setUint32(this.offset + 1, value.length);
+        this.offset += 5;
+      } else {
+        throw new Error("Cannot safely encode array with size larger than 32 bits");
+      }
+      for (const entry of value) {
+        this.value(entry);
+      }
+    } finally {
+      this.depth--;
     }
   }
 
@@ -550,26 +546,31 @@ export class MsgpackWriter {
    * count, which ignores inherited enumerable properties.
    */
   private map(value: { readonly [key: string]: MsgpackValue }): void {
-    const keys = Object.keys(value);
-    if (keys.length < 16) {
-      this.byte(0x80 | keys.length);
-    } else if (keys.length < 65536) {
-      this.ensure(3);
-      this.buffer[this.offset] = 0xde;
-      this.dataView.setUint16(this.offset + 1, keys.length);
-      this.offset += 3;
-    } else if (keys.length < 4294967296) {
-      this.ensure(5);
-      this.buffer[this.offset] = 0xdf;
-      this.dataView.setUint32(this.offset + 1, keys.length);
-      this.offset += 5;
-    } else {
-      throw new Error("Cannot safely encode map with size larger than 32 bits");
-    }
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      this.string(key);
-      this.value(value[key]);
+    this.enterContainer();
+    try {
+      const keys = Object.keys(value);
+      if (keys.length < 16) {
+        this.byte(0x80 | keys.length);
+      } else if (keys.length < 65536) {
+        this.ensure(3);
+        this.buffer[this.offset] = 0xde;
+        this.dataView.setUint16(this.offset + 1, keys.length);
+        this.offset += 3;
+      } else if (keys.length < 4294967296) {
+        this.ensure(5);
+        this.buffer[this.offset] = 0xdf;
+        this.dataView.setUint32(this.offset + 1, keys.length);
+        this.offset += 5;
+      } else {
+        throw new Error("Cannot safely encode map with size larger than 32 bits");
+      }
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        this.string(key);
+        this.value(value[key]);
+      }
+    } finally {
+      this.depth--;
     }
   }
 
@@ -606,25 +607,30 @@ export class MsgpackWriter {
    * `undefined` here and in the two-pass encoder alike, so both throw on it identically.
    */
   private arrayL1(value: readonly L1Value[]): void {
-    const length = value.length;
-    if (length < 16) {
-      this.byte(0x90 | length);
-    } else if (length < 65536) {
-      this.ensure(3);
-      this.buffer[this.offset] = 0xdc;
-      this.dataView.setUint16(this.offset + 1, length);
-      this.offset += 3;
-    } else if (length < 4294967296) {
-      this.ensure(5);
-      this.buffer[this.offset] = 0xdd;
-      this.dataView.setUint32(this.offset + 1, length);
-      this.offset += 5;
-    } else {
-      throw new Error("Cannot safely encode array with size larger than 32 bits");
-    }
-    for (let i = 0; i < length; i++) {
-      const entry = value[i];
-      this.valueL1(entry);
+    this.enterContainer();
+    try {
+      const length = value.length;
+      if (length < 16) {
+        this.byte(0x90 | length);
+      } else if (length < 65536) {
+        this.ensure(3);
+        this.buffer[this.offset] = 0xdc;
+        this.dataView.setUint16(this.offset + 1, length);
+        this.offset += 3;
+      } else if (length < 4294967296) {
+        this.ensure(5);
+        this.buffer[this.offset] = 0xdd;
+        this.dataView.setUint32(this.offset + 1, length);
+        this.offset += 5;
+      } else {
+        throw new Error("Cannot safely encode array with size larger than 32 bits");
+      }
+      for (let i = 0; i < length; i++) {
+        const entry = value[i];
+        this.valueL1(entry);
+      }
+    } finally {
+      this.depth--;
     }
   }
 
@@ -632,42 +638,32 @@ export class MsgpackWriter {
    * Fused map encoding for plain objects (the hot path — nearly every node of an action).
    * Iterates own enumerable keys directly via `for..in` without allocating an `Object.keys` array,
    * reserving 1 header byte for fixmaps (`< 16` entries, covering every standard Hyperliquid action
-   * struct) and backpatching in place. Drops `undefined` properties inline; if an own `__proto__`
-   * key preceded the first `undefined`, rewinds to {@linkcode MsgpackWriter.mapL1Counted} so the
-   * bytes remain identical to `adjust`'s rebuild semantics.
+   * struct) and backpatching in place. Drops `undefined` properties inline while preserving all
+   * own enumerable keys (including `"__proto__"`, matching `adjust`'s null-prototype rebuild).
    */
   private mapL1(value: { readonly [key: string]: L1Value }): void {
-    this.ensure(1);
-    const headerAt = this.offset;
-    this.offset = headerAt + 1;
-    let count = 0;
-    let omitted = false;
-    let hasProto = false;
-    for (const key in value) {
-      if (!Object.hasOwn(value, key)) continue;
-      const entry = value[key];
-      if (entry === undefined) {
-        omitted = true;
-        if (hasProto) {
-          this.offset = headerAt;
-          this.mapL1Counted(value, Object.keys(value));
-          return;
-        }
-        continue;
+    this.enterContainer();
+    try {
+      this.ensure(1);
+      const headerAt = this.offset;
+      this.offset = headerAt + 1;
+      let count = 0;
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        const entry = value[key];
+        if (entry === undefined) continue;
+        this.string(key);
+        this.valueL1(entry);
+        count++;
       }
-      if (key === "__proto__") {
-        if (omitted) continue;
-        hasProto = true;
+      if (count < 16) {
+        this.buffer[headerAt] = 0x80 | count;
+        return;
       }
-      this.string(key);
-      this.valueL1(entry);
-      count++;
+      this.expandMapHeader(headerAt, count);
+    } finally {
+      this.depth--;
     }
-    if (count < 16) {
-      this.buffer[headerAt] = 0x80 | count;
-      return;
-    }
-    this.expandMapHeader(headerAt, count);
   }
 
   /** Shifts a `>= 16`-entry map body right to fit its `map16`/`map32` header after optimistic 1-byte reservation. */
@@ -704,37 +700,38 @@ export class MsgpackWriter {
 
   /**
    * Counting counterpart of {@linkcode MsgpackWriter.mapL1}: the exact entry count is settled before the
-   * header is written. Mirrors `adjust`'s rebuild, which drops `undefined` values and also own
-   * `__proto__` data properties — assigning one onto the rebuilt plain object invokes the prototype
-   * setter instead of creating an own property, so the two-pass encoder never emits it from a rebuild.
-   * (A plain object that needs NO rebuild keeps an own `__proto__` key through `adjust`'s fast path, and
-   * so does the optimistic path above.)
+   * header is written. Mirrors `adjust`'s null-prototype rebuild, which drops `undefined` values while
+   * preserving every own enumerable key (including `"__proto__"`).
    */
   private mapL1Counted(value: { readonly [key: string]: L1Value }, keys: readonly string[]): void {
-    let count = 0;
-    for (const key of keys) {
-      if (key !== "__proto__" && value[key] !== undefined) count++;
-    }
-    if (count < 16) {
-      this.byte(0x80 | count);
-    } else if (count < 65536) {
-      this.ensure(3);
-      this.buffer[this.offset] = 0xde;
-      this.dataView.setUint16(this.offset + 1, count);
-      this.offset += 3;
-    } else {
-      // `count <= keys.length`, which the caller already range-checked against 2^32.
-      this.ensure(5);
-      this.buffer[this.offset] = 0xdf;
-      this.dataView.setUint32(this.offset + 1, count);
-      this.offset += 5;
-    }
-    for (const key of keys) {
-      if (key === "__proto__") continue;
-      const entry = value[key];
-      if (entry === undefined) continue;
-      this.string(key);
-      this.valueL1(entry);
+    this.enterContainer();
+    try {
+      let count = 0;
+      for (const key of keys) {
+        if (value[key] !== undefined) count++;
+      }
+      if (count < 16) {
+        this.byte(0x80 | count);
+      } else if (count < 65536) {
+        this.ensure(3);
+        this.buffer[this.offset] = 0xde;
+        this.dataView.setUint16(this.offset + 1, count);
+        this.offset += 3;
+      } else {
+        // `count <= keys.length`, which the caller already range-checked against 2^32.
+        this.ensure(5);
+        this.buffer[this.offset] = 0xdf;
+        this.dataView.setUint32(this.offset + 1, count);
+        this.offset += 5;
+      }
+      for (const key of keys) {
+        const entry = value[key];
+        if (entry === undefined) continue;
+        this.string(key);
+        this.valueL1(entry);
+      }
+    } finally {
+      this.depth--;
     }
   }
 }

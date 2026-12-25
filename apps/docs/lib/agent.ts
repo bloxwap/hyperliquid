@@ -3,10 +3,9 @@
 import sdkPackage from "../../../packages/hyperliquid/package.json";
 import { homeDescription, siteUrl } from "./social";
 
-export const origin = siteUrl.origin;
-export const repository = "https://github.com/bloxwap/hyperliquid";
-export const npmPackage = "https://www.npmjs.com/package/@bloxwap/hyperliquid";
-export const cratesPackage = "https://crates.io/crates/bloxwap-hyperliquid";
+const repository = "https://github.com/bloxwap/hyperliquid";
+const npmPackage = "https://www.npmjs.com/package/@bloxwap/hyperliquid";
+const cratesPackage = "https://crates.io/crates/bloxwap-hyperliquid";
 
 /** Company facts shared with the bloxwap.github.io root site. Keep them true. */
 export const organization = {
@@ -29,7 +28,7 @@ export const organization = {
 export type AgentPage = { url: string; title: string; description?: string };
 
 /** The published URL of a site path such as `/docs/clients/` or `llms.txt`. */
-export function absoluteUrl(path: string): string {
+function absoluteUrl(path: string): string {
   return new URL(path.replace(/^\/+/, ""), siteUrl).href;
 }
 

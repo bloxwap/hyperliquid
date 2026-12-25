@@ -2148,6 +2148,7 @@ struct GatedTransport {
     in_flight: AtomicUsize,
     max_concurrent: AtomicUsize,
     gate: Notify,
+    arrival_notify: Notify,
     released: AtomicBool,
     per_nonce_release: Mutex<std::collections::HashMap<u64, Arc<Notify>>>,
 }
@@ -2160,6 +2161,7 @@ impl GatedTransport {
             in_flight: AtomicUsize::new(0),
             max_concurrent: AtomicUsize::new(0),
             gate: Notify::new(),
+            arrival_notify: Notify::new(),
             released: AtomicBool::new(false),
             per_nonce_release: Mutex::new(std::collections::HashMap::new()),
         })
@@ -2172,6 +2174,18 @@ impl GatedTransport {
 
     fn set_nonce_gate(&self, nonce: u64, notify: Arc<Notify>) {
         self.per_nonce_release.lock().insert(nonce, notify);
+    }
+
+    async fn wait_arrivals(&self, expected: usize) {
+        loop {
+            let notified = self.arrival_notify.notified();
+            if self.arrived_nonces.lock().len() >= expected {
+                return;
+            }
+            tokio::time::timeout(Duration::from_secs(5), notified)
+                .await
+                .expect("timed out waiting for transport arrivals");
+        }
     }
 }
 
@@ -2191,12 +2205,16 @@ impl RequestTransport for GatedTransport {
         self.arrived_nonces.lock().push(nonce);
         let cur = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
         self.max_concurrent.fetch_max(cur, Ordering::AcqRel);
+        self.arrival_notify.notify_waiters();
 
         let specific = self.per_nonce_release.lock().get(&nonce).cloned();
         if let Some(n) = specific {
             n.notified().await;
-        } else if !self.released.load(Ordering::Acquire) {
-            self.gate.notified().await;
+        } else {
+            let notified = self.gate.notified();
+            if !self.released.load(Ordering::Acquire) {
+                notified.await;
+            }
         }
 
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
@@ -2234,13 +2252,8 @@ async fn ordered_dispatch_100_concurrent_orders_overlap_and_preserve_nonce_order
         })
         .collect();
 
-    // Wait until all 100 orders have arrived at transport simultaneously (without waiting for replies!).
-    for _ in 0..200 {
-        if transport.arrived_nonces.lock().len() == 100 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    // Wait deterministically until all 100 orders have arrived at transport simultaneously.
+    transport.wait_arrivals(100).await;
     assert_eq!(transport.arrived_nonces.lock().len(), 100);
     assert_eq!(transport.max_concurrent.load(Ordering::Acquire), 100);
 
@@ -2259,7 +2272,7 @@ async fn ordered_dispatch_100_concurrent_orders_overlap_and_preserve_nonce_order
 /// Wallet whose first `sign_digest` call blocks on a barrier/flag (simulating a slow HSM/RPC sign)
 /// on a background thread? Even simpler: we test bounded overtaking directly by controlling
 /// transport settlement + policy enforcement!
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bounded_dispatch_overtaking_limit_and_policy_isolation() {
     // Policy validation
     assert!(DispatchPolicy::Bounded {
@@ -2318,17 +2331,17 @@ async fn bounded_dispatch_overtaking_limit_and_policy_isolation() {
         let c = bounded_client.clone();
         tokio::spawn(async move { c.claim_rewards().await })
     };
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    transport.wait_arrivals(1).await;
     let h2 = {
         let c = bounded_client.clone();
         tokio::spawn(async move { c.claim_rewards().await })
     };
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    transport.wait_arrivals(2).await;
     let h3 = {
         let c = bounded_client.clone();
         tokio::spawn(async move { c.claim_rewards().await })
     };
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    transport.wait_arrivals(3).await;
 
     // All 3 (#1, #2, #3) reached transport.
     assert_eq!(transport.arrived_nonces.lock().len(), 3);
@@ -2362,7 +2375,8 @@ async fn bounded_dispatch_overtaking_limit_and_policy_isolation() {
         let c = bounded_client.clone();
         tokio::spawn(async move { c.claim_rewards().await })
     };
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Under start_paused=true, a 1ms virtual sleep drains h4 until it parks in the bounded queue.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(
         transport.arrived_nonces.lock().len(),
         3,
@@ -2374,7 +2388,7 @@ async fn bounded_dispatch_overtaking_limit_and_policy_isolation() {
     n3_gate.notify_one();
     h2.await.unwrap().unwrap();
     h3.await.unwrap().unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(
         transport.arrived_nonces.lock().len(),
         3,
@@ -2384,12 +2398,7 @@ async fn bounded_dispatch_overtaking_limit_and_policy_isolation() {
     // Release #1 -> #1 settles -> #4 immediately drains to transport!
     n1_gate.notify_one();
     h1.await.unwrap().unwrap();
-    for _ in 0..50 {
-        if transport.arrived_nonces.lock().len() == 4 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    transport.wait_arrivals(4).await;
     assert_eq!(transport.arrived_nonces.lock().len(), 4);
     n4_gate.notify_one();
     h4.await.unwrap().unwrap();
@@ -2664,12 +2673,7 @@ async fn order_batcher_1000_order_burst_aborts_and_close_modes() {
     );
     let p2 = b2.enqueue(sample_order_wire(1, Tif::Gtc, false), Default::default());
     // Both dispatched immediately when hitting max_batch_size = 2!
-    for _ in 0..50 {
-        if gated.arrived_nonces.lock().len() == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    gated.wait_arrivals(1).await;
     post_cancel.cancel();
     assert!(p1.await.unwrap_err().is_aborted());
     // Capacity MUST still be retained (2) because the in-flight batch hasn't settled yet!

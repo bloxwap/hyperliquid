@@ -151,8 +151,7 @@ When an entry is resolved upstream (docs fixed, or server aligned with docs), mo
   HTTP 422. Omitting `venue` or a standalone template's `deployerFeeScale` also returns HTTP 422.
 - **Verification scope:** every exchange probe uses `r = s = 0`, an invalid ECDSA signature. Recognized formats
   return `Unable to recover signer.` No action executes. These results verify request parsing, not staking,
-  permissions, settlement rules, or successful deployment. Repeat with
-  `bun run packages/hyperliquid/.dev/verify_hip4_actions.ts`.
+  permissions, settlement rules, or successful deployment.
 - **SDK behavior:** activation now accepts `activate: { venueName }` or `deactivate: null`. Use
   `outcomeDeploy({ venue, operation })` for all six current operations and their required template fee scales.
   Migrate older `spotDeploy({ outcome: ... })` calls by moving the outcome operation to `operation` and supplying

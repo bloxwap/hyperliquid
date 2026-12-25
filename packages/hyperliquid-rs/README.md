@@ -22,9 +22,11 @@ Or add it directly to `Cargo.toml`:
 
 ```toml
 [dependencies]
-bloxwap-hyperliquid = "0.14"
+bloxwap-hyperliquid = "0.15"
 tokio = { version = "1", features = ["full"] }
 ```
+
+Library-only consumers can set `default-features = false` on `bloxwap-hyperliquid` to omit the `cli` feature (`clap`, `tokio/rt-multi-thread`, `tokio/net`, and `tokio/signal`).
 
 Because `[lib] name = "hyperliquid"`, import symbols from `hyperliquid::*`:
 
@@ -53,7 +55,7 @@ cargo install bloxwap-hyperliquid
 
 ## Release status
 
-`0.14.0` is an early developer preview matching `@bloxwap/hyperliquid@0.14.0`. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid-rs/CHANGELOG.md) for release notes.
+`0.15.x` is an early developer preview matching `@bloxwap/hyperliquid@0.15.x`. Expect breaking changes before `1.0`. See the [changelog](https://github.com/bloxwap/hyperliquid/blob/main/packages/hyperliquid-rs/CHANGELOG.md) for release notes.
 
 ## Usage Examples
 
@@ -322,17 +324,17 @@ hyperliquid rpc --bind 127.0.0.1:8787 --echo
 
 ## Feature Parity Matrix (`@bloxwap/hyperliquid` ↔ `bloxwap-hyperliquid`)
 
-| Module           | Parity Surface                    | Highlights                                                                                                                                                                                                                                                                                                        |
-| ---------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Info**         | **91 methods**                    | All 81 standard `/info` endpoints + 10 pagination helpers (5 `*_all` / `*_pages` pairs) and `*_with_options` variants                                                                                                                                                                                             |
-| **Exchange**     | **73 methods**                    | 20 user-signed EIP-712 methods, 47 L1-signed methods (including 11 `[coin]`-resolving methods), 6 lifecycle / prepared / canonical methods (`warmup`, `prepare_request`, `submit_prepared`, `sign`, `submit`, `execute`)                                                                                          |
-| **Subscription** | **32 channels**                   | All 32 WS channels + shared per-transport `SubscriptionTracker` (`unsubscribe_all`) + single-decode fan-out for compressed `fastAssetCtxs`, `l2`, `pac`, `sac`                                                                                                                                                    |
-| **Explorer**     | **5 methods**                     | 3 HTTP RPC methods (`block_details`, `tx_details`, `user_details`) + 2 WS streams (`explorer_block`, `explorer_txs`)                                                                                                                                                                                              |
-| **Actions**      | **67 builders**                   | 62 unique + 5 alias immutable `CanonicalAction` builders with cached MessagePack + resumable `KeccakPrefix` checkpoints, 3-stage `sign_action` / `submit_action` / `execute_action`, and bounded `OrderBatcher`                                                                                                   |
-| **Core**         | **Full HyperCore read stack**     | `CoreBook`, `CoreReader`, `FreshInfoTransport`, `HyperCoreNodeTransport`, `RegionalBookRelay`, `SpeculativeBooks`, `GossipPriorityMonitor`, `EventRace`                                                                                                                                                           |
-| **Transports**   | **7 transport layers**            | `HttpTransport` (HTTP/1.1 & HTTP/2 keep-alive, RFC 9110 `Retry-After` 429 retry, token bucket), `WebSocketTransport` (reconnecting, keep-alive watchdog, `WebSocketQuota`, SIMD zero-parse NUL-delimited `EventDispatcher`), `InfoCacheTransport`, `HedgedTransport`, `SplitTransport`, `MultiWebSocketTransport` |
-| **Signing**      | **Full L1 + EIP-712 + Multi-Sig** | Native `secp256k1` (low-S, RFC 6979) + `tiny-keccak`, L1 MessagePack + Keccak-256 (`CachedL1Action`), EIP-712 Agent / User-Signed / Multi-Sig, lock-free monotonic `NonceManager`, `PrivateKeyWallet`                                                                                                             |
-| **Utils**        | **Full formatting & symbols**     | `format_price`, `format_size`, `float_to_wire`, `cloid_from_int`, `DecimalParts`, `SymbolConverter`                                                                                                                                                                                                               |
+| Module           | Parity Surface                    | Highlights                                                                                                                                                                                                                                                                                                                                  |
+| ---------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Info**         | **91 methods**                    | All 81 standard `/info` endpoints + 10 pagination helpers (5 `*_all` / `*_pages` pairs) and `*_with_options` variants                                                                                                                                                                                                                       |
+| **Exchange**     | **73 methods**                    | 20 user-signed EIP-712 methods, 47 L1-signed methods (including 11 `[coin]`-resolving methods), 6 lifecycle / prepared / canonical methods (`warmup`, `prepare_request`, `submit_prepared`, `sign`, `submit`, `execute`)                                                                                                                    |
+| **Subscription** | **32 methods (31 channels)**      | All 31 WS channels + shared per-transport `SubscriptionTracker` (`unsubscribe_all`) + single-decode fan-out for compressed `fastAssetCtxs`, `l2`, `pac`, `sac`                                                                                                                                                                              |
+| **Explorer**     | **5 methods**                     | 3 HTTP RPC methods (`block_details`, `tx_details`, `user_details`) + 2 WS streams (`explorer_block`, `explorer_txs`)                                                                                                                                                                                                                        |
+| **Actions**      | **67 builders**                   | 62 unique + 5 alias immutable `CanonicalAction` builders with cached MessagePack + resumable `KeccakPrefix` checkpoints, 3-stage `sign_action` / `submit_action` / `execute_action`, and bounded `OrderBatcher`                                                                                                                             |
+| **Core**         | **Full HyperCore read stack**     | `CoreBook`, `CoreReader`, `FreshInfoTransport`, `HyperCoreNodeTransport`, `RegionalBookRelay`, `SpeculativeBooks`, `GossipPriorityMonitor`, `EventRace`                                                                                                                                                                                     |
+| **Transports**   | **7 transport layers**            | `HttpTransport` (HTTP/1.1 & HTTP/2 keep-alive, RFC 9110 `Retry-After` 429 retry, token bucket), `WebSocketTransport` (reconnecting, keep-alive watchdog, `WebSocketQuota`, SIMD zero-parse NUL-delimited `EventDispatcher`), `TokenBucketRateLimiter`, `InfoCacheTransport`, `HedgedTransport`, `SplitTransport`, `MultiWebSocketTransport` |
+| **Signing**      | **Full L1 + EIP-712 + Multi-Sig** | Native `secp256k1` (low-S, RFC 6979) + `tiny-keccak`, L1 MessagePack + Keccak-256 (`CachedL1Action`), EIP-712 Agent / User-Signed / Multi-Sig, lock-free monotonic `NonceManager`, `PrivateKeyWallet`                                                                                                                                       |
+| **Utils**        | **Full formatting & symbols**     | `format_price`, `format_size`, `float_to_wire`, `cloid_from_int`, `DecimalParts`, `SymbolConverter`                                                                                                                                                                                                                                         |
 
 ## Performance (vs. `@bloxwap/hyperliquid`)
 

@@ -58,7 +58,7 @@ parity to `@bloxwap/hyperliquid@0.14.0`.
   - `InfoClient`: all 91 methods (81 standard endpoints + 10 `*_all` / `*_pages` pagination helpers).
   - `ExchangeClient`: all 73 methods (20 user-signed, 47 L1-signed with 11 coin-resolving methods, 6 lifecycle /
     prepared / canonical methods) with `Ordered` and `Bounded` concurrent dispatch policies.
-  - `SubscriptionClient`: all 32 channels with shared per-transport `zlib-rs` raw-DEFLATE decompression fan-out
+  - `SubscriptionClient`: all 31 channels (32 methods) with shared per-transport `zlib-rs` raw-DEFLATE decompression fan-out
     (`fastAssetCtxs`, `l2`, `pac`, `sac`) and epoch-tracked `unsubscribe_all`.
   - `ExplorerClient`: all 5 methods (3 HTTP + 2 WebSocket duck-channel streams) with single- or dual-transport configs.
 - **Actions (`hyperliquid::actions`)**: all 67 immutable `CanonicalAction` builders, explicit 3-stage

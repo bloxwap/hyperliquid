@@ -59,7 +59,7 @@ function isDataError(r: unknown): r is ApiDataErrorResponse {
 }
 
 /** True if `r` matches any of the four Hyperliquid error response shapes. */
-export function isErrorResponse(
+function isErrorResponse(
   r: unknown,
 ): r is ApiTopLevelErrorResponse | ApiBulkErrorResponse | ApiSingleErrorResponse | ApiDataErrorResponse {
   if (typeof r !== "object" || r === null) return false;
@@ -126,7 +126,6 @@ export function assertSuccessResponse(response: unknown): void {
 // ============================================================
 
 /** Flatten an intersection type for cleaner IDE display. */
-// deno-lint-ignore ban-types
 type Prettify<T> = { [K in keyof T]: T[K] } & {};
 
 /** Filter out `{ status: "err" }` top-level error shape. */

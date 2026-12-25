@@ -27,33 +27,34 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     if day == 0 || day > max_day {
         return None;
     }
-    let y = year - i64::from(month <= 2);
+    let y = i128::from(year) - i128::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = (y - era * 400) as u64;
     let mp = if month > 2 { month - 3 } else { month + 9 } as u64;
     let doy = (153 * mp + 2) / 5 + (day as u64) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + (doe as i64) - 719_468)
+    let days = era * 146_097 + i128::from(doe) - 719_468;
+    i64::try_from(days).ok()
 }
 
 /// Proleptic Gregorian `(year, month, day)` from days since 1970-01-01.
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
+    let z = i128::from(z) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = (z - era * 146_097) as u64;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
+    let y = i128::from(yoe) + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (y + i64::from(m <= 2), m, d)
+    ((y + i128::from(m <= 2)) as i64, m, d)
 }
 
 /// Weekday index (`0 = Sun, 1 = Mon, ..., 6 = Sat`) for days since 1970-01-01 (Thursday).
 #[inline]
 pub fn weekday_from_days(days: i64) -> u8 {
-    (days + 4).rem_euclid(7) as u8
+    (i128::from(days) + 4).rem_euclid(7) as u8
 }
 
 /// UTC calendar year for a Unix timestamp in milliseconds.

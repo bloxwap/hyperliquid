@@ -15,6 +15,7 @@ export class Samples {
   private values: number[] = [];
   private count = 0;
   add(ms: number): void {
+    if (!Number.isFinite(ms)) return;
     this.values[this.count++ % 256] = ms;
   }
   summary(): SampleSummary {

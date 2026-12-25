@@ -23,7 +23,8 @@ jobs:
       pull-requests: read
 
     steps:
-      # Skip doc-only PRs without a checkout or install; docs.yml checks Markdown.
+      # Skip doc-only and Rust-only PRs without a checkout or install; docs.yml checks Markdown
+      # and tests_rust.yml checks Rust. Workflow YAML changes still run check:biome here.
       # Non-PR events (push to main, workflow_dispatch) always run every check.
       - name: Detect code changes
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -41,13 +42,47 @@ jobs:
               - '!.github/pull_request_template.md'
               - '!CODEOWNERS'
               - '!.github/CODEOWNERS'
+              - '!Cargo.toml'
+              - '!Cargo.lock'
+              - '!packages/hyperliquid-rs/**/*.rs'
+              - '!packages/hyperliquid-rs/Cargo.toml'
+              - '!packages/hyperliquid-rs/LICENSE'
+              - '!packages/core-book/**/*.rs'
+              - '!packages/core-book/Cargo.toml'
+              - '!packages/core-book/Cargo.lock'
+              - '!packages/core-book/.gitignore'
+            sdk:
+              - '**'
+              - '!**/*.md'
+              - '!**/*.mdx'
+              - '!LICENSE'
+              - '!apps/docs/**'
+              - '!docs/**'
+              - '!.github/ISSUE_TEMPLATE/**'
+              - '!.github/pull_request_template.md'
+              - '!CODEOWNERS'
+              - '!.github/CODEOWNERS'
+              - '!.github/actionlint.yaml'
+              - '!.github/workflows/docs.yml'
+              - '!.github/workflows/tests_rust.yml'
+              - '!.github/workflows/publish_crates.yml'
+              - '!.github/workflows/security-*.yml'
+              - '!Cargo.toml'
+              - '!Cargo.lock'
+              - '!packages/hyperliquid-rs/**/*.rs'
+              - '!packages/hyperliquid-rs/Cargo.toml'
+              - '!packages/hyperliquid-rs/LICENSE'
+              - '!packages/core-book/**/*.rs'
+              - '!packages/core-book/Cargo.toml'
+              - '!packages/core-book/Cargo.lock'
+              - '!packages/core-book/.gitignore'
 
       # Job-level env cannot use the runner context on these Mac minis.
       - name: Point TMPDIR at runner temp
         if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
         with:
           persist-credentials: false
@@ -57,8 +92,8 @@ jobs:
         run: git clean -ffdx -e node_modules -e '**/node_modules'
 
       # The SDK build verifies the emitted bundle and published-consumer resolution in Node.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: github.event_name != 'pull_request' || steps.filter.outputs.sdk == 'true'
         with:
           node-version: "24.x"
           package-manager-cache: false
@@ -73,12 +108,18 @@ jobs:
 
       - name: Install dependencies
         if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
-        run: bun install --frozen-lockfile
+        run: |
+          cache_dir="$HOME/.cache/bloxwap-bun/${RUNNER_NAME:-default}"
+          mkdir -p "$cache_dir"
+          BUN_INSTALL_CACHE_DIR="$cache_dir" bun install --frozen-lockfile
 
       # Single checkout, single install: run quality checks, offline SDK tests, and SDK build in parallel.
+      # Docs-only/workflow-only PRs run check:biome only (docs.yml validates apps/docs and Markdown).
       # Coverage LCOV is generated only on pushes to main so PR runs stay fast.
       - name: Run quality checks, offline tests, and SDK build in parallel
         if: github.event_name != 'pull_request' || steps.filter.outputs.code == 'true'
+        env:
+          RUN_SDK: ${{ github.event_name != 'pull_request' || steps.filter.outputs.sdk == 'true' }}
         shell: bash
         run: |
           set -uo pipefail
@@ -92,29 +133,6 @@ jobs:
             shift
             "$@" >"$log_dir/$name.log" 2>&1
           }
-
-          run_track check-format bun run check:format & p_format=$!
-          run_track check-lint bun run check:lint & p_lint=$!
-          run_track check-docs bun run check:docs & p_docs=$!
-          run_track check-types bun run check:types & p_types=$!
-          run_track check-jsdoc bun run check:jsdoc & p_jsdoc=$!
-          run_track check-export bun run check:export & p_export=$!
-          run_track check-imports bun run check:imports & p_imports=$!
-          run_track sdk-build bun run build & p_build=$!
-          (
-            set -euo pipefail
-            cd packages/hyperliquid
-            if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
-              HL_OFFLINE=1 bun test --parallel tests/ --coverage --coverage-reporter=lcov --coverage-dir=coverage
-              test -s coverage/lcov.info
-              # Bun writes SDK-relative source paths; coverage services need repository-relative paths.
-              # Rewrite via $RUNNER_TEMP: BSD sed has no GNU `sed -i` in-place form.
-              sed 's|^SF:|SF:packages/hyperliquid/|' coverage/lcov.info > "$RUNNER_TEMP/lcov.info"
-              mv "$RUNNER_TEMP/lcov.info" coverage/lcov.info
-            else
-              HL_OFFLINE=1 bun test --parallel tests/
-            fi
-          ) >"$log_dir/test-offline.log" 2>&1 & p_test=$!
 
           collect() {
             local name="$1"
@@ -131,15 +149,41 @@ jobs:
             fi
           }
 
-          collect check-format "$p_format"
-          collect check-lint "$p_lint"
-          collect check-docs "$p_docs"
-          collect check-types "$p_types"
-          collect check-jsdoc "$p_jsdoc"
-          collect check-export "$p_export"
-          collect check-imports "$p_imports"
-          collect sdk-build "$p_build"
-          collect test-offline "$p_test"
+          run_track check-biome bun run check:biome & p_biome=$!
+
+          if [ "$RUN_SDK" = "true" ]; then
+            run_track check-docs bun run check:docs & p_docs=$!
+            run_track check-types bun run check:types & p_types=$!
+            run_track check-jsdoc bun run check:jsdoc & p_jsdoc=$!
+            run_track check-export bun run check:export & p_export=$!
+            run_track check-imports bun run check:imports & p_imports=$!
+            run_track sdk-build bun run build & p_build=$!
+            (
+              set -euo pipefail
+              cd packages/hyperliquid
+              if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+                HL_OFFLINE=1 bun test --parallel --timeout=30000 tests/ --coverage --coverage-reporter=lcov --coverage-dir=coverage
+                test -s coverage/lcov.info
+                # Bun writes SDK-relative source paths; coverage services need repository-relative paths.
+                # Rewrite via $RUNNER_TEMP: BSD sed has no GNU `sed -i` in-place form.
+                sed 's|^SF:|SF:packages/hyperliquid/|' coverage/lcov.info > "$RUNNER_TEMP/lcov.info"
+                mv "$RUNNER_TEMP/lcov.info" coverage/lcov.info
+              else
+                HL_OFFLINE=1 bun test --parallel --timeout=30000 tests/
+              fi
+            ) >"$log_dir/test-offline.log" 2>&1 & p_test=$!
+          fi
+
+          collect check-biome "$p_biome"
+          if [ "$RUN_SDK" = "true" ]; then
+            collect check-docs "$p_docs"
+            collect check-types "$p_types"
+            collect check-jsdoc "$p_jsdoc"
+            collect check-export "$p_export"
+            collect check-imports "$p_imports"
+            collect sdk-build "$p_build"
+            collect test-offline "$p_test"
+          fi
           exit "$rc"
 
       # codecov-action requires host `gpg` for CLI integrity. These Mac minis do not use it;

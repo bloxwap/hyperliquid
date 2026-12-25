@@ -3,7 +3,7 @@
 
 use crate::errors::{HyperliquidError, Result};
 use crate::utils::decimal::{
-    non_finite_label, strip_trailing_zeros_in_place, to_decimal, DecimalParts,
+    non_finite_label, strip_trailing_zeros_in_place, to_decimal, DecimalParts, MAX_FIXED_EXPONENT,
 };
 use std::fmt::Write as _;
 
@@ -58,7 +58,7 @@ fn limbs_to_decimal(limbs: &[u32]) -> String {
 /// base-`10^9` big-integer arithmetic (`mantissa << e` for `e >= 0`, `mantissa × 5^(-e) × 10^e`
 /// for `e < 0`). Zero (including `-0.0`) returns `{ sign: 1, digits: "", exp: 0 }`.
 pub fn exact_decimal_parts(x: f64) -> DecimalParts {
-    if x == 0.0 {
+    if !x.is_finite() || x == 0.0 {
         return DecimalParts {
             sign: 1,
             digits: String::new(),
@@ -128,7 +128,7 @@ pub fn exact_decimal_parts(x: f64) -> DecimalParts {
 fn plain_decimal_point(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let len = bytes.len();
-    if len == 0 {
+    if len == 0 || len > MAX_FIXED_EXPONENT as usize {
         return None;
     }
     let mut dot = len;

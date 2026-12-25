@@ -1,4 +1,4 @@
-# Dependencies (workspace install, plus the SDK's isolated TypeScript 7 gate).
+# Dependencies.
 node_modules/
 
 # Output of `bun run build`.

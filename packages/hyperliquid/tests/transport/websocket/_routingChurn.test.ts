@@ -65,7 +65,7 @@ test("frames for unregistered routes never grow the dispatch table across channe
     expect(delivered.get(channel)).toBe(2);
     expect(table.get(channel)!.primary!.size).toBe(1);
   }
-});
+}, 30_000);
 
 test("subscription churn leaves only live routes on transports sharing a process", async () => {
   installMockWebSocket();

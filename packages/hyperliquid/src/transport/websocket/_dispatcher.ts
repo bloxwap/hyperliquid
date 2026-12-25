@@ -147,9 +147,7 @@ interface PendingRequest {
     /** Lazily derived discriminator bucket, reused during removal. */
     indexKey?: string;
   };
-  // deno-lint-ignore no-explicit-any
   resolve: (value?: any) => void;
-  // deno-lint-ignore no-explicit-any
   reject: (reason?: any) => void;
 }
 

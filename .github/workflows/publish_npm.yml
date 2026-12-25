@@ -42,12 +42,12 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # The build verifies the emitted package with Node before packing it.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.x"
           package-manager-cache: false
@@ -123,12 +123,11 @@ jobs:
     environment: npm-release
 
     permissions:
-      contents: read
       id-token: write
 
     steps:
       # npm >= 11.5.1 (bundled with Node 24) detects the OIDC environment and uses the configured trusted publisher.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"

@@ -7,9 +7,9 @@
 import { HyperliquidError } from "../../../../_base.ts";
 
 /** A nonce must lie within `(now - 2 days, now + 1 day)` when it arrives. */
-export const NONCE_MAX_AGE_MS = 2 * 86_400_000;
+const NONCE_MAX_AGE_MS = 2 * 86_400_000;
 /** Inclusive lead the exchange rejects: `nonce >= now + 1 day` is outside the window. */
-export const NONCE_MAX_LEAD_MS = 86_400_000;
+const NONCE_MAX_LEAD_MS = 86_400_000;
 
 /**
  * Millisecond epochs below this are not a live Hyperliquid timestamp.

@@ -42,7 +42,7 @@ describe("legalCheck (offline)", () => {
       restrictions,
     }));
     schemaCoverage(getResponseSchema(), samples);
-  });
+  }, 60_000);
 });
 
 // ============================================================

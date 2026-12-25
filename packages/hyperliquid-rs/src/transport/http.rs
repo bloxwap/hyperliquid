@@ -274,7 +274,8 @@ impl HttpTransport {
         cancel: Option<CancellationToken>,
     ) -> Result<()> {
         let timeout_ms = self.effective_timeout_ms(endpoint);
-        let deadline = timeout_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+        let deadline = timeout_ms
+            .and_then(|ms| tokio::time::Instant::now().checked_add(Duration::from_millis(ms)));
 
         let url = match self.endpoint_url(endpoint) {
             Ok(u) => u.clone(),
@@ -392,7 +393,8 @@ impl HttpTransport {
 
         // --- Arm overall request timeout (spans retries & retry waits) ---
         let timeout_ms = self.effective_timeout_ms(endpoint);
-        let deadline = timeout_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+        let deadline = timeout_ms
+            .and_then(|ms| tokio::time::Instant::now().checked_add(Duration::from_millis(ms)));
         let timeout_err = |body: &Bytes| {
             let msg = format!("Request timed out after {} ms", timeout_ms.unwrap_or(0));
             HyperliquidError::HttpRequest {
@@ -751,7 +753,7 @@ fn parse_retry_after_ms(header: &str, now_ms: i64) -> Option<f64> {
     if target_ms <= now_ms {
         Some(0.0)
     } else {
-        Some((target_ms - now_ms) as f64)
+        Some((i128::from(target_ms) - i128::from(now_ms)) as f64)
     }
 }
 
@@ -1193,6 +1195,45 @@ mod tests {
         );
     }
 
+    async fn read_http_request(
+        socket: &mut tokio::net::TcpStream,
+        pending: &mut Vec<u8>,
+    ) -> Option<String> {
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            let n = socket.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            pending.extend_from_slice(&tmp[..n]);
+        };
+        let header_str = String::from_utf8_lossy(&pending[..header_end]);
+        let content_length = header_str
+            .lines()
+            .find_map(|line| {
+                let (name, val) = line.split_once(':')?;
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    val.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let total_len = header_end + content_length;
+        while pending.len() < total_len {
+            let n = socket.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            pending.extend_from_slice(&tmp[..n]);
+        }
+        let req_bytes: Vec<u8> = pending.drain(..total_len).collect();
+        Some(String::from_utf8_lossy(&req_bytes).into_owned())
+    }
+
     async fn spawn_mock_http_server<F>(handler: F) -> String
     where
         F: Fn(usize, String) -> String + Send + Sync + 'static,
@@ -1210,15 +1251,8 @@ mod tests {
                 let count = Arc::clone(&count);
                 let handler = Arc::clone(&handler);
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 8192];
-                    loop {
-                        let Ok(n) = socket.read(&mut buf).await else {
-                            break;
-                        };
-                        if n == 0 {
-                            break;
-                        }
-                        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let mut pending = Vec::new();
+                    while let Some(req) = read_http_request(&mut socket, &mut pending).await {
                         let idx = count.fetch_add(1, Ordering::SeqCst);
                         let resp = handler(idx, req);
                         if socket.write_all(resp.as_bytes()).await.is_err() {

@@ -7,16 +7,15 @@ use crate::transport::base::{
     RawSubscriptionListener, SubscribeOptions, Subscription, SubscriptionListener,
     SubscriptionTransport,
 };
+use crate::transport::websocket::decompress::{
+    decompress_json, decompress_json_value, with_decompressed_bytes,
+};
 use crate::types::normalize_address;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine as _;
-use flate2::{Decompress, FlushDecompress, Status};
 use futures_util::future::join_all;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -24,134 +23,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 
-/// Maximum decompressed JSON frame size (16 MiB safety cap against malformed/bomb payloads).
-const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
-/// Threshold above which thread-local inflate scratch is shrunk back down after a frame.
-const MAX_RETAINED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
-
-// ============================================================================
-// Fast Thread-Local Base64 + Raw DEFLATE (RFC 1951) JSON Decompressor
-// ============================================================================
-
-struct DecompressScratch {
-    b64_buf: Vec<u8>,
-    out_buf: Vec<u8>,
-    decompressor: Decompress,
-}
-
-impl DecompressScratch {
-    fn new() -> Self {
-        Self {
-            b64_buf: Vec::with_capacity(4096),
-            out_buf: Vec::with_capacity(16 * 1024),
-            // `false` = raw DEFLATE (RFC 1951), no zlib/gzip wrapper.
-            decompressor: Decompress::new(false),
-        }
-    }
-}
-
-thread_local! {
-    static DECOMPRESS_SCRATCH: RefCell<DecompressScratch> = RefCell::new(DecompressScratch::new());
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_DECOMPRESS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Decode standard base64 + raw DEFLATE (RFC 1951) into a borrowed byte slice using
-/// thread-local reusable scratch buffers (zero `InflateState` re-allocation per frame).
-fn with_decompressed_bytes<R>(b64: &str, f: impl FnOnce(&[u8]) -> Result<R>) -> Result<R> {
-    #[cfg(test)]
-    TEST_DECOMPRESS_CALLS.with(|c| c.set(c.get() + 1));
-
-    if b64.is_empty() || b64.len() % 4 != 0 {
-        return Err(HyperliquidError::transport("Invalid base64"));
-    }
-
-    DECOMPRESS_SCRATCH.with(|cell| {
-        let mut scratch = cell.borrow_mut();
-        scratch.b64_buf.clear();
-        BASE64_STANDARD
-            .decode_vec(b64, &mut scratch.b64_buf)
-            .map_err(|e| HyperliquidError::transport(format!("Invalid base64: {e}")))?;
-
-        scratch.out_buf.clear();
-        scratch.decompressor.reset(false);
-
-        let DecompressScratch {
-            b64_buf,
-            out_buf,
-            decompressor,
-        } = &mut *scratch;
-
-        let mut chunk_buf = [0u8; 16 * 1024];
-        let inflate_result = loop {
-            let before_in = decompressor.total_in();
-            let before_out = decompressor.total_out();
-            let input = &b64_buf[before_in as usize..];
-            match decompressor.decompress(input, &mut chunk_buf, FlushDecompress::None) {
-                Ok(status) => {
-                    let produced = (decompressor.total_out() - before_out) as usize;
-                    if produced > 0 {
-                        if out_buf.len().saturating_add(produced) > MAX_DECOMPRESSED_BYTES {
-                            break Err(HyperliquidError::transport(
-                                "Decompressed payload exceeds safety limit",
-                            ));
-                        }
-                        out_buf.extend_from_slice(&chunk_buf[..produced]);
-                    }
-                    match status {
-                        Status::StreamEnd => break Ok(()),
-                        Status::Ok => {
-                            if decompressor.total_in() == before_in && produced == 0 {
-                                break Err(HyperliquidError::transport(
-                                    "Invalid raw deflate stream: truncated input",
-                                ));
-                            }
-                        }
-                        Status::BufError => {
-                            if decompressor.total_in() == before_in && produced == 0 {
-                                break Err(HyperliquidError::transport(
-                                    "Invalid raw deflate stream: unexpected EOF",
-                                ));
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    break Err(HyperliquidError::transport(format!(
-                        "Invalid raw deflate stream: {e}"
-                    )));
-                }
-            }
-        };
-
-        let result = inflate_result.and_then(|()| f(out_buf));
-
-        if b64_buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
-            b64_buf.clear();
-            b64_buf.shrink_to(64 * 1024);
-        }
-        if out_buf.capacity() > MAX_RETAINED_SCRATCH_BYTES {
-            out_buf.clear();
-            out_buf.shrink_to(64 * 1024);
-        }
-
-        result
-    })
-}
-
 /// Decompress a base64 + raw DEFLATE (RFC 1951) payload directly into a typed JSON value.
 pub fn decompress_raw_deflate_json<T: DeserializeOwned>(b64: &str) -> Result<T> {
-    with_decompressed_bytes(b64, |bytes| {
-        serde_json::from_slice::<T>(bytes).map_err(HyperliquidError::Json)
-    })
+    decompress_json(b64)
 }
 
 /// Decompress a base64 + raw DEFLATE (RFC 1951) payload into a `serde_json::Value`.
 pub fn decompress_raw_deflate_value(b64: &str) -> Result<Value> {
-    decompress_raw_deflate_json::<Value>(b64)
+    decompress_json_value(b64)
 }
 
 // ============================================================================
@@ -1924,7 +1803,10 @@ impl SubscriptionClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::websocket::decompress::test_decompress_calls;
     use async_trait::async_trait;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine as _;
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
     use std::io::Write;
@@ -2021,23 +1903,41 @@ mod tests {
 
     struct PendingTransport {
         pending: Mutex<Vec<oneshot::Sender<Result<Subscription>>>>,
+        entered_tx: tokio::sync::watch::Sender<usize>,
         unsubscribe_calls: Arc<AtomicUsize>,
+        unsub_tx: Arc<tokio::sync::watch::Sender<usize>>,
     }
 
     impl PendingTransport {
         fn new() -> Arc<Self> {
+            let (entered_tx, _) = tokio::sync::watch::channel(0usize);
+            let (unsub_tx, _) = tokio::sync::watch::channel(0usize);
             Arc::new(Self {
                 pending: Mutex::new(Vec::new()),
+                entered_tx,
                 unsubscribe_calls: Arc::new(AtomicUsize::new(0)),
+                unsub_tx: Arc::new(unsub_tx),
             })
+        }
+
+        async fn wait_entered(&self, expected: usize) {
+            let mut rx = self.entered_tx.subscribe();
+            let _ = rx.wait_for(|&n| n >= expected).await;
+        }
+
+        async fn wait_unsub(&self, expected: usize) {
+            let mut rx = self.unsub_tx.subscribe();
+            let _ = rx.wait_for(|&n| n >= expected).await;
         }
 
         fn confirm_next(&self, fail_unsub: bool) {
             let tx = self.pending.lock().remove(0);
             let counter = Arc::clone(&self.unsubscribe_calls);
+            let unsub_tx = Arc::clone(&self.unsub_tx);
             let sub = Subscription::new(
                 Box::new(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
+                    let next = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    unsub_tx.send_replace(next);
                     Box::pin(async move {
                         if fail_unsub {
                             Err(HyperliquidError::transport("socket closed"))
@@ -2077,6 +1977,8 @@ mod tests {
         ) -> Result<Subscription> {
             let (tx, rx) = oneshot::channel();
             self.pending.lock().push(tx);
+            let next = *self.entered_tx.borrow() + 1;
+            self.entered_tx.send_replace(next);
             rx.await
                 .map_err(|_| HyperliquidError::transport("dropped"))?
         }
@@ -2644,7 +2546,7 @@ mod tests {
                 .all_mids(AllMidsParams::default(), |_| {}, SubscribeOptions::default())
                 .await
         });
-        tokio::task::yield_now().await;
+        pending.wait_entered(1).await;
 
         pclient.unsubscribe_all().await.unwrap();
         assert_eq!(pending.unsub_count(), 0);
@@ -2652,7 +2554,7 @@ mod tests {
         // Confirm after unsubscribe_all with a failing teardown — caller still resolves Ok!
         pending.confirm_next(true);
         let sub = handle.await.unwrap().unwrap();
-        tokio::task::yield_now().await;
+        pending.wait_unsub(1).await;
         assert_eq!(pending.unsub_count(), 1);
         assert_eq!(pclient.tracker().active_count(), 0);
         let _ = sub;
@@ -2664,7 +2566,7 @@ mod tests {
                 .all_mids(AllMidsParams::default(), |_| {}, SubscribeOptions::default())
                 .await
         });
-        tokio::task::yield_now().await;
+        pending.wait_entered(2).await;
         pclient.unsubscribe_all().await.unwrap();
         pending.fail_next("subscription refused");
         assert!(handle2.await.unwrap().is_err());
@@ -2740,7 +2642,7 @@ mod tests {
         let frame_a = Value::String(compress_b64(&json!({ "COIN0": { "markPx": "100" } })));
         let frame_b = Value::String(compress_b64(&json!({ "COIN0": { "markPx": "101" } })));
 
-        let before = TEST_DECOMPRESS_CALLS.with(|c| c.get());
+        let before = test_decompress_calls();
         for i in 0..20 {
             transport.emit_all(
                 "fastAssetCtxs",
@@ -2751,7 +2653,7 @@ mod tests {
                 },
             );
         }
-        let decodes_batch1 = TEST_DECOMPRESS_CALLS.with(|c| c.get()) - before;
+        let decodes_batch1 = test_decompress_calls() - before;
         assert_eq!(
             decodes_batch1, 20,
             "must decode strictly once per frame across 10 listeners"
@@ -2776,10 +2678,10 @@ mod tests {
                 .unwrap();
         }
 
-        let before2 = TEST_DECOMPRESS_CALLS.with(|c| c.get());
+        let before2 = test_decompress_calls();
         transport.emit_all("fastAssetCtxs", frame_a.clone());
         transport.emit_all("fastAssetCtxs", frame_a);
-        let decodes_batch2 = TEST_DECOMPRESS_CALLS.with(|c| c.get()) - before2;
+        let decodes_batch2 = test_decompress_calls() - before2;
         assert_eq!(
             decodes_batch2, 2,
             "must decode strictly once per repeated frame after churn"
@@ -2822,7 +2724,7 @@ mod tests {
             .await
             .unwrap();
 
-        let l2_before = TEST_DECOMPRESS_CALLS.with(|c| c.get());
+        let l2_before = test_decompress_calls();
         transport.emit_all(
             "l2",
             json!({ "c": compress_b64(&json!({ "c": "BTC", "t": 1, "l": [[], []], "r": [[], []] })) }),
@@ -2831,7 +2733,7 @@ mod tests {
             "l2",
             json!({ "c": compress_b64(&json!({ "c": "ETH", "t": 2, "l": [[], []], "r": [[], []] })) }),
         );
-        let l2_decodes = TEST_DECOMPRESS_CALLS.with(|c| c.get()) - l2_before;
+        let l2_decodes = test_decompress_calls() - l2_before;
         assert_eq!(
             l2_decodes, 2,
             "l2 compressed frames must decode once across all sibling coins"

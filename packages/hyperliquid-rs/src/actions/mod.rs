@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) type PayloadTransform = fn(&Value) -> Value;
 
 #[derive(Clone)]
-pub(crate) enum ActionKind {
+enum ActionKind {
     L1 {
         cached: Option<Arc<CachedL1Action>>,
         pre_serialized_json: Option<Arc<String>>,
@@ -49,7 +49,7 @@ pub(crate) enum ActionKind {
 #[derive(Clone)]
 pub struct CanonicalAction {
     payload: Arc<Value>,
-    pub(crate) kind: ActionKind,
+    kind: ActionKind,
     pub(crate) fixed_nonce: Option<u64>,
     pub(crate) to_single_payload_action: Option<PayloadTransform>,
     pub(crate) to_multi_sig_payload_action: Option<PayloadTransform>,

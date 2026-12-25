@@ -100,7 +100,7 @@ export function assetCtxs(
     payload.type,
     payload,
     (e) => {
-      if (e.detail.dex === payload.dex) {
+      if (e.detail?.dex === payload.dex) {
         listener(e.detail);
       }
     },

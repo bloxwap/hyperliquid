@@ -68,6 +68,7 @@ function getChainHashTestnet(): Uint8Array {
  * `undefined` for any malformed, signed, trailing-garbage, or out-of-safe-range input.
  */
 export function parseHexChainId(hex: string): number | undefined {
+  if (typeof hex !== "string") return undefined;
   const len = hex.length;
   if (len < 3 || hex.charCodeAt(0) !== 48 || (hex.charCodeAt(1) | 32) !== 120) return undefined;
   let value = 0;
@@ -82,7 +83,7 @@ export function parseHexChainId(hex: string): number | undefined {
 
 /** Decodes a `0x`-prefixed 32-byte hex string into `target` at `offset`. */
 function decodeBytes32Into(hex: `0x${string}`, target: Uint8Array, offset: number): void {
-  if (hex.length !== 66 || hex.charCodeAt(0) !== 48 || (hex.charCodeAt(1) | 32) !== 120) {
+  if (typeof hex !== "string" || hex.length !== 66 || hex.charCodeAt(0) !== 48 || (hex.charCodeAt(1) | 32) !== 120) {
     throw new RangeError("Expected a 0x-prefixed 32-byte hex string");
   }
   for (let i = 0; i < 32; i++) {
@@ -203,7 +204,9 @@ function hyperliquidSignDomainSeparator(chainId: number): Uint8Array {
     }
     // `verifyingContract` is the zero address, so the last word stays zeroed
     separator = keccak256(preimage);
-    HYPERLIQUID_SIGN_DOMAIN_SEPARATORS.set(chainId, separator);
+    if (HYPERLIQUID_SIGN_DOMAIN_SEPARATORS.size < 256) {
+      HYPERLIQUID_SIGN_DOMAIN_SEPARATORS.set(chainId, separator);
+    }
   }
   return separator;
 }

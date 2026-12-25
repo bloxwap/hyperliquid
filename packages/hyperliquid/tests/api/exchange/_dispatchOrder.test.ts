@@ -19,6 +19,7 @@ import { describe, test } from "bun:test";
 import { assert, assertEquals } from "@jsr/std__assert";
 
 import { executeWithShell } from "../../../src/api/exchange/_methods/_base/_shell.ts";
+import { drain } from "../../_fakeRuntime.ts";
 
 // ============================================================
 // Helpers
@@ -28,18 +29,21 @@ import { executeWithShell } from "../../../src/api/exchange/_methods/_base/_shel
 interface Harness {
   config: never;
   dispatched: number[];
+  releaseTransport: () => void;
 }
 
-function createHarness(): Harness {
+function createHarness(holdResponses = false): Harness {
   const dispatched: number[] = [];
+  const transportGate = Promise.withResolvers<void>();
+  if (!holdResponses) transportGate.resolve();
   const config = {
     transport: {
       isTestnet: false,
       request: async (_endpoint: string, body: { nonce: number }) => {
         dispatched.push(body.nonce);
-        // A response that settles later than the next caller's dispatch, so a serialized
-        // implementation would be visible as reordering rather than hidden by timing.
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        // When held, responses settle only after all callers have dispatched, so a serialized
+        // implementation would stall instead of being hidden by wall-clock timing.
+        await transportGate.promise;
         return { status: "ok", response: { type: "default" } };
       },
     },
@@ -49,31 +53,56 @@ function createHarness(): Harness {
       signTypedData: async (_params: unknown): Promise<`0x${string}`> => `0x${"11".repeat(65)}` as `0x${string}`,
     },
   } as never;
-  return { config, dispatched };
+  return { config, dispatched, releaseTransport: () => transportGate.resolve() };
 }
 
 /**
- * Fires `count` concurrent requests whose signing takes `delayFor(i)` ms, optionally failing the
- * one at `failAt`. `i` is assigned in the order signing STARTS, which is the order nonces were
- * issued in.
+ * Fires `count` concurrent requests whose signing gates are released strictly in `releaseOrder`,
+ * optionally failing the one at `failAt`. Returns both settlement results and the observed peak
+ * number of signers executing concurrently before any gate is released.
  */
 async function runConcurrent(
   harness: Harness,
   count: number,
-  delayFor: (index: number) => number,
+  releaseOrder: readonly number[],
   failAt?: number,
-): Promise<PromiseSettledResult<unknown>[]> {
+): Promise<{ results: PromiseSettledResult<unknown>[]; peakInFlight: number }> {
+  const gates = Array.from({ length: count }, () => Promise.withResolvers<void>());
   let index = 0;
-  return await Promise.allSettled(
-    Array.from({ length: count }, () =>
-      executeWithShell(harness.config, async (_nonce) => {
-        const mine = index++;
-        await new Promise((resolve) => setTimeout(resolve, delayFor(mine)));
+  let inFlight = 0;
+  let peakInFlight = 0;
+
+  const promises = Array.from({ length: count }, () =>
+    executeWithShell(harness.config, async (_nonce) => {
+      const mine = index++;
+      inFlight++;
+      if (inFlight > peakInFlight) peakInFlight = inFlight;
+      try {
+        await gates[mine]!.promise;
         if (mine === failAt) throw new Error("signing failed");
         return { action: { type: "test" }, signature: { r: "0x0", s: "0x0", v: 27 }, extras: {} };
-      }),
-    ),
+      } finally {
+        inFlight--;
+      }
+    }),
   );
+
+  // Let every concurrent caller acquire its nonce and enter the signing callback before releasing
+  // any gate, guaranteeing exact completion ordering without wall-clock sleeps.
+  await drain();
+  try {
+    for (const i of releaseOrder) {
+      gates[i]!.resolve();
+      await Promise.resolve();
+    }
+    await drain();
+  } finally {
+    for (const gate of gates) gate.resolve();
+    harness.releaseTransport();
+  }
+
+  const results = await Promise.allSettled(promises);
+  return { results, peakInFlight };
 }
 
 /** Asserts the recorded wire order is strictly increasing. */
@@ -92,19 +121,20 @@ function assertStrictlyIncreasing(dispatched: number[], context: string): void {
 
 describe("executeWithShell dispatch order", () => {
   test("holds when signatures complete in reverse order", async () => {
-    const harness = createHarness();
+    const harness = createHarness(true);
     // The first nonce signs slowest and the last signs fastest, so completion order is the exact
     // reverse of issue order — the case that distinguishes the default ordered policy from bounded dispatch.
-    await runConcurrent(harness, 10, (i) => (10 - i) * 10);
+    await runConcurrent(harness, 10, [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
 
     assertEquals(harness.dispatched.length, 10);
     assertStrictlyIncreasing(harness.dispatched, "reversed signing order");
   });
 
   test("holds under jittered signing latency", async () => {
-    const harness = createHarness();
-    const jitter = [37, 3, 21, 8, 44, 12, 29, 1, 17, 33];
-    await runConcurrent(harness, 10, (i) => jitter[i]!);
+    const harness = createHarness(true);
+    // Exact deterministic completion permutation of mixed signing latencies.
+    const releaseOrder = [7, 1, 3, 5, 8, 2, 6, 9, 0, 4];
+    await runConcurrent(harness, 10, releaseOrder);
 
     assertEquals(harness.dispatched.length, 10);
     assertStrictlyIncreasing(harness.dispatched, "jittered signing order");
@@ -115,8 +145,8 @@ describe("executeWithShell dispatch order", () => {
     // the chain — in particular that a burned nonce still waits its turn before releasing, so a
     // later request cannot overtake an earlier one that is still signing.
     for (const failAt of [0, 3, 7]) {
-      const harness = createHarness();
-      const results = await runConcurrent(harness, 8, (i) => (8 - i) * 8, failAt);
+      const harness = createHarness(true);
+      const { results } = await runConcurrent(harness, 8, [7, 6, 5, 4, 3, 2, 1, 0], failAt);
 
       assertEquals(results.filter((r) => r.status === "rejected").length, 1, `failAt=${failAt}: one rejection`);
       assertEquals(harness.dispatched.length, 7, `failAt=${failAt}: the other seven still dispatch`);
@@ -125,20 +155,16 @@ describe("executeWithShell dispatch order", () => {
   });
 
   test("signing runs concurrently across callers on one wallet", async () => {
-    const harness = createHarness();
-    const started = performance.now();
-    await runConcurrent(harness, 8, () => 40);
-    const elapsed = performance.now() - started;
+    const harness = createHarness(true);
+    const { peakInFlight } = await runConcurrent(harness, 8, [0, 1, 2, 3, 4, 5, 6, 7]);
 
+    assertEquals(peakInFlight, 8, "all 8 callers must enter signing simultaneously before any finishes");
     assertEquals(harness.dispatched.length, 8);
     assertStrictlyIncreasing(harness.dispatched, "concurrent signing");
-    // Serialized signing would cost at least 8 x 40 ms; overlapped it is bounded by one signature
-    // plus dispatch. The bound is loose enough to survive a loaded CI runner.
-    assert(elapsed < 240, `signing did not overlap: 8 x 40 ms took ${elapsed.toFixed(0)} ms`);
   });
 
   test("sequential callers still dispatch in order", async () => {
-    const harness = createHarness();
+    const harness = createHarness(false);
     for (let i = 0; i < 5; i++) {
       await executeWithShell(harness.config, async (_nonce) => {
         return { action: { type: "test" }, signature: { r: "0x0", s: "0x0", v: 27 }, extras: {} };

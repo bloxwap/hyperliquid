@@ -7,12 +7,14 @@ on:
     paths:
       - "README.md"
       - "apps/docs/**"
+      - "docs/**"
       - "packages/hyperliquid/README.md"
       - "packages/hyperliquid/package.json"
+      - "packages/hyperliquid/tests/README.md"
+      - "packages/hyperliquid/tests/perf/README.md"
       - "packages/hyperliquid-rs/README.md"
       - ".github/CODEOWNERS"
       - ".github/workflows/docs.yml"
-      - ".github/scripts/setup-bun-isolated.sh"
       - "package.json"
       - "bun.lock"
       - "bunfig.toml"
@@ -20,12 +22,14 @@ on:
     paths:
       - "README.md"
       - "apps/docs/**"
+      - "docs/**"
       - "packages/hyperliquid/README.md"
       - "packages/hyperliquid/package.json"
+      - "packages/hyperliquid/tests/README.md"
+      - "packages/hyperliquid/tests/perf/README.md"
       - "packages/hyperliquid-rs/README.md"
       - ".github/CODEOWNERS"
       - ".github/workflows/docs.yml"
-      - ".github/scripts/setup-bun-isolated.sh"
       - "package.json"
       - "bun.lock"
       - "bunfig.toml"
@@ -62,7 +66,7 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -71,16 +75,9 @@ jobs:
           bun-version: "1.4.4"
           no-cache: true
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: runner.environment == 'github-hosted' && github.event_name == 'pull_request'
-        with:
-          path: ~/.bun/install/cache
-          key: hyperliquid-bun-docs-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            hyperliquid-bun-docs-${{ runner.os }}-
-
+      # Docs workspace only: skips packages/hyperliquid devDependencies (viem, esbuild, ajv, etc.).
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --filter @bloxwap/hyperliquid-docs --frozen-lockfile
 
       - name: Check, test, and build documentation in parallel
         shell: bash

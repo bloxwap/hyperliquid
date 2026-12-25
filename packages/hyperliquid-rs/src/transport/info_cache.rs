@@ -577,66 +577,78 @@ pub fn stable_key(value: &Value) -> String {
 }
 
 fn write_stable_key(value: &Value, out: &mut String) {
-    match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            let s = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-            out.push_str(&s);
-        }
-        Value::Array(arr) => {
-            out.push('[');
-            for (i, item) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_stable_key(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => match map.len() {
-            0 => out.push_str("{}"),
-            1 => {
-                let (k, v) = map.iter().next().expect("len == 1");
-                out.push('{');
+    enum Work<'a> {
+        Val(&'a Value),
+        Key(&'a str),
+        Lit(char),
+    }
+
+    let mut stack = vec![Work::Val(value)];
+    while let Some(item) = stack.pop() {
+        match item {
+            Work::Lit(ch) => out.push(ch),
+            Work::Key(k) => {
                 write_json_string(k, out);
                 out.push(':');
-                write_stable_key(v, out);
-                out.push('}');
             }
-            2 => {
-                let mut iter = map.iter();
-                let (k0, v0) = iter.next().expect("len == 2");
-                let (k1, v1) = iter.next().expect("len == 2");
-                let ((a, va), (b, vb)) = if k0 <= k1 {
-                    ((k0, v0), (k1, v1))
-                } else {
-                    ((k1, v1), (k0, v0))
-                };
-                out.push('{');
-                write_json_string(a, out);
-                out.push(':');
-                write_stable_key(va, out);
-                out.push(',');
-                write_json_string(b, out);
-                out.push(':');
-                write_stable_key(vb, out);
-                out.push('}');
-            }
-            _ => {
-                let mut pairs: Vec<(&str, &Value)> =
-                    map.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
-                out.push('{');
-                for (i, (k, v)) in pairs.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_string(k, out);
-                    out.push(':');
-                    write_stable_key(v, out);
+            Work::Val(v) => match v {
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                    let s = serde_json::to_string(v).unwrap_or_else(|_| "null".to_owned());
+                    out.push_str(&s);
                 }
-                out.push('}');
-            }
-        },
+                Value::Array(arr) => {
+                    out.push('[');
+                    stack.push(Work::Lit(']'));
+                    for (i, elem) in arr.iter().enumerate().rev() {
+                        stack.push(Work::Val(elem));
+                        if i > 0 {
+                            stack.push(Work::Lit(','));
+                        }
+                    }
+                }
+                Value::Object(map) => match map.len() {
+                    0 => out.push_str("{}"),
+                    1 => {
+                        let (k, val) = map.iter().next().expect("len == 1");
+                        out.push('{');
+                        stack.push(Work::Lit('}'));
+                        stack.push(Work::Val(val));
+                        stack.push(Work::Key(k.as_str()));
+                    }
+                    2 => {
+                        let mut iter = map.iter();
+                        let (k0, v0) = iter.next().expect("len == 2");
+                        let (k1, v1) = iter.next().expect("len == 2");
+                        let ((a, va), (b, vb)) = if k0 <= k1 {
+                            ((k0.as_str(), v0), (k1.as_str(), v1))
+                        } else {
+                            ((k1.as_str(), v1), (k0.as_str(), v0))
+                        };
+                        out.push('{');
+                        stack.push(Work::Lit('}'));
+                        stack.push(Work::Val(vb));
+                        stack.push(Work::Key(b));
+                        stack.push(Work::Lit(','));
+                        stack.push(Work::Val(va));
+                        stack.push(Work::Key(a));
+                    }
+                    _ => {
+                        let mut pairs: Vec<(&str, &Value)> =
+                            map.iter().map(|(k, val)| (k.as_str(), val)).collect();
+                        pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                        out.push('{');
+                        stack.push(Work::Lit('}'));
+                        for (i, (k, val)) in pairs.into_iter().enumerate().rev() {
+                            stack.push(Work::Val(val));
+                            stack.push(Work::Key(k));
+                            if i > 0 {
+                                stack.push(Work::Lit(','));
+                            }
+                        }
+                    }
+                },
+            },
+        }
     }
 }
 
@@ -723,12 +735,12 @@ mod tests {
     use crate::transport::runtime::FakeRuntime;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
-    use tokio::sync::Notify;
+    use tokio::sync::watch;
 
     struct CountingTransport {
         calls: AtomicUsize,
         fail_next: AtomicBool,
-        gate: Option<Arc<Notify>>,
+        gate: Option<watch::Receiver<usize>>,
         cancelled: AtomicBool,
     }
 
@@ -757,16 +769,17 @@ mod tests {
         ) -> Result<Value> {
             let n = self.calls.fetch_add(1, AtomicOrdering::SeqCst) + 1;
             if let Some(ref gate) = self.gate {
+                let mut rx = gate.clone();
                 if let Some(tok) = cancel {
                     tokio::select! {
                         _ = tok.cancelled() => {
                             self.cancelled.store(true, AtomicOrdering::SeqCst);
                             return Err(HyperliquidError::transport("Request aborted"));
                         }
-                        _ = gate.notified() => {}
+                        _ = rx.wait_for(|&released| released >= n) => {}
                     }
                 } else {
-                    gate.notified().await;
+                    let _ = rx.wait_for(|&released| released >= n).await;
                 }
             }
             if self.fail_next.swap(false, AtomicOrdering::SeqCst) {
@@ -862,11 +875,11 @@ mod tests {
 
     #[tokio::test]
     async fn coalesces_concurrent_non_allowlisted_and_detaches_individual_aborts() {
-        let gate = Arc::new(Notify::new());
+        let (gate_tx, gate_rx) = tokio::sync::watch::channel(0usize);
         let inner = Arc::new(CountingTransport {
             calls: AtomicUsize::new(0),
             fail_next: AtomicBool::new(false),
-            gate: Some(Arc::clone(&gate)),
+            gate: Some(gate_rx),
             cancelled: AtomicBool::new(false),
         });
         let cache = Arc::new(
@@ -897,17 +910,29 @@ mod tests {
                 .await
         });
 
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        // Only ONE upstream call should have started
+        // Wait deterministically until both callers have coalesced onto the single in-flight call.
+        for _ in 0..1000 {
+            let ready = {
+                let st = cache.state.lock();
+                inner.calls.load(AtomicOrdering::SeqCst) == 1
+                    && st.in_flight.values().any(|e| e.abortable == 2)
+            };
+            if ready {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        // Only ONE upstream call should have started, with both abortable callers attached.
         assert_eq!(inner.calls.load(AtomicOrdering::SeqCst), 1);
+        assert!(cache.state.lock().in_flight.values().any(|e| e.abortable == 2));
 
         // Abort caller 1 only — caller 2 keeps shared request alive
         c1.cancel();
         assert!(h1.await.unwrap().unwrap_err().is_aborted());
         assert!(!inner.cancelled.load(AtomicOrdering::SeqCst));
 
-        // Release gate -> caller 2 gets response
-        gate.notify_waiters();
+        // Release gate for call #1 -> caller 2 gets response
+        let _ = gate_tx.send(1);
         let res2 = h2.await.unwrap().unwrap();
         assert_eq!(res2["call"], json!(1));
 
@@ -917,8 +942,8 @@ mod tests {
             t3.request(Endpoint::Info, &json!({ "type": "allMids" }), None)
                 .await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        gate.notify_waiters();
+        // watch::Sender is stateful, so sending 2 cannot be lost even if h3 has not yet polled gate.
+        let _ = gate_tx.send(2);
         let res3 = h3.await.unwrap().unwrap();
         assert_eq!(res3["call"], json!(2));
     }

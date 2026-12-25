@@ -10,15 +10,23 @@ The SDK is organized into modular entry points so bundlers can eliminate unused 
 
 ## Entry points
 
-| Entry point                                     | Contains                                                                                                                  |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `@bloxwap/hyperliquid`                          | [Transports](../transports.md), [clients](../clients.md), [error classes](../error-handling.md)                           |
-| [`@bloxwap/hyperliquid/signing`](../signing.md) | Signing functions, wallet utilities                                                                                       |
-| [`@bloxwap/hyperliquid/utils`](../utilities.md) | `formatPrice`, `formatSize`, `SymbolConverter`                                                                            |
-| `@bloxwap/hyperliquid/api/info`                 | [Info methods](https://nktkas.gitbook.io/hyperliquid/api-reference/info-methods), individually importable                 |
-| `@bloxwap/hyperliquid/api/exchange`             | [Exchange methods](https://nktkas.gitbook.io/hyperliquid/api-reference/exchange-methods), individually importable         |
-| `@bloxwap/hyperliquid/api/subscription`         | [Subscription methods](https://nktkas.gitbook.io/hyperliquid/api-reference/subscription-methods), individually importable |
-| `@bloxwap/hyperliquid/api/explorer`             | [Explorer methods](https://nktkas.gitbook.io/hyperliquid/api-reference/explorer-methods), individually importable         |
+| Entry point                                          | Contains                                                                                                                                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@bloxwap/hyperliquid`                               | [Transports](../transports.md), [clients](../clients.md), [error classes](../error-handling.md), HyperCore readers                                                                |
+| [`@bloxwap/hyperliquid/signing`](../signing.md)      | Signing functions, wallet utilities                                                                                                                                               |
+| [`@bloxwap/hyperliquid/utils`](../utilities.md)      | `formatPrice`, `formatSize`, `floatToWire`, `SymbolConverter`                                                                                                                     |
+| `@bloxwap/hyperliquid/core`                          | HyperCore read engine (`CoreReader`, `FreshInfoTransport`, `HyperCoreNodeTransport`, `RegionalBookRelay`, `SpeculativeBooks`, `CoreBook`)                                         |
+| [`@bloxwap/hyperliquid/transport`](../transports.md) | All transports (`HttpTransport`, `WebSocketTransport`, `InfoCacheTransport`, `SplitTransport`, `HedgedTransport`, `MultiWebSocketTransport`, `WebSocketQuota`, runtime)           |
+| `@bloxwap/hyperliquid/transport/http`                | `HttpTransport` and `TokenBucketRateLimiter` alone                                                                                                                                |
+| `@bloxwap/hyperliquid/transport/websocket`           | `WebSocketTransport`, `WebSocketQuota`, and `ReconnectingWebSocket` alone                                                                                                         |
+| `@bloxwap/hyperliquid/transport/runtime`             | Injectable `Runtime`, `TimerHandle`, and `systemRuntime` helpers                                                                                                                  |
+| `@bloxwap/hyperliquid/actions`                       | All canonical exchange action builders, execution stages, and `OrderBatcher`                                                                                                      |
+| `@bloxwap/hyperliquid/actions/execution`             | Explicit `signAction`, `submitAction`, and `executeAction` stages                                                                                                                 |
+| `@bloxwap/hyperliquid/actions/orderBatcher`          | Bounded `createOrderBatcher` / `OrderBatcher`                                                                                                                                     |
+| `@bloxwap/hyperliquid/api/info`                      | [Info methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/info/_methods), individually importable (also `/api/info/client`)                    |
+| `@bloxwap/hyperliquid/api/exchange`                  | [Exchange methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/exchange/_methods), individually importable (also `/api/exchange/client`)        |
+| `@bloxwap/hyperliquid/api/subscription`              | [Subscription methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/subscription/_methods), individually importable (`/api/subscription/client`) |
+| `@bloxwap/hyperliquid/api/explorer`                  | [Explorer methods](https://github.com/bloxwap/hyperliquid/tree/main/packages/hyperliquid/src/api/explorer/_methods), individually importable (also `/api/explorer/client`)        |
 
 Each entry point has independent dependencies — e.g., importing `@bloxwap/hyperliquid/utils` doesn't pull in signing or
 validation code.
@@ -104,7 +112,11 @@ import { l2Book } from "@bloxwap/hyperliquid/api/info/l2Book";
 
 Canonical builders are available at `@bloxwap/hyperliquid/actions/<method>` (for example `buildOrder` from
 `actions/order`). Import execution stages separately from `actions/execution` when you need only a few builders.
-The `actions` barrel contains every builder and the optional order batcher.
+The `actions` barrel re-exports every builder, `actions/execution`, and the optional order batcher; because
+`actions/execution` depends on signing, bundling `@bloxwap/hyperliquid/actions` without code splitting pulls in the
+signing core and the ~176 KB embedded libsecp256k1 WASM module (the same applies to unsplit single-file bundles of
+`@bloxwap/hyperliquid/signing` or `@bloxwap/hyperliquid/api/exchange/*`). Prefer individual `actions/<method>` imports
+when you only construct payloads.
 
 Underscore-prefixed paths such as `api/info/_base` are private and are not exported; everything a caller needs is
 reachable through the paths above.

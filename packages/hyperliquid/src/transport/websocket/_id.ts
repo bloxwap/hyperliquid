@@ -33,6 +33,8 @@ export function requestToId(value: unknown): string {
   return JSON.stringify(normalize(value));
 }
 
+const MAX_ID_DEPTH = 128;
+
 /**
  * Counts the leaf values in `value`; a higher count means a more specific payload.
  *
@@ -42,16 +44,16 @@ export function requestToId(value: unknown): string {
  * // => 3
  * ```
  */
-export function specificity(value: unknown): number {
-  if (typeof value !== "object" || value === null) return 1;
+export function specificity(value: unknown, depth = 0): number {
+  if (depth >= MAX_ID_DEPTH || typeof value !== "object" || value === null) return 1;
   if (Array.isArray(value)) {
     let sum = 0;
-    for (let i = 0; i < value.length; i++) sum += specificity(value[i]);
+    for (let i = 0; i < value.length; i++) sum += specificity(value[i], depth + 1);
     return sum;
   }
   let sum = 0;
   for (const key in value) {
-    if (Object.hasOwn(value, key)) sum += specificity((value as Record<string, unknown>)[key]);
+    if (Object.hasOwn(value, key)) sum += specificity((value as Record<string, unknown>)[key], depth + 1);
   }
   return sum;
 }
@@ -75,7 +77,8 @@ export function specificity(value: unknown): number {
  * normalizedEquals({ coin: "BTC" }, { coin: "BTC", nSigFigs: null }); // => false
  * ```
  */
-export function normalizedEquals(normalized: unknown, value: unknown): boolean {
+export function normalizedEquals(normalized: unknown, value: unknown, depth = 0): boolean {
+  if (depth >= MAX_ID_DEPTH) return false;
   if (typeof normalized === "string") {
     if (typeof value !== "string") return false;
     return (
@@ -91,7 +94,7 @@ export function normalizedEquals(normalized: unknown, value: unknown): boolean {
   if (Array.isArray(normalized)) {
     if (!Array.isArray(value) || normalized.length !== value.length) return false;
     for (let i = 0; i < normalized.length; i++) {
-      if (!normalizedEquals(normalized[i], value[i])) return false;
+      if (!normalizedEquals(normalized[i], value[i], depth + 1)) return false;
     }
     return true;
   }
@@ -105,7 +108,7 @@ export function normalizedEquals(normalized: unknown, value: unknown): boolean {
   for (const key in a) {
     if (!Object.hasOwn(a, key)) continue;
     // Enumerable own only: `normalize` reads `Object.keys`, so a hidden key would not be in the id.
-    if (!isEnumerableOwn.call(b, key) || !normalizedEquals(a[key], b[key])) return false;
+    if (!isEnumerableOwn.call(b, key) || !normalizedEquals(a[key], b[key], depth + 1)) return false;
     count++;
   }
   // Same own-key count plus every key of `normalized` present means the same key set.
@@ -121,7 +124,8 @@ export function normalizedEquals(normalized: unknown, value: unknown): boolean {
  * isSubset({ coin: "BTC", nSigFigs: 5 }, { coin: "BTC" }); // => false
  * ```
  */
-export function isSubset(subset: unknown, superset: unknown): boolean {
+export function isSubset(subset: unknown, superset: unknown, depth = 0): boolean {
+  if (depth >= MAX_ID_DEPTH) return false;
   // Strings: compare hex addresses case-insensitively, others strictly
   if (typeof subset === "string" && typeof superset === "string") {
     if (subset === superset) return true;
@@ -137,30 +141,34 @@ export function isSubset(subset: unknown, superset: unknown): boolean {
   if (Array.isArray(subset)) {
     if (!Array.isArray(superset) || subset.length !== superset.length) return false;
     for (let i = 0; i < subset.length; i++) {
-      if (!isSubset(subset[i], superset[i])) return false;
+      if (!isSubset(subset[i], superset[i], depth + 1)) return false;
     }
     return true;
   }
+  if (Array.isArray(superset)) return false;
 
-  // Objects: all keys in subset must exist in superset with matching values
+  // Objects: all own keys in subset must exist as own properties in superset with matching values
   const sub = subset as Record<string, unknown>;
   const sup = superset as Record<string, unknown>;
   for (const key in sub) {
     if (!Object.hasOwn(sub, key)) continue;
-    if (!(key in sup) || !isSubset(sub[key], sup[key])) return false;
+    if (!Object.hasOwn(sup, key) || !isSubset(sub[key], sup[key], depth + 1)) return false;
   }
   return true;
 }
 
 /** Recursively sorts object keys and lowercases hex strings. */
-export function normalize(value: unknown): unknown {
+export function normalize(value: unknown, depth = 0): unknown {
   if (typeof value === "string") {
     return isHexString(value) && HAS_UPPERCASE.test(value) ? value.toLowerCase() : value;
+  }
+  if (depth >= MAX_ID_DEPTH) {
+    throw new RangeError("Subscription payload nesting depth exceeded");
   }
   if (Array.isArray(value)) {
     const len = value.length;
     const out = new Array<unknown>(len);
-    for (let i = 0; i < len; i++) out[i] = normalize(value[i]);
+    for (let i = 0; i < len; i++) out[i] = normalize(value[i], depth + 1);
     return out;
   }
   if (typeof value === "object" && value !== null) {
@@ -201,7 +209,7 @@ export function normalize(value: unknown): unknown {
     const result: Record<string, unknown> = {};
     for (let i = 0; i < len; i++) {
       const key = keys[i]!;
-      const item = normalize(obj[key]);
+      const item = normalize(obj[key], depth + 1);
       // Drop `undefined`-valued keys, matching what `JSON.stringify` does to this object on its
       // way to the wire. Keeping them would leave the id and the echo carrying a field the server
       // never receives and so can never echo back — and `isSubset` requires every key of the

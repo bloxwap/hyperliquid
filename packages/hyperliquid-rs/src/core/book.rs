@@ -308,6 +308,9 @@ pub fn apply_l2_diff(book: &CoreBook, diff: &L2Diff) -> Result<CoreBook> {
 /// levels, and validates non-crossed invariants via [`snapshot`].
 pub fn project(book: &CoreBook, changes: &[PendingLevel]) -> Result<CoreBook> {
     for delta in changes {
+        if delta.coin != book.coin {
+            return Err(HyperliquidError::validation("Mismatched pending level coin"));
+        }
         if delta.side != "A" && delta.side != "B" {
             return Err(HyperliquidError::validation("Invalid pending level side"));
         }

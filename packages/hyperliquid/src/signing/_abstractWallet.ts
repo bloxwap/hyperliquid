@@ -3,7 +3,7 @@
  * @module
  */
 
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { HyperliquidError } from "../_errors.ts";
 
 let hexByteLut: string[] | undefined;
@@ -425,6 +425,9 @@ const adapterCache = new WeakMap<AbstractWallet, Signer>();
 
 /** Adapt a wallet of any supported kind to the uniform {@link Signer} interface (memoized per wallet object). */
 function adapt(wallet: AbstractWallet): Signer {
+  if (!wallet || (typeof wallet !== "object" && typeof wallet !== "function")) {
+    throw new AbstractWalletError("Failed to adapt wallet: expected a wallet object");
+  }
   let signer = adapterCache.get(wallet);
   if (signer === undefined) {
     signer = createSigner(wallet);
@@ -631,31 +634,9 @@ export async function signTypedData(args: {
 
 /**
  * Signs a raw 32-byte digest directly when the wallet supports it (a viem local account exposing
- * `sign`), bypassing EIP-712 encoding. Returns `undefined` for wallets without that capability —
- * wallets that can only sign remotely among them — so the caller can fall back to
- * {@linkcode signTypedData}.
- *
- * Internal to the signing module: the caller is responsible for computing a digest that is
- * byte-identical to what the typed-data path would have produced.
- *
- * @param args The wallet and the digest to sign.
- * @return The ECDSA signature components, or `undefined` when raw-digest signing is unsupported.
- *
- * @throws {AbstractWalletError} If the wallet type is unknown or signing fails.
- */
-export async function signRawDigest(args: {
-  /** Wallet to sign the digest. */
-  wallet: AbstractWallet;
-  /** The 32-byte digest to sign. */
-  digest: `0x${string}`;
-}): Promise<Signature | undefined> {
-  return signRawDigestBytes({ wallet: args.wallet, digest: () => hexToBytes(args.digest.slice(2)) });
-}
-
-/**
- * Bytes-level, lazy variant of {@linkcode signRawDigest}. The digest is produced by a thunk that
- * runs ONLY after the wallet's raw-digest capability is confirmed — a wallet without it (every
- * JSON-RPC wallet) returns `undefined` without paying for a digest that would be discarded.
+ * `sign`), bypassing EIP-712 encoding. The digest is produced by a thunk that runs ONLY after the
+ * wallet's raw-digest capability is confirmed — a wallet without it (every JSON-RPC wallet)
+ * returns `undefined` without paying for a digest that would be discarded.
  * Package-internal — not re-exported from `mod.ts`.
  *
  * @param args The wallet and a thunk producing the 32-byte digest.

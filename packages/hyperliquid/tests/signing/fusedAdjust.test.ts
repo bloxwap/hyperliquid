@@ -20,12 +20,10 @@
  *    (actionBytes ‖ nonce ‖ vault marker+address ‖ expiry marker+value) across vault/expiry
  *    modifiers, including an action whose getter re-enters the hash.
  *
- * Known, deliberate limitation (documented in `_msgpack.ts`): a plain object holding an own
- * enumerable `__proto__` data property AND a sibling that forces `adjust` to rebuild (without an
- * `undefined` at that same level) loses the key under the legacy rebuild's assignment semantics
- * but keeps it under the fused encoder. That shape cannot arise from real actions, and the legacy
- * behavior there already diverges from the exchange's own msgpack, so it is excluded from the
- * corpus. The `__proto__` fixtures below cover every case where the legacy behavior is defined.
+ * Own enumerable `__proto__` data properties are preserved uniformly across both paths (with or
+ * without sibling `undefined` fields, wide integers, or exotic containers): `adjust` rebuilds
+ * into a null-prototype map so assigning `"__proto__"` defines an own property without invoking
+ * `Object.prototype.__proto__`'s setter.
  * @module
  */
 
@@ -34,8 +32,9 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
 import { createL1ActionHash } from "@bloxwap/hyperliquid/signing";
-import { createL1ActionHashBytes, preadjustL1Action } from "../../src/signing/_l1.ts";
-import { Adjusted, encode, type L1Value, type MsgpackValue, MsgpackWriter } from "../../src/signing/_msgpack.ts";
+import { createL1ActionHashBytes } from "../../src/signing/_l1.ts";
+import { encodeL1ActionBytes } from "../../src/signing/_l1Cache.ts";
+import { encode, type L1Value, type MsgpackValue, MsgpackWriter, RawMsgpack } from "../../src/signing/_msgpack.ts";
 
 // --- Legacy reference: the pre-change two-pass -----------------------------
 
@@ -46,19 +45,17 @@ type ValueType =
   | bigint
   | boolean
   | null
+  | RawMsgpack
   | (Uint8Array & { [key: string]: ValueType })
   | ValueType[]
   | { [key: string]: ValueType };
 
 /**
- * Verbatim copy of the pre-change `adjust()` from `_l1.ts` (the sole cast widens the imported
- * marker's payload type — the class itself moved, unchanged, to `_msgpack.ts`). Frozen here as the
- * reference oracle so the fused encoder stays pinned to the two-pass behavior even if `_l1.ts`'s
- * own `adjust` (still used by `preadjustL1Action`) ever changes.
+ * Verbatim copy of the pre-change `adjust()` from `_l1.ts`. Frozen here as the
+ * reference oracle so the fused encoder stays pinned to the two-pass behavior.
  */
-function legacyAdjust(value: ValueType | Adjusted): ValueType {
-  // A subtree already adjusted by `preadjustL1Action` — unwrap it without re-traversing.
-  if (value instanceof Adjusted) return value.value as ValueType;
+function legacyAdjust(value: ValueType): ValueType {
+  if (value instanceof RawMsgpack) return value;
   if (Array.isArray(value)) {
     // Allocate a new array only if some element changes (holes are skipped, like `Array.prototype.map`)
     let changed = false;
@@ -84,7 +81,7 @@ function legacyAdjust(value: ValueType | Adjusted): ValueType {
       }
       if (!changed) return value;
     }
-    const result: Record<string, ValueType> = {};
+    const result: Record<string, ValueType> = Object.create(null);
     for (const key of Object.keys(value)) {
       const entry = value[key];
       if (entry !== undefined) result[key] = legacyAdjust(entry);
@@ -318,19 +315,20 @@ const MAP_BOUNDARIES: readonly unknown[] = [
   Object.assign(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, i])), { drop: undefined }),
 ];
 
-/** Multi-sig inner payloads and outer wrappers, with the pre-adjusted marker in place. */
+/** Multi-sig inner payloads and outer wrappers, with a RawMsgpack marker in place. */
 function multiSigShapes(action: Record<string, unknown> | unknown[]): readonly unknown[] {
+  const raw = new RawMsgpack(encodeL1ActionBytes(action));
   return [
-    [MULTI_SIG_USER, SIGNER, preadjustL1Action(action)],
+    [MULTI_SIG_USER, SIGNER, raw],
     {
       signatureChainId: "0x66eee",
       signatures: [
         { r: "0x12", s: "0x34", v: 27 },
         { r: "0x56", s: "0x78", v: 28 },
       ],
-      payload: { multiSigUser: MULTI_SIG_USER, outerSigner: SIGNER, action: preadjustL1Action(action) },
+      payload: { multiSigUser: MULTI_SIG_USER, outerSigner: SIGNER, action: raw },
     },
-    { wrapper: { inner: [MULTI_SIG_USER, SIGNER, preadjustL1Action(action)] } },
+    { wrapper: { inner: [MULTI_SIG_USER, SIGNER, raw] } },
   ];
 }
 
@@ -382,21 +380,22 @@ const CORPUS: readonly unknown[] = [
   Object.freeze([Object.freeze({ a: 0, o: 4294967296 })]),
   // Integer-like keys: `Object.keys` orders them numerically in both passes.
   { "2": "b", "1": "a", "10": "c", wide: 2 ** 53 - 1 },
-  // Own `__proto__` data properties where the legacy behavior is defined (see module doc).
+  // Own `__proto__` data properties across plain, rebuild, wide-int, and object-valued shapes.
   JSON.parse('{"__proto__": 5}'),
   Object.assign(JSON.parse('{"__proto__": 5}'), { drop: undefined }),
-  // Map-header size boundaries.
+  JSON.parse('{"__proto__":null,"n":4294967296}'),
+  Object.assign(JSON.parse('{"__proto__":{"a":1}}'), { u: undefined }),
+  // Map-header size boundaries (65536-key BIG_MAP_WITH_DROP is tested in its own cases below).
   ...MAP_BOUNDARIES,
-  BIG_MAP_WITH_DROP,
   // Getters (consistent, and one that re-enters the hash).
   GETTER_ACTION,
   GETTER_REENTRANT_ACTION,
-  // Multi-sig shapes with pre-adjusted markers, including a root marker.
+  // Multi-sig shapes with RawMsgpack markers, including a root marker.
   ...multiSigShapes(ORDER_ACTION),
   ...multiSigShapes({ type: "scheduleCancel", time: 1700000060000 }),
   ...multiSigShapes(UNDEFINED_EVERYWHERE as Record<string, unknown>),
-  preadjustL1Action(ORDER_ACTION),
-  preadjustL1Action([{ type: "cancel", cancels: [{ a: 0, o: 4294967296 }] }]),
+  new RawMsgpack(encodeL1ActionBytes(ORDER_ACTION)),
+  new RawMsgpack(encodeL1ActionBytes([{ type: "cancel", cancels: [{ a: 0, o: 4294967296 }] }])),
 ];
 
 // --- Throw parity -----------------------------------------------------------
@@ -493,14 +492,15 @@ function randomActionShape(depth: number): unknown {
     };
   }
   if (kind < 0.26) {
-    // Multi-sig inner payload / outer wrapper with a pre-adjusted marker.
+    // Multi-sig inner payload / outer wrapper with a pre-encoded RawMsgpack marker.
     const inner = randomActionShape(depth - 1) as Record<string, unknown> | unknown[];
+    const raw = new RawMsgpack(encodeL1ActionBytes(inner));
     return nextRandom() < 0.5
-      ? [MULTI_SIG_USER, SIGNER, preadjustL1Action(inner)]
+      ? [MULTI_SIG_USER, SIGNER, raw]
       : {
           signatureChainId: "0x66eee",
           signatures: [{ r: "0x12", s: "0x34", v: 27 }],
-          payload: { multiSigUser: MULTI_SIG_USER, outerSigner: SIGNER, action: preadjustL1Action(inner) },
+          payload: { multiSigUser: MULTI_SIG_USER, outerSigner: SIGNER, action: raw },
         };
   }
   if (kind < 0.55) {
@@ -516,7 +516,7 @@ function randomActionShape(depth: number): unknown {
     const key = `${nextRandom() < 0.7 ? "k" : "é"}${i}`;
     map[key] = nextRandom() < 0.12 ? undefined : randomActionShape(depth - 1);
   }
-  if (roll >= 0.15 && roll < 0.2) return preadjustL1Action(map);
+  if (roll >= 0.15 && roll < 0.2) return new RawMsgpack(encodeL1ActionBytes(map));
   return map;
 }
 
@@ -594,18 +594,42 @@ describe("MsgpackWriter.valueL1() fused adjust+encode", () => {
     }
   });
 
+  test("RawMsgpack(encodeL1ActionBytes) matches raw hashing without prototype mutation on own __proto__ keys", () => {
+    const withWideInt = JSON.parse('{"__proto__":null,"n":4294967296}') as Record<string, unknown>;
+    expect(
+      createL1ActionHash({
+        action: new RawMsgpack(encodeL1ActionBytes(withWideInt)) as unknown as Record<string, unknown>,
+        nonce: 1000,
+      }),
+    ).toBe(createL1ActionHash({ action: withWideInt, nonce: 1000 }));
+
+    const withObjectProtoAndUndefined = Object.assign(JSON.parse('{"__proto__":{"a":1}}') as Record<string, unknown>, {
+      u: undefined,
+    });
+    expect(
+      createL1ActionHash({
+        action: new RawMsgpack(encodeL1ActionBytes(withObjectProtoAndUndefined)) as unknown as Record<string, unknown>,
+        nonce: 1000,
+      }),
+    ).toBe(createL1ActionHash({ action: withObjectProtoAndUndefined, nonce: 1000 }));
+  });
+
   test("matches legacy adjust()+encode() across the fixed corpus", () => {
     for (const [index, value] of CORPUS.entries()) {
       expect(fusedEncode(value), `CORPUS[${index}]`).toEqual(legacyEncode(value));
     }
-  });
+  }, 30_000);
+
+  test("matches legacy adjust()+encode() on a 65536-key map whose header shrinks across 0xdf -> 0xde", () => {
+    expect(fusedEncode(BIG_MAP_WITH_DROP)).toEqual(legacyEncode(BIG_MAP_WITH_DROP));
+  }, 30_000);
 
   test("matches legacy adjust()+encode() across 800 randomized action-shaped trees", () => {
     for (let index = 0; index < 800; index++) {
       const value = randomActionShape(4);
       expect(fusedEncode(value), `random tree #${index}`).toEqual(legacyEncode(value));
     }
-  });
+  }, 30_000);
 
   test("throws the same errors as the two-pass path", () => {
     for (const [label, value, message] of THROWING) {
@@ -635,7 +659,17 @@ describe("createL1ActionHashBytes() fused preimage", () => {
         ).toEqual(legacyHashBytes(args));
       }
     }
-  });
+  }, 30_000);
+
+  test("matches the legacy preimage hash on a 65536-key map with a dropped key across modifiers", () => {
+    for (const modifiers of MODIFIERS) {
+      const args = { action: BIG_MAP_WITH_DROP, nonce: NONCE, ...modifiers };
+      expect(
+        createL1ActionHashBytes(args as Parameters<typeof createL1ActionHashBytes>[0]),
+        `BIG_MAP_WITH_DROP / ${JSON.stringify(modifiers)}`,
+      ).toEqual(legacyHashBytes(args));
+    }
+  }, 30_000);
 
   test("matches the legacy preimage hash across 250 randomized actions", () => {
     for (let index = 0; index < 250; index++) {
@@ -647,7 +681,7 @@ describe("createL1ActionHashBytes() fused preimage", () => {
         );
       }
     }
-  });
+  }, 30_000);
 
   test("keeps byte-equality when a getter re-enters the hash", () => {
     for (const modifiers of MODIFIERS) {

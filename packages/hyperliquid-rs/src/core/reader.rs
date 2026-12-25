@@ -613,7 +613,7 @@ impl CoreReader {
                 .after_time
                 .map_or(true, |after| val.time > after);
             let age_ok = options.max_age_ms.map_or(true, |max_age| {
-                (self.runtime.now_ms() - val.time as i64) <= max_age as i64
+                (i128::from(self.runtime.now_ms()) - i128::from(val.time)) <= i128::from(max_age)
             });
             after_ok && age_ok
         };
@@ -911,7 +911,10 @@ impl CoreReader {
 
         let (key, pre_wm) = {
             let st = self.state.lock();
-            if st.closed || !self.markets.contains(&coin) || (book.time as i64) > now + 1000 {
+            if st.closed
+                || !self.markets.contains(&coin)
+                || i128::from(book.time) > i128::from(now) + 1000
+            {
                 return Ok(false);
             }
             let key = format!("book:{coin}");
@@ -1986,7 +1989,7 @@ impl CoreReader {
 
         let mono = self.runtime.monotonic_ms();
         let now = self.runtime.now_ms();
-        if (book.time as i64) > now + 1000 {
+        if i128::from(book.time) > i128::from(now) + 1000 {
             return Err(HyperliquidError::validation("Invalid exchange time"));
         }
 
@@ -2113,13 +2116,14 @@ impl CoreReader {
 
         let weak = Arc::downgrade(self);
         let lifetime = self.lifetime.clone();
-        let period = Duration::from_millis(self.reconcile_ms);
+        const MAX_RECONCILE_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+        let period = Duration::from_millis(self.reconcile_ms.min(MAX_RECONCILE_MS));
 
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval_at(
-                tokio::time::Instant::now() + period,
-                period,
-            );
+            let start = tokio::time::Instant::now()
+                .checked_add(period)
+                .unwrap_or_else(tokio::time::Instant::now);
+            let mut interval = tokio::time::interval_at(start, period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut cursor = 0usize;
 
@@ -2181,7 +2185,7 @@ impl CoreReader {
         if !st.closed
             && st.feeds[0].generation == gen0
             && account.time <= MAX_SAFE_INT
-            && (account.time as i64) <= now + 1000
+            && i128::from(account.time) <= i128::from(now) + 1000
             && account.time > st.watermarks.get(&wm_key).copied().unwrap_or(0)
         {
             st.watermarks.insert(wm_key, account.time);
@@ -2249,7 +2253,7 @@ impl CoreReader {
 fn extract_valid_exchange_time(obj: &Value, field: &str, now_ms: i64) -> Option<u64> {
     let raw = obj.get(field)?;
     let t = raw.as_i64()?;
-    if t < 0 || (t as u64) > MAX_SAFE_INT || t > now_ms + 1000 {
+    if t < 0 || (t as u64) > MAX_SAFE_INT || i128::from(t) > i128::from(now_ms) + 1000 {
         return None;
     }
     Some(t as u64)

@@ -347,7 +347,7 @@ test("head-only (added) scenarios get the same cross-round identity validation",
   assert(result.failures[0].includes('"fresh"') && result.failures[0].includes("unit"), `drift: ${result.failures[0]}`);
 });
 
-test("workload fingerprint: mismatch fails, presence parity fails, grace excuses only parity", () => {
+test("workload fingerprint: mismatch and presence parity fail closed", () => {
   const withPrint = (side: string, fingerprint: string | undefined): PerfReport[] =>
     [1, 2, 3].map((i) => report(`${side}-${i}`, [{ name: "scenario", nsPerUnit: 100, fingerprint }]));
 
@@ -363,46 +363,23 @@ test("workload fingerprint: mismatch fails, presence parity fails, grace excuses
   const same = comparePairedReports(withPrint("base", "aaaaaaaaaaaaaaaa"), withPrint("head", "aaaaaaaaaaaaaaaa"), 10);
   assertEquals(same.failures, []);
 
-  // Presence parity: an unfingerprinted base against a fingerprinted head fails closed by
-  // default with a migration message…
+  // Presence parity: an unfingerprinted base against a fingerprinted head fails closed.
   const legacy = comparePairedReports(withPrint("base", undefined), withPrint("head", "bbbbbbbbbbbbbbbb"), 10);
   assert(isFailure(legacy));
   assertEquals(legacy.failures.length, 1);
   assert(legacy.failures[0].includes("predate workload fingerprinting"), `parity: ${legacy.failures[0]}`);
 
-  // …and only the explicit transition grace excuses it. The grace never excuses a mismatch:
-  const grace = comparePairedReports(withPrint("base", undefined), withPrint("head", "bbbbbbbbbbbbbbbb"), 10, {
-    allowUnfingerprintedBase: true,
-  });
-  assertEquals(grace.failures, []);
-  const graceMismatch = comparePairedReports(
-    withPrint("base", "aaaaaaaaaaaaaaaa"),
-    withPrint("head", "bbbbbbbbbbbbbbbb"),
-    10,
-    {
-      allowUnfingerprintedBase: true,
-    },
-  );
-  assert(isFailure(graceMismatch));
-
-  // Direction: the grace excuses ONLY base-absent + head-present. A head that DROPPED
-  // fingerprints fails with or without the flag.
+  // A head that dropped fingerprints fails closed too.
   const headDropped = comparePairedReports(withPrint("base", "aaaaaaaaaaaaaaaa"), withPrint("head", undefined), 10);
   assert(isFailure(headDropped));
-  assert(headDropped.failures[0].includes("never excused"), `direction: ${headDropped.failures[0]}`);
-  const headDroppedGrace = comparePairedReports(
-    withPrint("base", "aaaaaaaaaaaaaaaa"),
-    withPrint("head", undefined),
-    10,
-    {
-      allowUnfingerprintedBase: true,
-    },
+  assertEquals(headDropped.failures.length, 1);
+  assert(
+    headDropped.failures[0].includes("no workload fingerprint on the current side"),
+    `direction: ${headDropped.failures[0]}`,
   );
-  assert(isFailure(headDroppedGrace));
-  assert(headDroppedGrace.failures[0].includes("never excused"), `direction+grace: ${headDroppedGrace.failures[0]}`);
 });
 
-test("suite fingerprint: mismatch fails closed, presence parity fails, grace excuses only parity", () => {
+test("suite fingerprint: mismatch and presence parity fail closed", () => {
   const withSuite = (side: string, suiteFingerprint: string | undefined): PerfReport[] =>
     [1, 2, 3].map((i) => report(`${side}-${i}`, [{ name: "scenario", nsPerUnit: 100 }], suiteFingerprint));
 
@@ -419,52 +396,30 @@ test("suite fingerprint: mismatch fails closed, presence parity fails, grace exc
   const same = comparePairedReports(withSuite("base", "suiteaaaaaaaaaaa"), withSuite("head", "suiteaaaaaaaaaaa"), 10);
   assertEquals(same.failures, []);
 
-  // Presence parity: pre-fingerprint base vs fingerprinted head fails with a migration
-  // message by default and passes only with the transition grace.
+  // Presence parity: unfingerprinted base vs fingerprinted head fails closed.
   const legacy = comparePairedReports(withSuite("base", undefined), withSuite("head", "suitebbbbbbbbbbbb"), 10);
   assert(isFailure(legacy));
   assert(
     legacy.failures.some((f) => f.includes("predate workload fingerprinting")),
     `parity: ${legacy.failures}`,
   );
-  const grace = comparePairedReports(withSuite("base", undefined), withSuite("head", "suitebbbbbbbbbbbb"), 10, {
-    allowUnfingerprintedBase: true,
-  });
-  assertEquals(grace.failures, []);
 
-  // Fingerprints in only SOME rounds of one side means files from different suite
-  // versions — the grace does not excuse that.
+  // Fingerprints in only SOME rounds of one side means files from different suite versions.
   const mixedSide = withSuite("base", "suiteaaaaaaaaaaa");
   delete mixedSide[1].meta.suiteFingerprint;
-  const mixed = comparePairedReports(mixedSide, withSuite("head", "suiteaaaaaaaaaaa"), 10, {
-    allowUnfingerprintedBase: true,
-  });
+  const mixed = comparePairedReports(mixedSide, withSuite("head", "suiteaaaaaaaaaaa"), 10);
   assert(isFailure(mixed));
   assert(
     mixed.failures.some((f) => f.includes("different suite versions")),
     `mixed: ${mixed.failures}`,
   );
 
-  // Direction: the grace excuses ONLY base-absent + head-present. A head that DROPPED
-  // the suite fingerprint fails with or without the flag.
+  // A head that dropped the suite fingerprint fails closed too.
   const headDropped = comparePairedReports(withSuite("base", "suiteaaaaaaaaaaa"), withSuite("head", undefined), 10);
   assert(isFailure(headDropped));
   assert(
-    headDropped.failures.some((f) => f.includes("never excused")),
+    headDropped.failures.some((f) => f.includes("current reports carry no suite fingerprint")),
     `direction: ${headDropped.failures}`,
-  );
-  const headDroppedGrace = comparePairedReports(
-    withSuite("base", "suiteaaaaaaaaaaa"),
-    withSuite("head", undefined),
-    10,
-    {
-      allowUnfingerprintedBase: true,
-    },
-  );
-  assert(isFailure(headDroppedGrace));
-  assert(
-    headDroppedGrace.failures.some((f) => f.includes("never excused")),
-    `direction+grace: ${headDroppedGrace.failures}`,
   );
 });
 

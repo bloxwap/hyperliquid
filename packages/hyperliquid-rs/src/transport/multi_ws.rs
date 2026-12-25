@@ -138,6 +138,13 @@ impl MultiWebSocketTransport {
                 "MultiWebSocketTransport requires at least one upstream",
             ));
         }
+        const MAX_DEDUP_CACHE_SIZE: usize = 1_000_000;
+        if options.dedup_cache_size > MAX_DEDUP_CACHE_SIZE {
+            return Err(HyperliquidError::validation(format!(
+                "MultiWebSocketTransport: dedup_cache_size ({}) exceeds maximum {MAX_DEDUP_CACHE_SIZE}",
+                options.dedup_cache_size
+            )));
+        }
         let metrics = upstreams
             .into_iter()
             .map(|u| UpstreamMetric {
@@ -800,15 +807,23 @@ mod tests {
         listeners: Mutex<Vec<SubscriptionListener>>,
         error_cbs: Mutex<Vec<Arc<dyn Fn(&HyperliquidError) + Send + Sync>>>,
         fail_subscribe: bool,
+        listeners_tx: tokio::sync::watch::Sender<usize>,
     }
 
     impl MockUpstream {
         fn new() -> Arc<Self> {
+            let (listeners_tx, _) = tokio::sync::watch::channel(0usize);
             Arc::new(Self {
                 listeners: Mutex::new(Vec::new()),
                 error_cbs: Mutex::new(Vec::new()),
                 fail_subscribe: false,
+                listeners_tx,
             })
+        }
+
+        async fn wait_listeners(&self, expected: usize) {
+            let mut rx = self.listeners_tx.subscribe();
+            let _ = rx.wait_for(|&n| n >= expected).await;
         }
 
         fn emit(&self, val: Value) {
@@ -843,10 +858,15 @@ mod tests {
             if self.fail_subscribe {
                 return Err(HyperliquidError::transport("upstream down"));
             }
-            self.listeners.lock().push(listener);
+            let count = {
+                let mut listeners = self.listeners.lock();
+                listeners.push(listener);
+                listeners.len()
+            };
             if let Some(cb) = options.on_error {
                 self.error_cbs.lock().push(cb);
             }
+            self.listeners_tx.send_replace(count);
             Ok(Subscription::from_sync(|| {}))
         }
     }
@@ -875,8 +895,9 @@ mod tests {
             )
             .await
             .unwrap();
-        // Let both upstreams finish subscribing
-        tokio::task::yield_now().await;
+        // Wait deterministically until both upstreams finish subscribing
+        u1.wait_listeners(1).await;
+        u2.wait_listeners(1).await;
 
         u1.emit(json!({"coin": "BTC", "time": 100}));
         u2.emit(json!({"coin": "BTC", "time": 100})); // duplicate
@@ -923,7 +944,8 @@ mod tests {
             )
             .await
             .unwrap();
-        tokio::task::yield_now().await;
+        u1.wait_listeners(1).await;
+        u2.wait_listeners(1).await;
 
         // Primary delivers; backup dropped while fresh
         u1.emit(json!({"mids": {"BTC": "1"}}));
@@ -971,7 +993,8 @@ mod tests {
             )
             .await
             .unwrap();
-        tokio::task::yield_now().await;
+        u1.wait_listeners(1).await;
+        u2.wait_listeners(1).await;
 
         u1.emit(json!({"isSnapshot": true, "fills": [{"tid": 1}, {"tid": 2}]}));
         u2.emit(json!({"isSnapshot": true, "fills": [{"tid": 1}, {"tid": 2}]})); // duplicate snapshot dropped
@@ -998,7 +1021,8 @@ mod tests {
             )
             .await
             .unwrap();
-        tokio::task::yield_now().await;
+        u1.wait_listeners(2).await;
+        u2.wait_listeners(2).await;
 
         u1.emit(json!([{"order": {"oid": 7}, "status": "open", "statusTimestamp": 1000}]));
         u2.emit(json!([{"order": {"oid": 7}, "status": "open", "statusTimestamp": 1000}])); // dup
@@ -1010,10 +1034,12 @@ mod tests {
 
     #[tokio::test]
     async fn fails_only_when_all_upstreams_fail() {
+        let (listeners_tx, _) = tokio::sync::watch::channel(0usize);
         let u_bad = Arc::new(MockUpstream {
             listeners: Mutex::new(Vec::new()),
             error_cbs: Mutex::new(Vec::new()),
             fail_subscribe: true,
+            listeners_tx,
         });
         let u_good = MockUpstream::new();
 

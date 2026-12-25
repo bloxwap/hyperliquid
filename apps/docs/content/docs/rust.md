@@ -21,9 +21,11 @@ Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-bloxwap-hyperliquid = "0.14"
+bloxwap-hyperliquid = "0.15"
 tokio = { version = "1", features = ["full"] }
 ```
+
+Library-only consumers can set `default-features = false` on `bloxwap-hyperliquid` to omit the `cli` feature (`clap`, `tokio/rt-multi-thread`, `tokio/net`, and `tokio/signal`).
 
 The Rust library target is named `hyperliquid`, so import symbols directly from `hyperliquid::*`:
 
@@ -215,7 +217,7 @@ async fn main() -> Result<()> {
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `InfoClient`         | All 91 methods (81 standard endpoints + 10 `*_all` / `*_pages` pagination helpers)                                                                                      |
 | `ExchangeClient`     | All 73 methods (20 user-signed EIP-712, 47 L1-signed with 11 coin-resolving methods, 6 lifecycle/canonical methods)                                                     |
-| `SubscriptionClient` | All 32 WebSocket channels + shared per-transport `zlib-rs` raw-DEFLATE fan-out + `unsubscribe_all`                                                                      |
+| `SubscriptionClient` | All 31 WebSocket channels + shared per-transport `zlib-rs` raw-DEFLATE fan-out + `unsubscribe_all` (32 methods)                                                         |
 | `ExplorerClient`     | All 5 methods (3 HTTP + 2 WebSocket duck-channel streams)                                                                                                               |
 | `actions`            | All 67 immutable `CanonicalAction` builders + `sign_action`/`submit_action`/`execute_action` + `OrderBatcher`                                                           |
 | `core`               | `CoreBook`, `CoreReader`, `FreshInfoTransport`, `SpeculativeBooks`, `NodeBookFeed`, `HyperCoreNodeTransport`, `RegionalBookRelay`, `EventRace`, `GossipPriorityMonitor` |

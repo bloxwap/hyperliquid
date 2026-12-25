@@ -280,7 +280,9 @@ export class SymbolConverter {
   // ============================================================
 
   private _processPerps(draft: SymbolConverterDraft, perpMetaData: MetaResponse): void {
+    if (!perpMetaData || !Array.isArray(perpMetaData.universe)) return;
     perpMetaData.universe.forEach((asset, index) => {
+      if (!asset || typeof asset.name !== "string") return;
       draft.nameToAssetId.set(asset.name, index);
       draft.nameToSzDecimals.set(asset.name, asset.szDecimals);
     });
@@ -291,12 +293,16 @@ export class SymbolConverter {
   // ============================================================
 
   private _processSpot(draft: SymbolConverterDraft, spotMetaData: SpotMetaResponse): void {
+    if (!spotMetaData || !Array.isArray(spotMetaData.tokens) || !Array.isArray(spotMetaData.universe)) return;
     const tokenMap = new Map<number, { name: string; szDecimals: number }>();
     spotMetaData.tokens.forEach((token) => {
+      if (!token || typeof token.index !== "number" || typeof token.name !== "string") return;
       tokenMap.set(token.index, { name: token.name, szDecimals: token.szDecimals });
     });
 
     spotMetaData.universe.forEach((market) => {
+      if (!market || !Array.isArray(market.tokens) || market.tokens.length < 2 || typeof market.name !== "string")
+        return;
       const baseToken = tokenMap.get(market.tokens[0]);
       const quoteToken = tokenMap.get(market.tokens[1]);
       if (!baseToken || !quoteToken) return;
@@ -361,7 +367,7 @@ export class SymbolConverter {
         !data ||
         !Array.isArray(data.universe) ||
         data.universe.some((asset) => {
-          if (typeof asset.name !== "string") return true;
+          if (!asset || typeof asset.name !== "string") return true;
           if (index === 0) return asset.name.includes(":");
           return dex !== null && dex.name.length > 0 && !asset.name.startsWith(`${dex.name}:`);
         })
@@ -378,22 +384,29 @@ export class SymbolConverter {
   // ============================================================
 
   private _processOutcomeMarkets(draft: SymbolConverterDraft, outcomeMetaData: OutcomeMetaResponse): void {
+    if (!outcomeMetaData || !Array.isArray(outcomeMetaData.questions) || !Array.isArray(outcomeMetaData.outcomes))
+      return;
     // Map each named outcome to its owning question, which holds the price spec and bucket order
     const questionByOutcome = new Map<number, OutcomeMetaResponse["questions"][number]>();
     for (const question of outcomeMetaData.questions) {
+      if (!question || !Array.isArray(question.namedOutcomes)) continue;
       for (const outcomeId of question.namedOutcomes) {
         questionByOutcome.set(outcomeId, question);
       }
     }
 
     // Fallback outcomes are not tradable on their own and have no public slug
-    const fallbackOutcomes = new Set(outcomeMetaData.questions.map((question) => question.fallbackOutcome));
+    const fallbackOutcomes = new Set(
+      outcomeMetaData.questions.filter((q) => q && typeof q === "object").map((question) => question.fallbackOutcome),
+    );
 
     outcomeMetaData.outcomes.forEach((outcome) => {
+      if (!outcome || typeof outcome !== "object" || !Array.isArray(outcome.sideSpecs)) return;
       if (fallbackOutcomes.has(outcome.outcome)) return;
       const question = questionByOutcome.get(outcome.outcome);
 
       outcome.sideSpecs.forEach((sideSpec, sideIdx) => {
+        if (!sideSpec || typeof sideSpec.name !== "string") return;
         const slug = this._outcomeSlug(outcome, sideSpec.name, question);
         if (!slug) return;
 
@@ -420,10 +433,10 @@ export class SymbolConverter {
     side: string,
     question?: OutcomeMetaResponse["questions"][number],
   ): string | null {
-    if (outcome.description.includes("class:priceBinary")) {
+    if (typeof outcome.description === "string" && outcome.description.includes("class:priceBinary")) {
       return this._recurringPriceSlug(outcome.description, side, 0);
     }
-    if (question?.description.includes("class:priceBucket")) {
+    if (typeof question?.description === "string" && question.description.includes("class:priceBucket")) {
       return this._recurringPriceSlug(question.description, side, question.namedOutcomes.indexOf(outcome.outcome));
     }
     return [question?.name, outcome.name, side]
@@ -443,7 +456,7 @@ export class SymbolConverter {
    * @see https://hyperliquid.gitbook.io/hyperliquid-docs/trading/contract-specifications
    */
   private _recurringPriceSlug(spec: string, side: string, bucketIndex: number): string | null {
-    const fields: Record<string, string> = {};
+    const fields: Record<string, string> = Object.create(null);
     for (const part of spec.split("|")) {
       const [key, ...value] = part.split(":");
       fields[key] = value.join(":");
@@ -454,7 +467,9 @@ export class SymbolConverter {
 
     // Expiry "YYYYMMDD-HHMM" becomes the slug date "mon-dd-HHMM"
     const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    const date = `${months[Number(expiry.slice(4, 6)) - 1]}-${expiry.slice(6, 8)}-${expiry.slice(9, 13)}`;
+    const month = expiry.length >= 13 ? months[Number(expiry.slice(4, 6)) - 1] : undefined;
+    if (!month) return null;
+    const date = `${month}-${expiry.slice(6, 8)}-${expiry.slice(9, 13)}`;
 
     if (assetClass === "priceBinary") {
       const { targetPrice } = fields;

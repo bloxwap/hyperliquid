@@ -24,9 +24,9 @@
  * @module
  */
 
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import { assertEquals } from "@jsr/std__assert";
-import { SubscriptionClient, WebSocketTransport } from "@bloxwap/hyperliquid";
+import { SubscriptionClient, WebSocketQuota, WebSocketTransport } from "@bloxwap/hyperliquid";
 import { installMockWebSocket, lastMockWebSocket, restoreWebSocket } from "./_helpers.ts";
 
 /** Compresses a JSON payload to base64 + raw DEFLATE (RFC 1951), the wire format of `fastAssetCtxs`. */
@@ -66,9 +66,11 @@ async function waitUntil(condition: () => boolean, timeoutMs = 2_000): Promise<v
 
 test("fastAssetCtxs: deliveries continue after a listener throws", async () => {
   installMockWebSocket();
+  const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+  let transport: WebSocketTransport | undefined;
 
   try {
-    const transport = new WebSocketTransport({ url: "wss://perf.local/ws" });
+    transport = new WebSocketTransport({ url: "wss://perf.local/ws", quota: new WebSocketQuota() });
     await transport.ready();
     const socket = lastMockWebSocket();
     const client = new SubscriptionClient({ transport });
@@ -88,15 +90,15 @@ test("fastAssetCtxs: deliveries continue after a listener throws", async () => {
     // Let the sequential decompress-and-deliver queue drain.
     await waitUntil(() => delivered.length >= 5);
 
-    transport.close();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
     assertEquals(
       delivered,
       [1, 2, 3, 4, 5],
       "messages after the throwing listener call were not delivered (delivery queue died)",
     );
   } finally {
+    transport?.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    errorSpy.mockRestore();
     restoreWebSocket();
   }
 });
@@ -105,11 +107,14 @@ test("fastAssetCtxs: frames stay in arrival order when sync and queued decodes i
   // Where a native inflater exists, a frame is decoded synchronously and delivered in the
   // dispatch tick; the `DecompressionStream` path still goes through the promise queue. A frame
   // taking the fast path must never overtake one still queued ahead of it.
-  const { _setForceStreamDecompressForTests } = await import("../../src/api/subscription/_methods/fastAssetCtxs.ts");
+  const { _setForceStreamDecompressForTests } = await import(
+    "../../src/api/subscription/_methods/_base/_decompress.ts"
+  );
 
   installMockWebSocket();
+  let transport: WebSocketTransport | undefined;
   try {
-    const transport = new WebSocketTransport({ url: "wss://perf.local/ws" });
+    transport = new WebSocketTransport({ url: "wss://perf.local/ws", quota: new WebSocketQuota() });
     await transport.ready();
     const socket = lastMockWebSocket();
     const client = new SubscriptionClient({ transport });
@@ -128,12 +133,12 @@ test("fastAssetCtxs: frames stay in arrival order when sync and queued decodes i
     _setForceStreamDecompressForTests(false);
 
     await waitUntil(() => delivered.length >= 6);
-    transport.close();
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
     assertEquals(delivered, [1, 2, 3, 4, 5, 6], "a synchronously decoded frame overtook a queued one");
   } finally {
     _setForceStreamDecompressForTests(false);
+    transport?.close();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     restoreWebSocket();
   }
 });

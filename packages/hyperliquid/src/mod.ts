@@ -2,16 +2,20 @@
  * Hyperliquid API TypeScript SDK.
  *
  * The main entrypoint exports:
- * - Transports: {@link HttpTransport}, {@link WebSocketTransport}
+ * - Transports: {@link HttpTransport}, {@link WebSocketTransport}, {@link InfoCacheTransport},
+ *   {@link SplitTransport}, {@link HedgedTransport}, {@link MultiWebSocketTransport}
  * - Clients: {@link InfoClient}, {@link ExchangeClient}, {@link SubscriptionClient}, {@link ExplorerClient}
+ * - HyperCore reads: {@link CoreReader}, {@link FreshInfoTransport}, {@link HyperCoreNodeTransport},
+ *   {@link RegionalBookRelay}, {@link SpeculativeBooks}
  *
- * For tree-shakeable, low-level access you can import request methods directly from:
- * - `@bloxwap/hyperliquid/api/info`
- * - `@bloxwap/hyperliquid/api/exchange`
- * - `@bloxwap/hyperliquid/api/subscription`
- * - `@bloxwap/hyperliquid/api/explorer`
- *
- * Extra utilities are available in:
+ * For tree-shakeable, low-level access you can import narrow subpaths directly:
+ * - `@bloxwap/hyperliquid/api/info` (or per-method `@bloxwap/hyperliquid/api/info/<method>`)
+ * - `@bloxwap/hyperliquid/api/exchange` (or `@bloxwap/hyperliquid/api/exchange/<method>`)
+ * - `@bloxwap/hyperliquid/api/subscription` (or `@bloxwap/hyperliquid/api/subscription/<method>`)
+ * - `@bloxwap/hyperliquid/api/explorer` (or `@bloxwap/hyperliquid/api/explorer/<method>`)
+ * - `@bloxwap/hyperliquid/actions` (`actions/execution`, `actions/orderBatcher`, `actions/<method>`)
+ * - `@bloxwap/hyperliquid/transport` (`transport/http`, `transport/websocket`, `transport/runtime`)
+ * - `@bloxwap/hyperliquid/core` (HyperCore read engine)
  * - `@bloxwap/hyperliquid/utils` (formatting, symbol conversion)
  * - `@bloxwap/hyperliquid/signing` (low-level signing helpers)
  *

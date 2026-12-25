@@ -80,9 +80,14 @@ interface Feed {
 /** Retained fills by identity, oldest first. */
 type FillHistory = Map<string, UserFillsEvent["fills"][number]>;
 function immutable<T>(value: T): T {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    for (const field of Object.values(value)) immutable(field);
-    Object.freeze(value);
+  const stack: unknown[] = [value];
+  const seen = new WeakSet<object>();
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== "object" || ArrayBuffer.isView(cur) || Object.isFrozen(cur) || seen.has(cur)) continue;
+    seen.add(cur);
+    for (const field of Object.values(cur)) stack.push(field);
+    Object.freeze(cur);
   }
   return value;
 }
@@ -265,15 +270,17 @@ export class CoreReader {
       }
       state.set(key, Object.freeze({ source: source.name, data: immutable(data), time, receivedAt: this.clock.now() }));
     };
-    const merge = (key: string, delta: object): void => {
-      if (Object.keys(delta).length) put(key, { ...(state.get(key)?.data as object), ...delta });
+    const merge = (key: string, delta: unknown): void => {
+      if (delta && typeof delta === "object" && !Array.isArray(delta) && Object.keys(delta).length) {
+        put(key, { ...(state.get(key)?.data as object), ...delta });
+      }
     };
     for (const coin of this.markets) {
       subscribe(
         client.bbo(
           { coin },
           (event) => {
-            if (!live() || event.coin !== coin) return;
+            if (!live() || !event || typeof event !== "object" || event.coin !== coin) return;
             this.race.record(source.name, JSON.stringify(["bbo", coin, event.time, event.bbo]), event.time);
             put(`bbo:${coin}`, structuredClone(event), event.time);
           },
@@ -323,7 +330,7 @@ export class CoreReader {
     if (this.options.prices !== false)
       subscribe(
         client.fastAssetCtxs((data) => {
-          if (!live()) return;
+          if (!live() || !data || typeof data !== "object" || Array.isArray(data)) return;
           feed.activity.set("price", this.clock.monotonicNow());
           for (const [coin, delta] of Object.entries(data)) merge(`price:${coin}`, delta);
         }, opts),
@@ -331,17 +338,19 @@ export class CoreReader {
     if (this.options.contexts) {
       subscribe(
         client.pac((data) => {
-          if (!live()) return;
+          if (!live() || !Array.isArray(data)) return;
           feed.activity.set("perp", this.clock.monotonicNow());
-          for (const [dex, list] of data)
-            list.forEach((delta, index) => {
-              merge(`perp:${dex}:${index}`, delta);
+          for (const entry of data) {
+            if (!Array.isArray(entry) || typeof entry[0] !== "string" || !Array.isArray(entry[1])) continue;
+            entry[1].forEach((delta, index) => {
+              merge(`perp:${entry[0]}:${index}`, delta);
             });
+          }
         }, opts),
       );
       subscribe(
         client.sac((data) => {
-          if (!live()) return;
+          if (!live() || !data || typeof data !== "object" || Array.isArray(data)) return;
           feed.activity.set("spot", this.clock.monotonicNow());
           for (const [coin, delta] of Object.entries(data)) merge(`spot:${coin}`, delta);
         }, opts),
@@ -352,7 +361,14 @@ export class CoreReader {
         client.clearinghouseState(
           { user },
           (e) => {
-            if (e.user.toLowerCase() === user)
+            if (
+              e &&
+              typeof e === "object" &&
+              typeof e.user === "string" &&
+              e.user.toLowerCase() === user &&
+              e.clearinghouseState &&
+              typeof e.clearinghouseState === "object"
+            )
               put(`account:${user}`, structuredClone(e.clearinghouseState), e.clearinghouseState.time);
           },
           opts,
@@ -362,7 +378,14 @@ export class CoreReader {
         client.openOrders(
           { user },
           (e) => {
-            if (e.user.toLowerCase() === user) put(`orders:${user}`, structuredClone(e.orders));
+            if (
+              e &&
+              typeof e === "object" &&
+              typeof e.user === "string" &&
+              e.user.toLowerCase() === user &&
+              Array.isArray(e.orders)
+            )
+              put(`orders:${user}`, structuredClone(e.orders));
           },
           opts,
         ),
@@ -373,11 +396,14 @@ export class CoreReader {
             { user },
             (updates) => {
               const prior = state.get(`orders:${user}`)?.data as OpenOrdersResponse | undefined;
-              if (!prior) return;
+              if (!prior || !Array.isArray(updates)) return;
               const map = new Map(prior.map((order) => [order.oid, order]));
-              for (const { order, status } of updates) {
+              for (const item of updates) {
+                if (!item || typeof item !== "object" || !item.order || typeof item.order !== "object") continue;
+                const { order, status } = item;
                 if (
                   status === "open" &&
+                  typeof order.coin === "string" &&
                   !order.coin.includes(":") &&
                   !order.coin.startsWith("@") &&
                   !order.coin.includes("/")
@@ -396,10 +422,18 @@ export class CoreReader {
         client.userFills(
           { user },
           (e) => {
-            if (e.user.toLowerCase() !== user || !live()) return;
-            const added = [...structuredClone(e.fills)].map(
-              (fill) => [JSON.stringify([fill.coin, fill.time, fill.tid, fill.oid]), immutable(fill)] as const,
-            );
+            if (
+              !live() ||
+              !e ||
+              typeof e !== "object" ||
+              typeof e.user !== "string" ||
+              e.user.toLowerCase() !== user ||
+              !Array.isArray(e.fills)
+            )
+              return;
+            const added = structuredClone(e.fills)
+              .filter((fill): fill is UserFillsEvent["fills"][number] => !!fill && typeof fill === "object")
+              .map((fill) => [JSON.stringify([fill.coin, fill.time, fill.tid, fill.oid]), immutable(fill)] as const);
             if (e.isSnapshot) history.clear();
             for (const [key, fill] of added) history.set(key, fill);
             for (const key of history.keys()) {

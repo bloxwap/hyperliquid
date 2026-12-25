@@ -228,6 +228,16 @@ impl MsgpackWriter {
     /// Encode an arbitrary JSON value using L1 action MessagePack rules, preserving exact object
     /// key insertion order (`serde_json` `preserve_order` feature).
     pub fn encode_l1_value(&mut self, value: &Value) -> Result<()> {
+        self.encode_l1_value_depth(value, 0)
+    }
+
+    fn encode_l1_value_depth(&mut self, value: &Value, depth: usize) -> Result<()> {
+        const MAX_MSGPACK_DEPTH: usize = 256;
+        if depth > MAX_MSGPACK_DEPTH {
+            return Err(HyperliquidError::validation(
+                "MessagePack nesting depth exceeded",
+            ));
+        }
         match value {
             Value::Null => {
                 self.write_null();
@@ -276,7 +286,7 @@ impl MsgpackWriter {
             Value::Array(arr) => {
                 self.write_array_header(arr.len())?;
                 for elem in arr {
-                    self.encode_l1_value(elem)?;
+                    self.encode_l1_value_depth(elem, depth + 1)?;
                 }
                 Ok(())
             }
@@ -284,7 +294,7 @@ impl MsgpackWriter {
                 self.write_map_header(map.len())?;
                 for (k, v) in map {
                     self.write_str(k)?;
-                    self.encode_l1_value(v)?;
+                    self.encode_l1_value_depth(v, depth + 1)?;
                 }
                 Ok(())
             }

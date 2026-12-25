@@ -48,8 +48,6 @@ import { canDecompressSync, decompressJson, decompressJsonSync } from "./_base/_
 import type { SubscriptionConfig, SubscriptionOptions } from "./_base/mod.ts";
 import { ON_TRACKED_UNSUBSCRIBE, subscriptionTransportIdentity } from "./_base/_identity.ts";
 
-export { _setForceStreamDecompressForTests, resolveInflateRawSync } from "./_base/_decompress.ts";
-
 /**
  * Subscribe to mark and mid prices for all assets.
  *
@@ -236,6 +234,9 @@ function createDecoder(): Decoder {
  * independent outer maps and price records. One caller uses the parsed object directly.
  */
 function fanOut(data: FastAssetCtxsEvent, targets: Recipient | Recipient[]): void {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Invalid fastAssetCtxs payload");
+  }
   if (!Array.isArray(targets)) {
     invoke(targets, data);
     return;

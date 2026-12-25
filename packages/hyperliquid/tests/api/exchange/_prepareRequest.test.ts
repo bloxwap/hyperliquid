@@ -6,7 +6,7 @@
  * @module
  */
 
-import { describe, test } from "bun:test";
+import { describe, spyOn, test } from "bun:test";
 import { assert, assertEquals, assertRejects } from "@jsr/std__assert";
 import { HyperliquidError, type IRequestTransport, WebSocketTransport } from "@bloxwap/hyperliquid";
 import {
@@ -220,13 +220,14 @@ describe("prepareRequest + submitPrepared", () => {
     // synchronous statement does NOT arrive before settle — its path to the capture transport
     // spans several microtasks (address, lock, nonce, signing) while the settle continuation
     // runs on the first — so the prepare succeeds and the attempt takes the poison path.
+    let lateAttempt!: Promise<unknown>;
     const prepared = await prepareRequest(config, async (c) => {
       await order(c, PARAMS);
-      void order(c, PARAMS).catch(() => undefined);
+      lateAttempt = order(c, PARAMS).catch(() => undefined);
     });
     assert(prepared.nonce > 0);
 
-    await new Promise((r) => setTimeout(r, 30)); // let the late attempt land
+    await lateAttempt; // wait deterministically for the late attempt to land
     await assertRejects(
       () => submitPrepared(config, prepared),
       HyperliquidError,
@@ -237,17 +238,20 @@ describe("prepareRequest + submitPrepared", () => {
   test("a request attempted after settle gets a rejected promise of its own", async () => {
     const { transport } = recordingTransport();
     const config: ExchangeConfig = { transport, wallet };
-    let lateAttempt: Promise<unknown> | undefined;
+    const late = Promise.withResolvers<Promise<unknown>>();
 
     const prepared = await prepareRequest(config, async (c) => {
       await order(c, PARAMS);
-      // Leaked work: fires only after prepareRequest has settled (a programming error).
+      // Leaked work: fires on the next macrotask, strictly after prepareRequest has settled on
+      // the microtask queue (a programming error).
       setTimeout(() => {
-        lateAttempt = order(c, PARAMS).then(
-          () => null,
-          (e: unknown) => e,
+        late.resolve(
+          order(c, PARAMS).then(
+            () => null,
+            (e: unknown) => e,
+          ),
         );
-      }, 5);
+      }, 0);
     });
 
     assert(prepared.nonce > 0); // prepare already returned — its result stands
@@ -255,9 +259,7 @@ describe("prepareRequest + submitPrepared", () => {
     // The late attempt's rejection is delivered to ITS promise, where the leaker can observe it.
     // (A fire-and-forget `void` leak that discards the promise would reject unobserved — an
     // unhandledRejection by definition, which is the leaker's responsibility, not the SDK's.)
-    await new Promise((r) => setTimeout(r, 30));
-    assert(lateAttempt !== undefined);
-    const error = await lateAttempt;
+    const error = await await late.promise;
     assert(error instanceof HyperliquidError);
     assert(error.message.includes("after the prepare callback settled"));
   });
@@ -266,7 +268,6 @@ describe("prepareRequest + submitPrepared", () => {
     const { transport } = recordingTransport();
     const config: ExchangeConfig = { transport, wallet };
     let leakedConfig: ExchangeConfig | undefined;
-    let observed: Promise<unknown> | undefined;
 
     const prepared = await prepareRequest(config, async (c) => {
       leakedConfig = c;
@@ -277,18 +278,12 @@ describe("prepareRequest + submitPrepared", () => {
     // The hazardous shape is `void order(...)` with NO observer anywhere — a discarded promise
     // rejects unobserved (an unhandledRejection the leaker owns; the SDK delivers the rejection
     // to the promise, it cannot force anyone to look at it). Here we attach an observer at
-    // creation but read it only after the rejection settled, verifying the rejection VALUE is
-    // delivered to the attempt's own promise.
-    setTimeout(() => {
-      observed = order(leakedConfig!, PARAMS).then(
-        () => null,
-        (e: unknown) => e,
-      );
-    }, 5);
-    await new Promise((r) => setTimeout(r, 30));
-
-    assert(observed !== undefined);
-    const error: unknown = await observed;
+    // creation and await it directly, verifying the rejection VALUE is delivered to the attempt's
+    // own promise.
+    const error: unknown = await order(leakedConfig!, PARAMS).then(
+      () => null,
+      (e: unknown) => e,
+    );
     assert(error instanceof HyperliquidError);
     assert(error.message.includes("after the prepare callback settled"));
   });
@@ -303,13 +298,10 @@ describe("prepareRequest + submitPrepared", () => {
       await order(c, PARAMS);
     });
 
-    // The attempt BEGINS only after prepareRequest resolved (~5 ms later), so it cannot be
-    // caught at prepare time. It must poison the payload instead; the poison flag is re-checked
-    // synchronously at submit time, immediately before posting.
-    setTimeout(() => {
-      void order(leakedConfig!, PARAMS).catch(() => undefined);
-    }, 5);
-    await new Promise((r) => setTimeout(r, 30));
+    // The attempt BEGINS only after prepareRequest resolved, so it cannot be caught at prepare
+    // time. It must poison the payload instead; the poison flag is re-checked synchronously at
+    // submit time, immediately before posting.
+    await order(leakedConfig!, PARAMS).catch(() => undefined);
 
     await assertRejects(
       () => submitPrepared(config, prepared),
@@ -458,27 +450,33 @@ describe("prepareRequest + submitPrepared", () => {
     assertEquals(prepared.nonce, 1700000000000);
   });
 
-  test("a minimal prepare completes in well under 1 ms (no macrotask drain)", async () => {
+  test("a minimal prepare settles within the microtask queue (no macrotask drain)", async () => {
     // Rationale: prepareRequest once drained one task tick (`setTimeout(0)`) per call to widen
     // the exactly-one window, which costs ~1.2 ms per prepare (macrotask clamping) — a ~40-150×
-    // regression the contract does not need. The drain was removed; this test fails if it comes
-    // back. Honest prepare work (stub wallet, so secp256k1 is off the clock) is tens of µs; the
-    // 200 µs median bar is ~6× above that, so it cannot flake on a loaded CI runner but still
-    // catches any macrotask wait (~1.2 ms).
+    // regression the contract does not need. The drain was removed; this test proves
+    // deterministically (without wall-clock thresholds) that prepareRequest neither schedules a
+    // timer nor yields to the macrotask queue.
     const { transport } = recordingTransport();
     const config: ExchangeConfig = { transport, wallet: stubWallet };
 
-    const durations: number[] = [];
-    for (let i = 0; i < 50; i++) {
-      const start = performance.now();
-      await prepareRequest(config, (c) => order(c, PARAMS));
-      durations.push(performance.now() - start);
+    let macrotaskRan = false;
+    const timer = setTimeout(() => {
+      macrotaskRan = true;
+    }, 0);
+    const timeoutSpy = spyOn(globalThis, "setTimeout");
+    try {
+      for (let i = 0; i < 10; i++) {
+        await prepareRequest(config, (c) => order(c, PARAMS));
+      }
+      assertEquals(
+        macrotaskRan,
+        false,
+        "prepareRequest yielded to a macrotask — a drain tick may have been reintroduced",
+      );
+      assertEquals(timeoutSpy.mock.calls.length, 0, "prepareRequest scheduled an unexpected timer");
+    } finally {
+      timeoutSpy.mockRestore();
+      clearTimeout(timer);
     }
-    durations.sort((a, b) => a - b);
-    const median = durations[durations.length >> 1];
-    assert(
-      median < 0.2,
-      `median prepare took ${(median * 1000).toFixed(0)} µs — a macrotask drain (~1.2 ms) may have been reintroduced`,
-    );
   });
 });

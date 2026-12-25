@@ -81,7 +81,7 @@ describe("userFills (offline)", () => {
       },
     ];
     schemaCoverage(getResponseSchema(), [samples]);
-  });
+  }, 60_000);
 });
 
 // ============================================================

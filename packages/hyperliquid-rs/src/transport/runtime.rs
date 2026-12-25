@@ -100,9 +100,12 @@ impl FakeRuntime {
     }
 
     pub fn advance_ms(&self, delta_ms: f64) {
+        if !delta_ms.is_finite() {
+            return;
+        }
         let mut s = self.state.lock();
         s.elapsed_ms += delta_ms;
-        s.wall_ms += delta_ms as i64;
+        s.wall_ms = s.wall_ms.saturating_add(delta_ms as i64);
     }
 
     pub fn set_wall_ms(&self, wall_ms: i64) {

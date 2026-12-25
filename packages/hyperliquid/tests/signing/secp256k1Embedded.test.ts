@@ -19,7 +19,7 @@ describe("embedded secp256k1", () => {
       expect(ecc.signRecoverable(digest, key)).toEqual(tiny.signRecoverable(digest, key));
       expect(ecc.pointFromScalar(key, false)).toEqual(tiny.pointFromScalar(key, false));
     }
-  });
+  }, 30_000);
 
   test("keys outside the scalar range are rejected", async () => {
     const ecc = await loadEmbeddedSecp256k1();

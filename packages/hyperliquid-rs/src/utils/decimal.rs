@@ -266,7 +266,11 @@ impl DecimalParts {
         if keep <= 0 {
             self.digits.clear();
         } else if (keep as u64) < (self.digits.len() as u64) {
-            self.digits.truncate(keep as usize);
+            let mut end = keep as usize;
+            while end > 0 && !self.digits.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.digits.truncate(end);
             strip_trailing_zeros_in_place(&mut self.digits);
         }
     }
@@ -282,7 +286,7 @@ impl DecimalParts {
             if keep == 0 && self.digits.as_str() > "5" {
                 self.digits.clear();
                 self.digits.push('1');
-                self.exp = 1 - dp;
+                self.exp = 1i64.saturating_sub(dp);
             } else {
                 self.digits.clear();
             }
@@ -299,7 +303,11 @@ impl DecimalParts {
     /// Truncate toward zero to `sd` significant digits (`ROUND_DOWN`).
     pub fn to_significant_digits(&mut self, sd: usize) {
         if self.digits.len() > sd {
-            self.digits.truncate(sd);
+            let mut end = sd;
+            while end > 0 && !self.digits.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.digits.truncate(end);
             strip_trailing_zeros_in_place(&mut self.digits);
         }
     }
@@ -316,7 +324,7 @@ impl DecimalParts {
             if self.digits.as_str() > "5" {
                 self.digits.clear();
                 self.digits.push('1');
-                self.exp += 1;
+                self.exp = self.exp.saturating_add(1);
             } else {
                 self.digits.clear();
             }
@@ -348,7 +356,7 @@ impl DecimalParts {
             if idx == 0 {
                 self.digits.clear();
                 self.digits.push('1');
-                self.exp += 1;
+                self.exp = self.exp.saturating_add(1);
             } else {
                 let target = bytes[idx - 1];
                 if (b'0'..=b'8').contains(&target) {
@@ -413,6 +421,11 @@ impl DecimalParts {
             Ok(out)
         } else {
             let split = self.exp as usize;
+            if !self.digits.is_char_boundary(split) {
+                return Err(HyperliquidError::format(
+                    "Invalid decimal digits: expected ASCII digits only",
+                ));
+            }
             let mut out = String::with_capacity(sign_len + dlen + 1);
             if has_minus {
                 out.push('-');

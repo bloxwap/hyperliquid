@@ -621,32 +621,31 @@ await client.order({
 });
 ```
 
-A key string signs with WASM secp256k1 ([`tiny-secp256k1`](https://github.com/bitcoinjs/tiny-secp256k1)) by default,
-the same accelerator [`createFastLocalWallet`](#fast-local-wallet-wasm-secp256k1) uses, without the extra async call.
-The client starts initializing the backend in the background when it is constructed: the module is loaded through a
-dynamic import, its shape is validated, and a known-answer signature self-check must pass before it is trusted with
-real keys. If the module is missing, broken, or fails the self-check, signing falls back to the pure-JS secp256k1 in
-`@noble/curves`, silently, because you never opted into WASM in the first place. Both backends are RFC 6979
-deterministic with low-S normalization, so the signature is byte-identical either way (and to viem's); the SDK's
-differential tests pin that identity across keys, networks, L1 actions and user-signed actions.
+A key string signs with an embedded WebAssembly build of libsecp256k1 0.6.0 by default — no optional packages
+required, and ~3× faster than `tiny-secp256k1` — the same primary backend
+[`createFastLocalWallet`](#fast-local-wallet-wasm-secp256k1) uses, without the extra async call. The client starts
+initializing the backend in the background when it is constructed: the embedded module is loaded dynamically (so
+processes that never sign with a raw key do not parse it), compiled via `WebAssembly.instantiate`, blinded with fresh
+randomness, validated for shape, and verified against a known-answer signature, public-key, and key-range self-check
+before it is trusted with real keys. If the embedded build cannot run (for example where WebAssembly, SIMD, or
+`wasm-unsafe-eval` CSP is unavailable, such as React Native), signing tries the optional
+[`tiny-secp256k1`](https://github.com/bitcoinjs/tiny-secp256k1) package through an opaque dynamic import, and finally
+falls back to pure-JS secp256k1 in `@noble/curves`, silently, because you never opted into WASM in the first place.
+All backends are RFC 6979 deterministic with low-S normalization, so the signature is byte-identical either way (and to
+viem's); the SDK's differential tests pin that identity across keys, networks, L1 actions and user-signed actions.
 
-Measured on a Linux x64 box with an Intel Xeon CPU (`ExchangeClient.order()`, one order per call, zero-latency mock
-transport, WASM keccak loaded; results vary by machine):
+On an Apple M3 Max with Bun and a stubbed transport, switching from `tiny-secp256k1` to the embedded libsecp256k1 0.6.0
+signer cut sequential `ExchangeClient.order()` SDK CPU time roughly in half (63 to 32 µs per order); compared against
+viem's pure-JS `privateKeyToAccount` on Linux x64, WASM secp256k1 already cut per-order signing from ~274 µs to ~104 µs
+on Node 24 and from ~155 µs to ~102 µs on Bun 1.4. The one-time backend initialization runs in the background from
+construction, so call `await exchange.warmup()` at start-up if the very first order is latency-sensitive.
 
-| Runtime    | viem `privateKeyToAccount` | raw key string (WASM) |
-| ---------- | -------------------------- | --------------------- |
-| Node 24.22 | ~274 µs per order          | ~104 to ~109 µs       |
-| Bun 1.4.2  | ~149 to ~159 µs            | ~101 to ~103 µs       |
-
-The one-time backend initialization (loading and compiling the WASM module plus the self-check) measured ~16 to
-~18 ms in a fresh process, about 20 to 37 ms on the pure-JS fallback. It runs in the background from construction, so
-call `await exchange.warmup()` at start-up if the very first order is latency-sensitive.
-
-- **Where WASM loads.** In Node, Bun, and Deno the import resolves natively and WASM is used. In browsers, bundled
-  apps, and Workers the import is deliberately opaque (bundlers cannot follow it: the browser build of
-  `tiny-secp256k1` imports a `.wasm` file, which breaks esbuild, Vite, and webpack builds without a WASM plugin), so
-  those environments land on the pure-JS path. [`createFastLocalWallet`](#fast-local-wallet-wasm-secp256k1) uses the
-  same opaque import, so a browser bundle of the SDK does not pull the WASM module in either.
+- **Where WASM loads.** The embedded libsecp256k1 0.6.0 module is base64-encoded inside the SDK (adding ~0.18 MB to the
+  installed package) and instantiated from bytes, so it runs in Node, Bun, Deno, modern browsers, and Workers anywhere
+  WebAssembly SIMD and `WebAssembly.instantiate` are allowed (in browsers with a strict CSP, that requires
+  `wasm-unsafe-eval`). Where WebAssembly or SIMD is unavailable, the SDK falls back to optional `tiny-secp256k1`
+  (loaded via an opaque dynamic import so bundlers never pull in its `.wasm` file), and then to pure-JS
+  `@noble/curves`.
 - **Opting out.** Pass a wallet object instead of the string: a viem account (`privateKeyToAccount(key)`) signs with
   viem's pure-JS noble as before, and `createFastLocalWallet(key, { wasm: false })` does the same through the SDK.
   Wallet objects are never upgraded: a viem account does not expose its key, so it keeps viem's signer.
@@ -663,11 +662,10 @@ call `await exchange.warmup()` at start-up if the very first order is latency-se
 
 ## Fast local wallet (WASM secp256k1)
 
-`createFastLocalWallet` builds a local account whose raw-digest signing runs on
-[`tiny-secp256k1`](https://github.com/bitcoinjs/tiny-secp256k1) (WASM libsecp256k1) instead of the pure-JS secp256k1
-inside viem — roughly half the ECDSA cost per L1 action (~55 µs vs ~85 µs per signature). Both signers are RFC 6979
-deterministic with low-S normalization, so the produced signature is byte-identical to the viem one; the SDK's
-differential tests pin that identity.
+`createFastLocalWallet` builds a local account whose raw-digest signing runs on the SDK's embedded libsecp256k1 0.6.0
+WASM signer (falling back to optional [`tiny-secp256k1`](https://github.com/bitcoinjs/tiny-secp256k1), then viem's
+pure-JS secp256k1). All signers are RFC 6979 deterministic with low-S normalization, so the produced signature is
+byte-identical to the viem one; the SDK's differential tests pin that identity.
 
 ```ts
 import { createFastLocalWallet, signL1Action } from "@bloxwap/hyperliquid/signing";
@@ -678,17 +676,18 @@ const action = { type: "cancel", cancels: [{ a: 0, o: 12345 }] };
 const signature = await signL1Action({ wallet, action, nonce: Date.now() });
 ```
 
-The acceleration is strictly opt-in:
+How the fallback chain behaves:
 
-- **Extra dependency.** `tiny-secp256k1` is an optional dependency, loaded through an opaque dynamic import inside the
-  factory — wallets created any other way never touch the WASM module, and browser bundlers do not follow the import
-  (the package's browser build imports a `.wasm` file). It pulls in one small package of its own (`uint8array-tools`).
-  If your package manager skips optional dependencies, install it explicitly: `npm install tiny-secp256k1`.
-- **Graceful fallback.** If the module is missing, fails to initialize, or fails the same known-answer self-check the
-  raw-key signer uses, the factory warns once and returns the plain viem account (noble path) — signing keeps working,
-  just slower. The self-check is cached so it runs once per process. Pass `{ wasm: false }` to skip the WASM path (and
-  the warning) deliberately. A module that passes the check and later returns a short signature or a recovery id other
-  than 0 or 1 is rejected instead of being sent.
+- **Zero extra dependencies by default.** The embedded libsecp256k1 0.6.0 WASM module ships inside the SDK and loads
+  dynamically on first use, so you do not need to install `tiny-secp256k1` in runtimes with WebAssembly SIMD and
+  `WebAssembly.instantiate`. `tiny-secp256k1` remains an optional dependency (loaded through an opaque dynamic import
+  that browser bundlers do not follow) as a non-SIMD WASM fallback; install it explicitly (`npm install tiny-secp256k1`)
+  only if you run in a Node/Bun/Deno environment where the embedded SIMD module cannot instantiate.
+- **Graceful fallback.** If neither WASM signer can initialize or pass the known-answer self-check (which checks
+  signing, public-key derivation, and key-range validation once per process), the factory warns once and returns the
+  plain viem account (noble path) — signing keeps working, just slower. Pass `{ wasm: false }` to skip the WASM path
+  (and the warning) deliberately. A module that passes the check and later returns a short signature or a recovery id
+  other than 0 or 1 is rejected instead of being sent.
 - **`signTypedData` is not accelerated.** User-signed actions and multi-sig wrappers delegate to a viem local account
   created from the same key (imported lazily on first use), so those flows require `viem` installed. A wallet used only
   for L1 actions never loads viem.
@@ -755,8 +754,8 @@ machine):
 ```ts
 import { ExchangeClient, HttpTransport } from "@bloxwap/hyperliquid";
 
-// Install the optional deps explicitly if your package manager skips them: npm i tiny-secp256k1 hash-wasm
-// A raw key string signs with WASM secp256k1 by default; no wallet object needed.
+// Install optional hash-wasm explicitly if your package manager skips optional deps: npm i hash-wasm
+// A raw key string signs with embedded WASM libsecp256k1 by default; no wallet object or extra secp256k1 dep needed.
 const exchange = new ExchangeClient({ transport: new HttpTransport(), wallet: "0x..." });
 await exchange.warmup(); // settle the WASM modules and the JIT before the first latency-sensitive order
 

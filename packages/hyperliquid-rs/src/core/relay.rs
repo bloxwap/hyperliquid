@@ -366,6 +366,13 @@ impl RegionalBookRelay {
         }
     }
 
+    #[inline]
+    fn is_fresh(&self, now: i64, book_time: u64) -> bool {
+        let now_i128 = i128::from(now);
+        let time_i128 = i128::from(book_time);
+        now_i128 - time_i128 <= i128::from(self.max_age_ms) && time_i128 <= now_i128 + 1000
+    }
+
     /// Publish a validated book update to subscribers.
     ///
     /// Returns `Ok(false)` if the market is untracked, timestamp is non-monotonic, older than
@@ -378,10 +385,7 @@ impl RegionalBookRelay {
                 return Ok(false);
             };
             let prev_time = topic.book.as_ref().map_or(0, |b| b.time);
-            if data.time <= prev_time
-                || (now - data.time as i64) > self.max_age_ms as i64
-                || (data.time as i64) > now + 1000
-            {
+            if data.time <= prev_time || !self.is_fresh(now, data.time) {
                 return Ok(false);
             }
         }
@@ -395,10 +399,7 @@ impl RegionalBookRelay {
                 return Ok(false);
             };
             let prev_time = topic.book.as_ref().map_or(0, |b| b.time);
-            if book.time <= prev_time
-                || (now - book.time as i64) > self.max_age_ms as i64
-                || (book.time as i64) > now + 1000
-            {
+            if book.time <= prev_time || !self.is_fresh(now, book.time) {
                 return Ok(false);
             }
 
@@ -474,7 +475,7 @@ impl RegionalBookRelay {
             let Some(ref book) = topic.book else {
                 return Err(unavailable_error(503));
             };
-            if (now - book.time as i64) > self.max_age_ms as i64 {
+            if i128::from(now) - i128::from(book.time) > i128::from(self.max_age_ms) {
                 return Err(unavailable_error(503));
             }
             book.clone()
@@ -522,7 +523,9 @@ impl RegionalBookRelay {
                     return Err(unavailable_error(404));
                 };
                 match &topic.book {
-                    Some(b) if (now - b.time as i64) <= self.max_age_ms as i64 => Some(b.clone()),
+                    Some(b) if i128::from(now) - i128::from(b.time) <= i128::from(self.max_age_ms) => {
+                        Some(b.clone())
+                    }
                     _ => None,
                 }
             };
@@ -656,7 +659,15 @@ where
             match this.stream.as_mut().poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(Ok(chunk))) => {
-                    this.buf.extend_from_slice(chunk.as_ref());
+                    const MAX_REGIONAL_BUFFER: usize = 64 * 1024;
+                    let bytes = chunk.as_ref();
+                    if this.buf.len().saturating_add(bytes.len()) > MAX_REGIONAL_BUFFER {
+                        this.done = true;
+                        return Poll::Ready(Some(Err(HyperliquidError::transport(
+                            "Invalid regional frame size",
+                        ))));
+                    }
+                    this.buf.extend_from_slice(bytes);
                 }
                 Poll::Ready(Some(Err(err))) => {
                     this.done = true;
