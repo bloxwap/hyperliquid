@@ -1763,8 +1763,17 @@ pub fn is_hex_string(s: &str) -> bool {
         && bytes[2..].iter().all(u8::is_ascii_hexdigit)
 }
 
+const MAX_ROUTING_DEPTH: usize = 128;
+
 /// Recursively sorts object keys lexicographically and lowercases `0x`-prefixed hex strings.
 pub fn normalize_value(value: &Value) -> Value {
+    normalize_value_depth(value, 0)
+}
+
+fn normalize_value_depth(value: &Value, depth: usize) -> Value {
+    if depth >= MAX_ROUTING_DEPTH {
+        return value.clone();
+    }
     match value {
         Value::String(s) => {
             if is_hex_string(s) && s.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -1773,13 +1782,17 @@ pub fn normalize_value(value: &Value) -> Value {
                 Value::String(s.clone())
             }
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(normalize_value).collect()),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| normalize_value_depth(v, depth + 1))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
             keys.sort_unstable();
             let mut out = Map::with_capacity(map.len());
             for k in keys {
-                out.insert(k.to_owned(), normalize_value(&map[k]));
+                out.insert(k.to_owned(), normalize_value_depth(&map[k], depth + 1));
             }
             Value::Object(out)
         }
@@ -1794,11 +1807,18 @@ pub fn request_to_id(value: &Value) -> String {
 
 /// Counts leaf primitive values in `v`; higher values represent more specific payloads.
 pub fn specificity(v: &Value) -> usize {
-    match v {
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => 1,
-        Value::Array(arr) => arr.iter().map(specificity).sum(),
-        Value::Object(map) => map.values().map(specificity).sum(),
+    let mut sum = 0usize;
+    let mut stack = vec![v];
+    while let Some(cur) = stack.pop() {
+        match cur {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                sum = sum.saturating_add(1);
+            }
+            Value::Array(arr) => stack.extend(arr.iter()),
+            Value::Object(map) => stack.extend(map.values()),
+        }
     }
+    sum
 }
 
 #[inline]
@@ -1827,43 +1847,59 @@ fn json_numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
 ///
 /// Matches `normalizedEquals` in `_id.ts` without allocating normalized clones or JSON strings.
 pub fn normalized_equals(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Number(x), Value::Number(y)) => json_numbers_equal(x, y),
-        (Value::String(x), Value::String(y)) => {
-            x == y || (is_hex_string(x) && is_hex_string(y) && x.eq_ignore_ascii_case(y))
+    let mut stack = vec![(a, b)];
+    while let Some((cur_a, cur_b)) = stack.pop() {
+        match (cur_a, cur_b) {
+            (Value::Null, Value::Null) => {}
+            (Value::Bool(x), Value::Bool(y)) if x == y => {}
+            (Value::Number(x), Value::Number(y)) if json_numbers_equal(x, y) => {}
+            (Value::String(x), Value::String(y))
+                if x == y
+                    || (is_hex_string(x) && is_hex_string(y) && x.eq_ignore_ascii_case(y)) => {}
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                stack.extend(x.iter().zip(y.iter()));
+            }
+            (Value::Object(x), Value::Object(y)) if x.len() == y.len() => {
+                for (k, va) in x {
+                    let Some(vb) = y.get(k) else {
+                        return false;
+                    };
+                    stack.push((va, vb));
+                }
+            }
+            _ => return false,
         }
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(va, vb)| normalized_equals(va, vb))
-        }
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(k, va)| y.get(k).is_some_and(|vb| normalized_equals(va, vb)))
-        }
-        _ => false,
     }
+    true
 }
 
 /// Returns `true` if every key/value in `pending` is present in `echo` with a matching value
 /// (case-insensitive for `0x` hex strings, exact for other strings and array lengths).
 pub fn is_subset(pending: &Value, echo: &Value) -> bool {
-    match (pending, echo) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Number(x), Value::Number(y)) => json_numbers_equal(x, y),
-        (Value::String(x), Value::String(y)) => {
-            x == y || (is_hex_string(x) && is_hex_string(y) && x.eq_ignore_ascii_case(y))
+    let mut stack = vec![(pending, echo)];
+    while let Some((cur_sub, cur_sup)) = stack.pop() {
+        match (cur_sub, cur_sup) {
+            (Value::Null, Value::Null) => {}
+            (Value::Bool(x), Value::Bool(y)) if x == y => {}
+            (Value::Number(x), Value::Number(y)) if json_numbers_equal(x, y) => {}
+            (Value::String(x), Value::String(y))
+                if x == y
+                    || (is_hex_string(x) && is_hex_string(y) && x.eq_ignore_ascii_case(y)) => {}
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                stack.extend(x.iter().zip(y.iter()));
+            }
+            (Value::Object(sub), Value::Object(sup)) => {
+                for (k, va) in sub {
+                    let Some(vb) = sup.get(k) else {
+                        return false;
+                    };
+                    stack.push((va, vb));
+                }
+            }
+            _ => return false,
         }
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(va, vb)| is_subset(va, vb))
-        }
-        (Value::Object(sub), Value::Object(sup)) => sub
-            .iter()
-            .all(|(k, va)| sup.get(k).is_some_and(|vb| is_subset(va, vb))),
-        _ => false,
     }
+    true
 }
 
 #[cfg(test)]

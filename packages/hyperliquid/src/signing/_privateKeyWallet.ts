@@ -64,25 +64,6 @@ interface NobleSecp256k1 {
 /** A 32-byte private key as a hex string: `0x` plus exactly 64 hex digits. */
 const PRIVATE_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 
-/**
- * Whether `value` is a string at all — the dispatch question `config.wallet` asks. A string that
- * IS given but is not a well-formed 32-byte hex key is a configuration error, not a wallet
- * object, so it throws instead of returning `false` (a malformed key silently treated as a
- * wallet object would fail far from the mistake). The key is never echoed into the message.
- *
- * @throws {AbstractWalletError} If `value` is a string but not a 32-byte hex private key.
- */
-export function isPrivateKeyString(value: unknown): value is `0x${string}` {
-  if (typeof value !== "string") return false;
-  if (!PRIVATE_KEY_PATTERN.test(value)) {
-    throw new AbstractWalletError(
-      "Invalid private key string: expected a 32-byte hex private key " +
-        "(`0x` followed by exactly 64 hexadecimal characters)",
-    );
-  }
-  return true;
-}
-
 // ============================================================
 // WASM backend (embedded libsecp256k1 0.6.0, then tiny-secp256k1)
 // ============================================================

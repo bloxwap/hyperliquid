@@ -57,9 +57,11 @@ function expectedBase64Bytes(data: string): number {
  * otherwise feed garbage into the inflater, which rejects asynchronously and can surface as an
  * unhandled rejection on the write side of the stream.
  */
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
 function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   // Length must be a non-zero multiple of 4 and use valid standard base64 alphabet + trailing padding.
-  if (data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+  if (typeof data !== "string" || data.length === 0 || data.length % 4 !== 0 || !BASE64_PATTERN.test(data)) {
     throw new Error("Invalid base64");
   }
 
@@ -161,7 +163,9 @@ export function decompressJsonSync<T>(data: string, maxBytes: number = MAX_DECOM
     // No `Buffer` to decode through: fall back to the table decoder, but keep the sync inflater.
     return JSON.parse(inflateToText(decodeBase64(data), maxBytes)) as T;
   }
-  if (data.length === 0 || data.length % 4 !== 0) throw new Error("Invalid base64");
+  if (typeof data !== "string" || data.length === 0 || data.length % 4 !== 0 || !BASE64_PATTERN.test(data)) {
+    throw new Error("Invalid base64");
+  }
   const pooled = Buf.from(data, "base64");
   if (pooled.byteLength !== expectedBase64Bytes(data)) throw new Error("Invalid base64");
   return JSON.parse(inflateToText(pooled, maxBytes)) as T;

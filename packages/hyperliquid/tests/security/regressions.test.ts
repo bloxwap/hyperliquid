@@ -5,28 +5,53 @@
 
 import { describe, expect, test } from "bun:test";
 import { deflateRawSync } from "node:zlib";
+import * as v from "valibot";
 import {
   HttpRequestError,
   HttpTransport,
+  HyperliquidError,
   type IRequestTransport,
   type ISubscription,
   type ISubscriptionTransport,
   MultiWebSocketTransport,
   TransportError,
 } from "@bloxwap/hyperliquid";
-import { order, prepareRequest, submitPrepared } from "@bloxwap/hyperliquid/api/exchange";
-import { HyperCoreNodeTransport, NodeBookFeed, RegionalBookRelay, regionalBooks } from "@bloxwap/hyperliquid/core";
+import { cloidFromInt, order, prepareRequest, submitPrepared } from "@bloxwap/hyperliquid/api/exchange";
+import {
+  CoreReader,
+  HyperCoreNodeTransport,
+  NodeBookFeed,
+  RegionalBookRelay,
+  regionalBooks,
+} from "@bloxwap/hyperliquid/core";
+import {
+  AbstractWalletError,
+  CanonicalizeError,
+  canonicalize,
+  createL1ActionHash,
+  getWalletAddress,
+  signMultiSigL1,
+  signMultiSigUserSigned,
+} from "@bloxwap/hyperliquid/signing";
 import { FormatError, formatPrice, formatSize, SymbolConverter } from "@bloxwap/hyperliquid/utils";
 import { privateKeyToAccount } from "viem/accounts";
 import { createEdgeRelay } from "../../.dev/edge_relay.ts";
 import { encodeWsFrame, LoopbackServer } from "../../.dev/perf/_loopbackServer.ts";
+import { collectPagesConcurrently } from "../../src/api/info/_methods/_base/_pagination.ts";
 import {
   _setForceStreamDecompressForTests,
   decompressJson,
   decompressJsonSync,
   MAX_DECOMPRESSED_BYTES,
 } from "../../src/api/subscription/_methods/_base/_decompress.ts";
-import { toFixed } from "../../src/utils/_decimal.ts";
+import { fastAssetCtxs } from "../../src/api/subscription/_methods/fastAssetCtxs.ts";
+import { applyL2Diff, project, snapshot } from "../../src/core/book.ts";
+import { createL1AgentDigest, createMultiSigDigest, parseHexChainId } from "../../src/signing/_fastDigest.ts";
+import { encode, MsgpackWriter } from "../../src/signing/_msgpack.ts";
+import { redactSignature } from "../../src/transport/_redact.ts";
+import { exchangeWeight } from "../../src/transport/_wire.ts";
+import { isSubset, normalize, normalizedEquals, specificity } from "../../src/transport/websocket/_id.ts";
+import { toDecimal, toFixed } from "../../src/utils/_decimal.ts";
 import { FakeRuntime } from "../_fakeRuntime.ts";
 
 const ANVIL_WALLET = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
@@ -784,5 +809,211 @@ describe("Security: EdgeRelay hardening", () => {
       await relay.close();
       await upstream.close();
     }
+  });
+});
+
+// =============================================================================
+// 10. Fuzz-discovered crash & DoS regressions (TS hardening)
+// =============================================================================
+
+describe("Security: fuzz-discovered TS hardening regressions", () => {
+  test("redactSignature handles throwing signatures/array Proxies and infinite recursive toJSON", () => {
+    const recursive: Record<string, unknown> = {};
+    recursive.toJSON = () => ({ next: { toJSON: recursive.toJSON } });
+    const out = redactSignature({ nested: recursive }) as Record<string, unknown>;
+    expect(out).toBeDefined();
+
+    const throwingArray = new Proxy([], {
+      get(_target, prop) {
+        if (prop === "length" || prop === "map") throw new Error("proxy boom");
+        return undefined;
+      },
+    });
+    const redacted = redactSignature({ signatures: throwingArray, items: throwingArray }) as Record<string, unknown>;
+    expect(redacted.signatures).toBe("0x<redacted>");
+    expect(redacted.items).toBe("[Unserializable]");
+  });
+
+  test("MsgpackWriter caps nesting depth, trims oversized retained buffers, and signing guards bad inputs", async () => {
+    const cyc: Record<string, unknown> = {};
+    cyc.self = cyc;
+    expect(() => createL1ActionHash({ action: cyc, nonce: 1 })).toThrow("MessagePack nesting depth exceeded");
+    expect(() => encode(cyc as never)).toThrow("MessagePack nesting depth exceeded");
+
+    // Oversized retained buffer trims back on reset().
+    const w = new MsgpackWriter();
+    w.value("a".repeat(70_000));
+    expect(w.view().byteLength).toBeGreaterThan(65_536);
+    w.reset();
+    expect(w.view().byteLength).toBe(0);
+
+    // Non-string vaultAddress / hex chainId / bytes32 / bad wallet / empty signers throw domain errors.
+    expect(() => createL1ActionHash({ action: { type: "noop" }, nonce: 1, vaultAddress: 123 as never })).toThrow(
+      "Invalid vault address",
+    );
+    expect(parseHexChainId(null as never)).toBeUndefined();
+    expect(() => createL1AgentDigest(null as never, false)).toThrow(RangeError);
+    for (let cid = 1; cid <= 260; cid++) {
+      createMultiSigDigest(`0x${"11".repeat(32)}`, 1, `0x${cid.toString(16)}` as `0x${string}`, true);
+    }
+
+    await expect(getWalletAddress(null as never)).rejects.toBeInstanceOf(AbstractWalletError);
+    await expect(
+      signMultiSigL1({
+        signers: [] as never,
+        multiSigUser: "0x0000000000000000000000000000000000000001",
+        signatureChainId: "0x1",
+        action: { type: "noop" },
+        nonce: 1,
+      }),
+    ).rejects.toBeInstanceOf(AbstractWalletError);
+    await expect(
+      signMultiSigUserSigned({
+        signers: [] as never,
+        multiSigUser: "0x0000000000000000000000000000000000000001",
+        action: { signatureChainId: "0x1", hyperliquidChain: "Mainnet", nonce: 1 },
+        types: { "HyperliquidTransaction:Test": [{ name: "hyperliquidChain", type: "string" }] },
+      }),
+    ).rejects.toBeInstanceOf(AbstractWalletError);
+
+    // Canonicalize safely formats non-JSON-serializable discriminators (BigInt).
+    const variantSchema = v.variant("type", [v.object({ type: v.literal("a") }), v.object({ type: v.literal("b") })]);
+    expect(() => canonicalize(variantSchema, { type: 42n })).toThrow(CanonicalizeError);
+  });
+
+  test("decompressJsonSync rejects base64url & non-strings, and fastAssetCtxs rejects non-object JSON", async () => {
+    expect(() => decompressJsonSync("----")).toThrow("Invalid base64");
+    expect(() => decompressJsonSync(null as never)).toThrow("Invalid base64");
+    await expect(decompressJson("----")).rejects.toThrow("Invalid base64");
+
+    // fastAssetCtxs rejects compressed JSON `null` / array instead of crashing fanOut.
+    const listeners: Array<(e: CustomEvent<string>) => void> = [];
+    const transport: ISubscriptionTransport = {
+      async subscribe(_ch, _payload, listener) {
+        listeners.push(listener as (e: CustomEvent<string>) => void);
+        return { failureSignal: new AbortController().signal, unsubscribe: async () => {} };
+      },
+    };
+    const errors: unknown[] = [];
+    const sub1 = await fastAssetCtxs({ transport }, () => {}, { onDecodeError: (e) => errors.push(e) });
+    const sub2 = await fastAssetCtxs({ transport }, () => {}, { onDecodeError: (e) => errors.push(e) });
+    listeners[0]!(new CustomEvent("fastAssetCtxs", { detail: compressBase64("null") }));
+    expect(errors.length).toBe(2);
+    await sub1.unsubscribe();
+    await sub2.unsubscribe();
+  });
+
+  test("ws _id guards arrays, prototype keys, and cycles; exchangeWeight handles cycles iteratively", () => {
+    expect(isSubset({}, [])).toBe(false);
+    expect(isSubset({ toString: Object.prototype.toString }, {})).toBe(false);
+
+    const cyc: Record<string, unknown> = {};
+    cyc.self = cyc;
+    expect(specificity(cyc)).toBe(1);
+    expect(isSubset(cyc, cyc)).toBe(false);
+    expect(normalizedEquals(cyc, cyc)).toBe(false);
+    expect(() => normalize(cyc)).toThrow(RangeError);
+
+    const arrCyc: unknown[] = [1, 2];
+    arrCyc.push(arrCyc);
+    expect(exchangeWeight({ action: { a: cyc, b: arrCyc } })).toBe(1);
+  });
+
+  test("Core book, node, reader, pagination, format, cloidFromInt, and SymbolConverter reject malformed inputs cleanly", async () => {
+    expect(() => snapshot(null as never)).toThrow("Invalid book");
+    const valid = snapshot({
+      coin: "BTC",
+      time: 1000,
+      levels: [[{ px: "100", sz: "1", n: 1 }], [{ px: "101", sz: "1", n: 1 }]],
+    });
+    expect(() => applyL2Diff(valid, null as never)).toThrow("Invalid book diff");
+    expect(() => applyL2Diff(valid, { c: "BTC", t: 1001, r: [[], []], l: [[null as never], []] })).toThrow(
+      "Invalid book diff",
+    );
+    expect(() => project(valid, [null as never])).toThrow("Mismatched pending level coin");
+    expect(() => project(valid, [{ coin: "BTC", side: "B", px: "100", sizeDelta: 1 as never }])).toThrow(
+      "Invalid pending level values",
+    );
+
+    // HyperCoreNodeTransport rejects null responses cleanly.
+    const node = new HyperCoreNodeTransport({
+      node: { isTestnet: false, request: async () => null as never },
+      runtime: new FakeRuntime(),
+    });
+    await expect(node.request("info", { type: "exchangeStatus" })).rejects.toThrow(TransportError);
+
+    // CoreReader ignores malformed fastAssetCtxs/pac/sac payloads and freezes cyclic/typed-array data safely.
+    const subs = new Map<string, (e: CustomEvent<unknown>) => void>();
+    const mockSubTransport: ISubscriptionTransport = {
+      async subscribe(channel, _payload, listener) {
+        subs.set(channel, listener as (e: CustomEvent<unknown>) => void);
+        return { failureSignal: new AbortController().signal, unsubscribe: async () => {} };
+      },
+    };
+    const reader = await CoreReader.create({
+      transport: mockSubTransport,
+      markets: ["BTC"],
+      contexts: true,
+      runtime: new FakeRuntime(),
+    });
+    subs.get("fastAssetCtxs")?.(
+      new CustomEvent("fastAssetCtxs", { detail: compressBase64(JSON.stringify({ BTC: null })) }),
+    );
+    subs.get("pac")?.(new CustomEvent("pac", { detail: compressBase64(JSON.stringify("bad")) }));
+    subs.get("pac")?.(new CustomEvent("pac", { detail: compressBase64(JSON.stringify([["", "not-array"]])) }));
+    subs.get("sac")?.(new CustomEvent("sac", { detail: compressBase64(JSON.stringify([1, 2])) }));
+    await reader.close();
+
+    // Pagination rejects pageLimit < 1 and bounds huge maxPages without OOM.
+    const emptyRes = await collectPagesConcurrently(
+      async () => [],
+      0,
+      1000,
+      0,
+      (x: { t: number }) => x.t,
+      (x: { t: number }) => String(x.t),
+      5,
+      2,
+    );
+    expect(emptyRes).toEqual([]);
+    const nanBoundary = await collectPagesConcurrently(
+      async () => [{ t: 100 }, { t: 200 }, { t: Number.NaN }],
+      0,
+      1_000_000,
+      3,
+      (x) => x.t,
+      (x) => String(x.t),
+      1_000_000_000,
+      2,
+    );
+    expect(nanBoundary).toEqual([{ t: 100 }, { t: 200 }]);
+
+    // Format / decimal / cloidFromInt reject non-strings / non-integers with domain errors.
+    expect(() => formatPrice(undefined as never, 2)).toThrow(FormatError);
+    expect(() => formatSize(true as never, 2)).toThrow(FormatError);
+    expect(() => toDecimal(null as never, "price")).toThrow(FormatError);
+    expect(() => cloidFromInt(true as never)).toThrow(HyperliquidError);
+
+    // MultiWebSocketTransport rejects oversized dedupCacheSize and null entries safely.
+    expect(() => new MultiWebSocketTransport([mockSubTransport], { dedupCacheSize: 1_000_001 })).toThrow(RangeError);
+    expect(() => new MultiWebSocketTransport([null as never])).toThrow();
+
+    // SymbolConverter tolerates malformed/null metadata without TypeError.
+    const scNull = await SymbolConverter.create({
+      transport: { isTestnet: false, request: async () => null } as IRequestTransport,
+    });
+    expect(scNull.getAssetId("NONEXISTENT")).toBeUndefined();
+    const sc = await SymbolConverter.create({
+      transport: {
+        isTestnet: false,
+        request: async () => ({
+          universe: [null],
+          tokens: [null],
+          questions: [null],
+          outcomes: [null, { outcome: 1, sideSpecs: [null] }],
+        }),
+      } as IRequestTransport,
+    });
+    expect(sc.getAssetId("NONEXISTENT")).toBeUndefined();
   });
 });

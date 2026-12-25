@@ -466,8 +466,8 @@ export type Cloid = v.InferOutput<typeof Cloid>;
  * ```
  */
 export function cloidFromInt(n: bigint | number): Cloid {
-  if (typeof n === "number" && !Number.isSafeInteger(n)) {
-    throw new HyperliquidError(`cloidFromInt: number must be a safe integer, got ${n}`);
+  if (typeof n !== "bigint" && (typeof n !== "number" || !Number.isSafeInteger(n))) {
+    throw new HyperliquidError(`cloidFromInt: expected a bigint or safe integer, got ${String(n)}`);
   }
   const value = BigInt(n);
   if (value < 0n || value >= 2n ** 128n) {

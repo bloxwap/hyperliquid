@@ -178,15 +178,17 @@ function planWindows<T>(
   const spacing = gaps[gaps.length >> 1];
   const firstSpan = Math.floor((pageLimit - 1.5) * spacing);
   const step = Math.floor((pageLimit - 1) * spacing);
-  // Bail out when spacing is unusable or windows would collapse/invert (e.g. pageLimit <= 1).
-  if (!(spacing > 0) || !Number.isFinite(spacing) || !(firstSpan >= 0) || !(step >= 1)) return [];
+  // Bail out when spacing/start is unusable or windows would collapse/invert (e.g. pageLimit <= 1).
+  if (!Number.isFinite(start) || !(spacing > 0) || !Number.isFinite(spacing) || !(firstSpan >= 0) || !(step >= 1))
+    return [];
 
   const windows: PrefetchWindow<T>[] = [];
+  const limit = Math.min(maxWindows, 10_000);
   const splitEnd = Math.min(end, Date.now());
   let windowStart = start;
   // The first window also holds the re-requested boundary record.
   let windowEnd = start + firstSpan;
-  while (windows.length < maxWindows) {
+  while (windows.length < limit) {
     const last = !(windowEnd < splitEnd);
     windows.push({ start: windowStart, end: last ? end : windowEnd, items: [], complete: false });
     if (last) break;
@@ -237,7 +239,7 @@ export async function collectPagesConcurrently<T>(
   signal?: AbortSignal,
 ): Promise<T[]> {
   const firstPage = await fetchPage(startTime, undefined, signal);
-  if (firstPage.length < pageLimit) return firstPage;
+  if (pageLimit < 1 || firstPage.length < pageLimit) return firstPage;
 
   const boundary = timeOf(firstPage[firstPage.length - 1]);
   const windows = planWindows(firstPage, boundary, endTime, pageLimit, timeOf, maxPages - 1);

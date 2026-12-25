@@ -250,6 +250,27 @@ impl HedgedTransport {
                 "HedgedTransport requires at least one upstream",
             ));
         }
+        if !options.ewma_alpha.is_finite() || options.ewma_alpha <= 0.0 || options.ewma_alpha > 1.0
+        {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: ewma_alpha must be a finite number in (0, 1]",
+            ));
+        }
+        if !options.hedge_factor.is_finite() || options.hedge_factor <= 0.0 {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: hedge_factor must be a positive finite number",
+            ));
+        }
+        if options.failure_threshold == 0 {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: failure_threshold must be at least 1",
+            ));
+        }
+        if options.min_hedge_delay_ms > options.max_hedge_delay_ms {
+            return Err(HyperliquidError::validation(
+                "HedgedTransport: min_hedge_delay_ms must not exceed max_hedge_delay_ms",
+            ));
+        }
 
         let is_testnet = upstreams[0].transport.is_testnet();
         let mut entries = Vec::with_capacity(upstreams.len());
@@ -849,8 +870,23 @@ mod tests {
             _payload: &Value,
             cancel: Option<CancellationToken>,
         ) -> Result<Value> {
+            struct AbortObserver<'a> {
+                tok: CancellationToken,
+                aborted: &'a AtomicBool,
+            }
+            impl Drop for AbortObserver<'_> {
+                fn drop(&mut self) {
+                    if self.tok.is_cancelled() {
+                        self.aborted.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
             if self.delay_ms > 0 {
                 if let Some(tok) = cancel {
+                    let _observer = AbortObserver {
+                        tok: tok.clone(),
+                        aborted: &self.aborted,
+                    };
                     tokio::select! {
                         _ = tok.cancelled() => {
                             self.aborted.store(true, Ordering::SeqCst);
@@ -969,6 +1005,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res, json!({ "from": "fast" }));
+        tokio::task::yield_now().await;
+        assert!(slow.aborted.load(Ordering::SeqCst), "expected slow primary arm to be aborted");
 
         let stats = hedged.stats();
         assert_eq!(stats[1].hedges_triggered, 1);

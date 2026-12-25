@@ -80,9 +80,14 @@ interface Feed {
 /** Retained fills by identity, oldest first. */
 type FillHistory = Map<string, UserFillsEvent["fills"][number]>;
 function immutable<T>(value: T): T {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    for (const field of Object.values(value)) immutable(field);
-    Object.freeze(value);
+  const stack: unknown[] = [value];
+  const seen = new WeakSet<object>();
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== "object" || ArrayBuffer.isView(cur) || Object.isFrozen(cur) || seen.has(cur)) continue;
+    seen.add(cur);
+    for (const field of Object.values(cur)) stack.push(field);
+    Object.freeze(cur);
   }
   return value;
 }
@@ -265,8 +270,10 @@ export class CoreReader {
       }
       state.set(key, Object.freeze({ source: source.name, data: immutable(data), time, receivedAt: this.clock.now() }));
     };
-    const merge = (key: string, delta: object): void => {
-      if (Object.keys(delta).length) put(key, { ...(state.get(key)?.data as object), ...delta });
+    const merge = (key: string, delta: unknown): void => {
+      if (delta && typeof delta === "object" && !Array.isArray(delta) && Object.keys(delta).length) {
+        put(key, { ...(state.get(key)?.data as object), ...delta });
+      }
     };
     for (const coin of this.markets) {
       subscribe(
@@ -323,7 +330,7 @@ export class CoreReader {
     if (this.options.prices !== false)
       subscribe(
         client.fastAssetCtxs((data) => {
-          if (!live()) return;
+          if (!live() || !data || typeof data !== "object" || Array.isArray(data)) return;
           feed.activity.set("price", this.clock.monotonicNow());
           for (const [coin, delta] of Object.entries(data)) merge(`price:${coin}`, delta);
         }, opts),
@@ -331,17 +338,19 @@ export class CoreReader {
     if (this.options.contexts) {
       subscribe(
         client.pac((data) => {
-          if (!live()) return;
+          if (!live() || !Array.isArray(data)) return;
           feed.activity.set("perp", this.clock.monotonicNow());
-          for (const [dex, list] of data)
-            list.forEach((delta, index) => {
-              merge(`perp:${dex}:${index}`, delta);
+          for (const entry of data) {
+            if (!Array.isArray(entry) || typeof entry[0] !== "string" || !Array.isArray(entry[1])) continue;
+            entry[1].forEach((delta, index) => {
+              merge(`perp:${entry[0]}:${index}`, delta);
             });
+          }
         }, opts),
       );
       subscribe(
         client.sac((data) => {
-          if (!live()) return;
+          if (!live() || !data || typeof data !== "object" || Array.isArray(data)) return;
           feed.activity.set("spot", this.clock.monotonicNow());
           for (const [coin, delta] of Object.entries(data)) merge(`spot:${coin}`, delta);
         }, opts),

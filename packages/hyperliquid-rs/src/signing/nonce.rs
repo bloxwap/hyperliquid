@@ -125,7 +125,11 @@ impl NonceManager {
         // Allocation-free fast path when `key` already exists in the map.
         if let Some(mut entry) = self.map.get_mut(key) {
             let last = *entry;
-            let next = if now > last { now } else { last + 1 };
+            let next = if now > last {
+                now
+            } else {
+                last.saturating_add(1)
+            };
             *entry = next;
             return next as u64;
         }
@@ -135,7 +139,11 @@ impl NonceManager {
         self.map
             .entry(key.to_owned())
             .and_modify(|last| {
-                let next = if now > *last { now } else { *last + 1 };
+                let next = if now > *last {
+                    now
+                } else {
+                    last.saturating_add(1)
+                };
                 *last = next;
                 issued = next;
             })

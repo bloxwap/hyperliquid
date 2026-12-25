@@ -17,6 +17,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { createL1ActionHash, signMultiSigL1 } from "@bloxwap/hyperliquid/signing";
@@ -26,7 +27,9 @@ import {
   type Signature,
   signTypedData,
 } from "../../src/signing/_abstractWallet.ts";
-import { preadjustL1Action, signL1Inner } from "../../src/signing/_l1.ts";
+import { signL1InnerBytes } from "../../src/signing/_l1.ts";
+import { encodeL1ActionBytes } from "../../src/signing/_l1Cache.ts";
+import { RawMsgpack } from "../../src/signing/_msgpack.ts";
 
 // --- Fixtures ------------------------------------------------
 
@@ -121,8 +124,11 @@ async function oracleSignMultiSigL1(args: {
     expiresAfter: args.expiresAfter,
   });
 
+  const innerActionHashBytes = hexToBytes(innerActionHash.slice(2));
   const innerSignatures = await Promise.all(
-    args.signers.map((signer) => signL1Inner({ signer, actionHash: innerActionHash, isTestnet: args.isTestnet })),
+    args.signers.map((signer) =>
+      signL1InnerBytes({ signer, actionHashBytes: innerActionHashBytes, isTestnet: args.isTestnet }),
+    ),
   );
 
   const wrapper: MultiSigWrapper = {
@@ -166,7 +172,7 @@ async function oracleSignMultiSigL1(args: {
 
 // --- Hash-level byte equality ---------------------------------
 
-describe("preadjustL1Action()", () => {
+describe("RawMsgpack(encodeL1ActionBytes())", () => {
   test("hashes byte-identically to the raw action inside the inner-payload preimage", () => {
     for (const [label, action] of ACTIONS) {
       for (const modifiers of MODIFIERS) {
@@ -176,7 +182,7 @@ describe("preadjustL1Action()", () => {
           ...modifiers,
         });
         const marked = createL1ActionHash({
-          action: [MULTI_SIG_USER, SIGNER, preadjustL1Action(action)],
+          action: [MULTI_SIG_USER, SIGNER, new RawMsgpack(encodeL1ActionBytes(action))],
           nonce: NONCE,
           ...modifiers,
         });
@@ -196,7 +202,7 @@ describe("preadjustL1Action()", () => {
       };
       const markedWrapper = {
         ...rawWrapper,
-        payload: { ...rawWrapper.payload, action: preadjustL1Action(action) },
+        payload: { ...rawWrapper.payload, action: new RawMsgpack(encodeL1ActionBytes(action)) },
       };
 
       expect(createL1ActionHash({ action: markedWrapper, nonce: NONCE }), label).toBe(

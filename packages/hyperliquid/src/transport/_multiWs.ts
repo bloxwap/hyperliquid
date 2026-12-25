@@ -125,6 +125,9 @@ export class MultiWebSocketTransport implements ISubscriptionTransport {
     }
     this._upstreams = upstreams.map((entry, index) => {
       const config = isMultiWsConfig(entry) ? entry : { name: `ws-${index}`, transport: entry };
+      if (!config.transport || typeof config.transport.subscribe !== "function") {
+        throw new TypeError("MultiWebSocketTransport: each upstream must provide a valid transport");
+      }
       return {
         name: config.name,
         transport: config.transport,
@@ -141,8 +144,8 @@ export class MultiWebSocketTransport implements ISubscriptionTransport {
     this._stallTimeoutMs = options?.stallTimeoutMs === undefined ? 3_000 : options.stallTimeoutMs;
     this._dedupCacheSize = options?.dedupCacheSize ?? 2_048;
     this._dedup = options?.dedup;
-    if (!Number.isSafeInteger(this._dedupCacheSize) || this._dedupCacheSize < 1 || this._dedupCacheSize > 0xffffffff) {
-      throw new RangeError("MultiWebSocketTransport: dedupCacheSize must be a positive 32-bit integer");
+    if (!Number.isSafeInteger(this._dedupCacheSize) || this._dedupCacheSize < 1 || this._dedupCacheSize > 1_000_000) {
+      throw new RangeError("MultiWebSocketTransport: dedupCacheSize must be an integer in [1, 1000000]");
     }
     if (this._stallTimeoutMs !== null && (!Number.isFinite(this._stallTimeoutMs) || this._stallTimeoutMs < 0)) {
       throw new RangeError("MultiWebSocketTransport: stallTimeoutMs must be null or a non-negative finite number");
@@ -483,5 +486,5 @@ function filterItems(
 }
 
 function isMultiWsConfig(entry: MultiWebSocketUpstream | ISubscriptionTransport): entry is MultiWebSocketUpstream {
-  return "transport" in entry;
+  return typeof entry === "object" && entry !== null && "transport" in entry;
 }

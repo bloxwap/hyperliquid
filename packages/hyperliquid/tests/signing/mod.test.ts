@@ -6,6 +6,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { assert, assertEquals } from "@jsr/std__assert";
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { createWalletClient, custom } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { arbitrum } from "viem/chains";
@@ -20,7 +21,7 @@ import {
   signMultiSigUserSigned,
   signUserSignedAction,
 } from "@bloxwap/hyperliquid/signing";
-import { signRawDigest, signTypedData } from "../../src/signing/_abstractWallet.ts";
+import { signRawDigestBytes, signTypedData } from "../../src/signing/_abstractWallet.ts";
 
 // ============================================================
 // Test Data
@@ -569,7 +570,7 @@ describe("wallet error wrapping (AbstractWalletError)", () => {
     });
   });
 
-  describe("signRawDigest()", () => {
+  describe("signRawDigestBytes()", () => {
     /** Minimal viem-local wallet stub whose raw-digest `sign` fails as instructed. */
     function localWallet(failure: Error) {
       return {
@@ -581,7 +582,10 @@ describe("wallet error wrapping (AbstractWalletError)", () => {
 
     test("wraps a non-SDK wallet failure, keeping the cause", async () => {
       const error = await caught(
-        signRawDigest({ wallet: localWallet(new Error("device disconnected")), digest: DIGEST }),
+        signRawDigestBytes({
+          wallet: localWallet(new Error("device disconnected")),
+          digest: () => hexToBytes(DIGEST.slice(2)),
+        }),
       );
       expect(error).toBeInstanceOf(AbstractWalletError);
       expect(error.message).toBe("Failed to sign the digest using the wallet");
@@ -590,7 +594,9 @@ describe("wallet error wrapping (AbstractWalletError)", () => {
 
     test("rethrows an AbstractWalletError unchanged", async () => {
       const failure = new AbstractWalletError("already an SDK error");
-      const error = await caught(signRawDigest({ wallet: localWallet(failure), digest: DIGEST }));
+      const error = await caught(
+        signRawDigestBytes({ wallet: localWallet(failure), digest: () => hexToBytes(DIGEST.slice(2)) }),
+      );
       expect(error).toBe(failure);
     });
   });

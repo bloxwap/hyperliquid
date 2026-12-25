@@ -33,7 +33,6 @@ import {
   _privateKeyWalletBackend,
   _setPrivateKeyBackendLoaderForTests,
   createPrivateKeyWallet,
-  isPrivateKeyString,
   preloadPrivateKeyWallet,
 } from "../../src/signing/_privateKeyWallet.ts";
 import { FIXED_NONCE, LIMIT_ORDER, recordingTransport } from "../api/exchange/_mockTransport.ts";
@@ -327,6 +326,7 @@ describe("private key wallet WASM fallback", () => {
       return fail ? Promise.reject(new Error("transient")) : Promise.resolve(realModule);
     });
     const start = Date.now();
+    setSystemTime(new Date(start));
     try {
       // First wallet: load fails → JS fallback, and signing still matches viem.
       const first = createPrivateKeyWallet(WELL_KNOWN_KEY);
@@ -365,14 +365,9 @@ describe("private key wallet WASM fallback", () => {
 // --- Invalid inputs -----------------------------------------------------------
 
 describe("private key wallet invalid inputs", () => {
-  test("isPrivateKeyString(): false for non-strings, throws for malformed strings without echoing the key", () => {
-    expect(isPrivateKeyString(undefined)).toBe(false);
-    expect(isPrivateKeyString(null)).toBe(false);
-    expect(isPrivateKeyString(123)).toBe(false);
-    expect(isPrivateKeyString({ address: "0x0" })).toBe(false);
-    expect(isPrivateKeyString(WELL_KNOWN_KEY)).toBe(true);
-
+  test("createPrivateKeyWallet() throws synchronously on malformed strings, without echoing the key", () => {
     for (const bad of [
+      "0xdeadbeef",
       "0x1234", // too short
       WELL_KNOWN_KEY.slice(2), // missing 0x
       `${WELL_KNOWN_KEY}ff`, // too long
@@ -380,7 +375,7 @@ describe("private key wallet invalid inputs", () => {
     ]) {
       let caught: unknown;
       try {
-        isPrivateKeyString(bad);
+        createPrivateKeyWallet(bad as `0x${string}`);
       } catch (error) {
         caught = error;
       }
@@ -388,19 +383,6 @@ describe("private key wallet invalid inputs", () => {
       expect((caught as Error).message).toContain("32-byte hex private key");
       expect((caught as Error).message.includes(bad)).toBe(false);
     }
-  });
-
-  test("createPrivateKeyWallet() throws synchronously on a malformed string, without echoing the key", () => {
-    const bad = "0xdeadbeef";
-    let caught: unknown;
-    try {
-      createPrivateKeyWallet(bad as `0x${string}`);
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(AbstractWalletError);
-    expect((caught as Error).message).toContain("32-byte hex private key");
-    expect((caught as Error).message.includes(bad)).toBe(false);
   });
 
   test("out-of-range scalars reject on the first signing call, on both backends", async () => {

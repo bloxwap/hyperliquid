@@ -265,9 +265,13 @@ function walk(schema: SchemaNode, value: unknown): unknown {
   if (t === "variant" && isRecord(value)) {
     const option = matchVariantOption(node.key!, node.options!, value);
     if (option) return walk(option, value);
-    throw new CanonicalizeError(
-      `No variant option matches data (discriminator "${node.key}" = ${JSON.stringify(value[node.key!])})`,
-    );
+    let rendered: string;
+    try {
+      rendered = JSON.stringify(value[node.key!]);
+    } catch {
+      rendered = String(value[node.key!]);
+    }
+    throw new CanonicalizeError(`No variant option matches data (discriminator "${node.key}" = ${rendered})`);
   }
 
   // Union → structural match with cached option plans

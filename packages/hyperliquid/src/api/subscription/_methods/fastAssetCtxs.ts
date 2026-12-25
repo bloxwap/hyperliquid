@@ -234,6 +234,9 @@ function createDecoder(): Decoder {
  * independent outer maps and price records. One caller uses the parsed object directly.
  */
 function fanOut(data: FastAssetCtxsEvent, targets: Recipient | Recipient[]): void {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Invalid fastAssetCtxs payload");
+  }
   if (!Array.isArray(targets)) {
     invoke(targets, data);
     return;

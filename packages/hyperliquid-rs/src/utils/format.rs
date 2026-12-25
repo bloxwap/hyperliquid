@@ -58,7 +58,7 @@ fn limbs_to_decimal(limbs: &[u32]) -> String {
 /// base-`10^9` big-integer arithmetic (`mantissa << e` for `e >= 0`, `mantissa × 5^(-e) × 10^e`
 /// for `e < 0`). Zero (including `-0.0`) returns `{ sign: 1, digits: "", exp: 0 }`.
 pub fn exact_decimal_parts(x: f64) -> DecimalParts {
-    if x == 0.0 {
+    if !x.is_finite() || x == 0.0 {
         return DecimalParts {
             sign: 1,
             digits: String::new(),

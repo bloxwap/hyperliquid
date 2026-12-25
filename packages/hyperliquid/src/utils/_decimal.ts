@@ -124,6 +124,9 @@ function scanDecimal(str: string, sign: 1 | -1): DecimalParts | null {
  * @throws {FormatError} If the value is unparsable or not finite.
  */
 export function toDecimal(value: string | number, field: "price" | "size"): DecimalParts {
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new FormatError(`Invalid ${field}: expected string or number`);
+  }
   let str = typeof value === "number" ? String(value) : value;
 
   let sign: 1 | -1 = 1;

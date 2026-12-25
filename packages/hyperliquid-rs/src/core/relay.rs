@@ -659,7 +659,15 @@ where
             match this.stream.as_mut().poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(Ok(chunk))) => {
-                    this.buf.extend_from_slice(chunk.as_ref());
+                    const MAX_REGIONAL_BUFFER: usize = 64 * 1024;
+                    let bytes = chunk.as_ref();
+                    if this.buf.len().saturating_add(bytes.len()) > MAX_REGIONAL_BUFFER {
+                        this.done = true;
+                        return Poll::Ready(Some(Err(HyperliquidError::transport(
+                            "Invalid regional frame size",
+                        ))));
+                    }
+                    this.buf.extend_from_slice(bytes);
                 }
                 Poll::Ready(Some(Err(err))) => {
                     this.done = true;

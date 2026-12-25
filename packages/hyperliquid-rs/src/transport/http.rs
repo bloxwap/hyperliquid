@@ -274,7 +274,8 @@ impl HttpTransport {
         cancel: Option<CancellationToken>,
     ) -> Result<()> {
         let timeout_ms = self.effective_timeout_ms(endpoint);
-        let deadline = timeout_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+        let deadline = timeout_ms
+            .and_then(|ms| tokio::time::Instant::now().checked_add(Duration::from_millis(ms)));
 
         let url = match self.endpoint_url(endpoint) {
             Ok(u) => u.clone(),
@@ -392,7 +393,8 @@ impl HttpTransport {
 
         // --- Arm overall request timeout (spans retries & retry waits) ---
         let timeout_ms = self.effective_timeout_ms(endpoint);
-        let deadline = timeout_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+        let deadline = timeout_ms
+            .and_then(|ms| tokio::time::Instant::now().checked_add(Duration::from_millis(ms)));
         let timeout_err = |body: &Bytes| {
             let msg = format!("Request timed out after {} ms", timeout_ms.unwrap_or(0));
             HyperliquidError::HttpRequest {
@@ -751,7 +753,7 @@ fn parse_retry_after_ms(header: &str, now_ms: i64) -> Option<f64> {
     if target_ms <= now_ms {
         Some(0.0)
     } else {
-        Some((target_ms - now_ms) as f64)
+        Some((i128::from(target_ms) - i128::from(now_ms)) as f64)
     }
 }
 

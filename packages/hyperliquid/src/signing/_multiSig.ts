@@ -6,6 +6,7 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   type AbstractWallet,
+  AbstractWalletError,
   getWalletAddress,
   getWalletAddressSync,
   type Signature,
@@ -61,9 +62,9 @@ async function signMultiSigOuter(args: {
   /** The wrapper to sign. */
   wrapper: MultiSigAction;
   /**
-   * The inner action already normalized by `preadjustL1Action`. When present, it stands in for
-   * `wrapper.payload.action` inside the hash preimage, so the preimage reuses the adjusted
-   * subtree instead of re-traversing it. The wrapper itself (and its wire form) is untouched.
+   * Pre-encoded `RawMsgpack` bytes for `wrapper.payload.action`. When present, it stands in for
+   * `wrapper.payload.action` inside the hash preimage, avoiding re-encoding the action tree. The
+   * wrapper itself (and its wire form) is untouched.
    */
   adjustedAction?: unknown;
   /** The current timestamp in ms. */
@@ -132,6 +133,13 @@ async function signMultiSigOuter(args: {
       nonce,
     },
   });
+}
+
+function requireLeader(signers: readonly AbstractWallet[]): AbstractWallet {
+  if (!Array.isArray(signers) || signers.length === 0) {
+    throw new AbstractWalletError("Multi-sig requires at least one signer");
+  }
+  return signers[0];
 }
 
 /**
@@ -230,7 +238,8 @@ export async function signMultiSigL1(args: {
   expiresAfter?: number;
 }): Promise<{ action: MultiSigAction; signature: Signature }> {
   // --- Resolve leader (outer signer) address ---------------
-  const outerSigner = getWalletAddressSync(args.signers[0]) ?? (await getWalletAddress(args.signers[0]));
+  const leader = requireLeader(args.signers);
+  const outerSigner = getWalletAddressSync(leader) ?? (await getWalletAddress(leader));
 
   // --- Encode the action ONCE for both hashes --------------
   // The action sits in two preimages — the inner payload every signer signs and the outer
@@ -393,7 +402,8 @@ export async function signMultiSigUserSigned(args: {
   types: Record<string, readonly { name: string; type: string }[]>;
 }): Promise<{ action: MultiSigAction; signature: Signature }> {
   // --- Resolve leader (outer signer) address ---------------
-  const outerSigner = getWalletAddressSync(args.signers[0]) ?? (await getWalletAddress(args.signers[0]));
+  const leader = requireLeader(args.signers);
+  const outerSigner = getWalletAddressSync(leader) ?? (await getWalletAddress(leader));
 
   // --- Collect inner signatures from all signers -----------
   // Build the multi-sig-extended inner pair ONCE and share it across all signers and the lazy digest

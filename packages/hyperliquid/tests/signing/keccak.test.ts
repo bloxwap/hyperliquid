@@ -31,12 +31,7 @@ import {
   createL1ActionHash,
   signL1Action,
 } from "@bloxwap/hyperliquid/signing";
-import {
-  type DigestBytesCapable,
-  SIGN_DIGEST_BYTES,
-  signRawDigest,
-  signRawDigestBytes,
-} from "../../src/signing/_abstractWallet.ts";
+import { type DigestBytesCapable, SIGN_DIGEST_BYTES, signRawDigestBytes } from "../../src/signing/_abstractWallet.ts";
 import { createL1AgentDigest, createL1AgentDigestBytes } from "../../src/signing/_fastDigest.ts";
 import { _setKeccakLoaderForTests, keccak256, preloadWasmKeccak } from "../../src/signing/_keccak.ts";
 import { createL1ActionHashBytes } from "../../src/signing/_l1.ts";
@@ -506,7 +501,7 @@ describe("signRawDigestBytes() lazy digest", () => {
     expect(digestCalls).toBe(0);
   });
 
-  test("invokes the thunk once for a capable wallet and matches hex signRawDigest", async () => {
+  test("invokes the thunk once for a capable wallet and matches account.sign", async () => {
     const account = privateKeyToAccount(PRIVATE_KEYS[0]);
     let digestCalls = 0;
 
@@ -517,9 +512,13 @@ describe("signRawDigestBytes() lazy digest", () => {
         return hexToBytes(DIGEST_HEX.slice(2));
       },
     });
-    const fromHex = await signRawDigest({ wallet: account, digest: DIGEST_HEX });
+    const rawHex = await account.sign({ hash: DIGEST_HEX });
 
     expect(digestCalls).toBe(1);
-    expect(fromBytes).toEqual(fromHex);
+    expect(fromBytes).toEqual({
+      r: `0x${rawHex.slice(2, 66)}`,
+      s: `0x${rawHex.slice(66, 130)}`,
+      v: parseInt(rawHex.slice(130, 132), 16) as 27 | 28,
+    });
   });
 });

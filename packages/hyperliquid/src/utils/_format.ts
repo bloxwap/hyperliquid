@@ -81,6 +81,7 @@ function exactDecimalParts(x: number): DecimalParts {
  * parse into {@linkcode DecimalParts} and the re-render. Everything else takes the exact path.
  */
 function plainDecimalPoint(str: string): number {
+  if (typeof str !== "string") return -1;
   const len = str.length;
   if (len === 0 || len > MAX_FIXED_EXPONENT) return -1;
   let dot = len;

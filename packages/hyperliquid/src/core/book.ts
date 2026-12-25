@@ -63,6 +63,18 @@ function checked(book: CoreBook, assembled?: Assembled): CoreBook {
 }
 
 export function snapshot(book: CoreBook): CoreBook {
+  if (
+    !book ||
+    typeof book !== "object" ||
+    !Array.isArray(book.levels) ||
+    book.levels.length !== 2 ||
+    !Array.isArray(book.levels[0]) ||
+    !Array.isArray(book.levels[1]) ||
+    book.levels[0].length > 20 ||
+    book.levels[1].length > 20
+  ) {
+    throw new Error("Invalid book");
+  }
   return checked({
     coin: book.coin,
     time: book.time,
@@ -71,7 +83,20 @@ export function snapshot(book: CoreBook): CoreBook {
 }
 
 export function applyL2Diff(book: CoreBook, diff: L2Diff): CoreBook {
-  if (diff.c !== book.coin || diff.t <= book.time || diff.r.length !== 2 || diff.l.length !== 2)
+  if (
+    !diff ||
+    typeof diff !== "object" ||
+    diff.c !== book.coin ||
+    diff.t <= book.time ||
+    !Array.isArray(diff.r) ||
+    !Array.isArray(diff.l) ||
+    diff.r.length !== 2 ||
+    diff.l.length !== 2 ||
+    !Array.isArray(diff.r[0]) ||
+    !Array.isArray(diff.r[1]) ||
+    !Array.isArray(diff.l[0]) ||
+    !Array.isArray(diff.l[1])
+  )
     throw new Error("Invalid book diff");
   const known = PRICES.get(book);
   const prices: Prices = [[], []];
@@ -104,7 +129,10 @@ export function applyL2Diff(book: CoreBook, diff: L2Diff): CoreBook {
         levels.push(level);
       } else set(units(level.px), level); // A caller's own book: neither ordered nor validated yet.
     });
-    for (const { p, s } of diff.l[index]) set(units(p), { px: p, sz: s });
+    for (const level of diff.l[index]) {
+      if (!level || typeof level !== "object") throw new Error("Invalid book diff");
+      set(units(level.p), { px: level.p, sz: level.s });
+    }
     return levels;
   };
   return checked({ coin: book.coin, time: diff.t, levels: [side(0), side(1)] }, { prices, fresh });
@@ -120,8 +148,11 @@ export interface PendingLevel {
 
 export function project(book: CoreBook, changes: readonly PendingLevel[]): CoreBook {
   for (const delta of changes) {
-    if (delta.coin !== book.coin) throw new Error("Mismatched pending level coin");
+    if (!delta || typeof delta !== "object" || delta.coin !== book.coin)
+      throw new Error("Mismatched pending level coin");
     if (delta.side !== "A" && delta.side !== "B") throw new Error("Invalid pending level side");
+    if (typeof delta.px !== "string" || typeof delta.sizeDelta !== "string")
+      throw new Error("Invalid pending level values");
   }
   const side = (index: 0 | 1): CoreLevel[] => {
     const levels = new Map(book.levels[index].map((level) => [units(level.px), level]));

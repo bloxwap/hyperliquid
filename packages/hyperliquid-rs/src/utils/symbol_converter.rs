@@ -628,10 +628,11 @@ fn process_perps(draft: &mut SymbolSnapshot, perp_meta: &Value) {
         ) else {
             continue;
         };
+        let Ok(sz_decimals) = u32::try_from(sz_decimals) else {
+            continue;
+        };
         draft.name_to_asset_id.insert(name.to_owned(), index as u64);
-        draft
-            .name_to_sz_decimals
-            .insert(name.to_owned(), sz_decimals as u32);
+        draft.name_to_sz_decimals.insert(name.to_owned(), sz_decimals);
     }
 }
 
@@ -646,7 +647,10 @@ fn process_spot(draft: &mut SymbolSnapshot, spot_meta: &Value) {
             ) else {
                 continue;
             };
-            token_map.insert(idx, (name, sz_decimals as u32));
+            let Ok(sz_decimals) = u32::try_from(sz_decimals) else {
+                continue;
+            };
+            token_map.insert(idx, (name, sz_decimals));
         }
     }
 
@@ -753,10 +757,11 @@ fn process_builder_meta(draft: &mut SymbolSnapshot, data: &Value, dex_index: usi
         let Some(asset_id) = offset.checked_add(index as u64) else {
             continue;
         };
+        let Ok(sz_decimals) = u32::try_from(sz_decimals) else {
+            continue;
+        };
         draft.name_to_asset_id.insert(name.to_owned(), asset_id);
-        draft
-            .name_to_sz_decimals
-            .insert(name.to_owned(), sz_decimals as u32);
+        draft.name_to_sz_decimals.insert(name.to_owned(), sz_decimals);
     }
 }
 

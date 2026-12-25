@@ -577,66 +577,78 @@ pub fn stable_key(value: &Value) -> String {
 }
 
 fn write_stable_key(value: &Value, out: &mut String) {
-    match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            let s = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-            out.push_str(&s);
-        }
-        Value::Array(arr) => {
-            out.push('[');
-            for (i, item) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_stable_key(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => match map.len() {
-            0 => out.push_str("{}"),
-            1 => {
-                let (k, v) = map.iter().next().expect("len == 1");
-                out.push('{');
+    enum Work<'a> {
+        Val(&'a Value),
+        Key(&'a str),
+        Lit(char),
+    }
+
+    let mut stack = vec![Work::Val(value)];
+    while let Some(item) = stack.pop() {
+        match item {
+            Work::Lit(ch) => out.push(ch),
+            Work::Key(k) => {
                 write_json_string(k, out);
                 out.push(':');
-                write_stable_key(v, out);
-                out.push('}');
             }
-            2 => {
-                let mut iter = map.iter();
-                let (k0, v0) = iter.next().expect("len == 2");
-                let (k1, v1) = iter.next().expect("len == 2");
-                let ((a, va), (b, vb)) = if k0 <= k1 {
-                    ((k0, v0), (k1, v1))
-                } else {
-                    ((k1, v1), (k0, v0))
-                };
-                out.push('{');
-                write_json_string(a, out);
-                out.push(':');
-                write_stable_key(va, out);
-                out.push(',');
-                write_json_string(b, out);
-                out.push(':');
-                write_stable_key(vb, out);
-                out.push('}');
-            }
-            _ => {
-                let mut pairs: Vec<(&str, &Value)> =
-                    map.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
-                out.push('{');
-                for (i, (k, v)) in pairs.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_string(k, out);
-                    out.push(':');
-                    write_stable_key(v, out);
+            Work::Val(v) => match v {
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                    let s = serde_json::to_string(v).unwrap_or_else(|_| "null".to_owned());
+                    out.push_str(&s);
                 }
-                out.push('}');
-            }
-        },
+                Value::Array(arr) => {
+                    out.push('[');
+                    stack.push(Work::Lit(']'));
+                    for (i, elem) in arr.iter().enumerate().rev() {
+                        stack.push(Work::Val(elem));
+                        if i > 0 {
+                            stack.push(Work::Lit(','));
+                        }
+                    }
+                }
+                Value::Object(map) => match map.len() {
+                    0 => out.push_str("{}"),
+                    1 => {
+                        let (k, val) = map.iter().next().expect("len == 1");
+                        out.push('{');
+                        stack.push(Work::Lit('}'));
+                        stack.push(Work::Val(val));
+                        stack.push(Work::Key(k.as_str()));
+                    }
+                    2 => {
+                        let mut iter = map.iter();
+                        let (k0, v0) = iter.next().expect("len == 2");
+                        let (k1, v1) = iter.next().expect("len == 2");
+                        let ((a, va), (b, vb)) = if k0 <= k1 {
+                            ((k0.as_str(), v0), (k1.as_str(), v1))
+                        } else {
+                            ((k1.as_str(), v1), (k0.as_str(), v0))
+                        };
+                        out.push('{');
+                        stack.push(Work::Lit('}'));
+                        stack.push(Work::Val(vb));
+                        stack.push(Work::Key(b));
+                        stack.push(Work::Lit(','));
+                        stack.push(Work::Val(va));
+                        stack.push(Work::Key(a));
+                    }
+                    _ => {
+                        let mut pairs: Vec<(&str, &Value)> =
+                            map.iter().map(|(k, val)| (k.as_str(), val)).collect();
+                        pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                        out.push('{');
+                        stack.push(Work::Lit('}'));
+                        for (i, (k, val)) in pairs.into_iter().enumerate().rev() {
+                            stack.push(Work::Val(val));
+                            stack.push(Work::Key(k));
+                            if i > 0 {
+                                stack.push(Work::Lit(','));
+                            }
+                        }
+                    }
+                },
+            },
+        }
     }
 }
 

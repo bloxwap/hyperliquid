@@ -138,6 +138,13 @@ impl MultiWebSocketTransport {
                 "MultiWebSocketTransport requires at least one upstream",
             ));
         }
+        const MAX_DEDUP_CACHE_SIZE: usize = 1_000_000;
+        if options.dedup_cache_size > MAX_DEDUP_CACHE_SIZE {
+            return Err(HyperliquidError::validation(format!(
+                "MultiWebSocketTransport: dedup_cache_size ({}) exceeds maximum {MAX_DEDUP_CACHE_SIZE}",
+                options.dedup_cache_size
+            )));
+        }
         let metrics = upstreams
             .into_iter()
             .map(|u| UpstreamMetric {

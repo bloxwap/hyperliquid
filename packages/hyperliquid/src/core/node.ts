@@ -178,14 +178,16 @@ export class HyperCoreNodeTransport implements IRequestTransport<"info"> {
       if (!supported.has(query.type)) throw new TransportError("Unsupported local read");
       if (query.type === "exchangeStatus" || !this.fresh(this.lastTime)) {
         const status = await this.node.request<{ time: number }>("info", { type: "exchangeStatus" }, signal);
-        if (!this.fresh(status.time)) throw new TransportError("Local node is stale");
+        if (!status || typeof status !== "object" || !this.fresh(status.time))
+          throw new TransportError("Local node is stale");
         this.lastTime = status.time;
         if (query.type === "exchangeStatus") return status as T;
       }
       const response = await this.node.request<T>("info", safePayload, signal);
       if (
         !this.fresh(this.lastTime) ||
-        (query.type === "clearinghouseState" && !this.fresh((response as { time: number }).time))
+        (query.type === "clearinghouseState" &&
+          (!response || typeof response !== "object" || !this.fresh((response as unknown as { time: number }).time)))
       )
         throw new TransportError("Local state expired");
       return response;

@@ -42,7 +42,10 @@ pub fn hyperliquid_sign_domain_separator(chain_id: u64) -> [u8; 32] {
     preimage[120..128].copy_from_slice(&chain_id.to_be_bytes());
     // verifyingContract = address(0): bytes 128..160 remain zeroed
     let separator = keccak256(&preimage);
-    cache.insert(chain_id, separator);
+    const MAX_DOMAIN_CACHE: usize = 256;
+    if cache.len() < MAX_DOMAIN_CACHE {
+        cache.insert(chain_id, separator);
+    }
     separator
 }
 

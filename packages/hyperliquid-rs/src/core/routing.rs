@@ -521,7 +521,11 @@ impl RequestTransport for FreshInfoTransport {
         // Release candidate vec references beyond what remains needed.
         let _ = &mut candidates;
 
-        let deadline_instant = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        const MAX_TIMEOUT_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+        let bounded_timeout = Duration::from_millis(timeout_ms.min(MAX_TIMEOUT_MS));
+        let deadline_instant = tokio::time::Instant::now()
+            .checked_add(bounded_timeout)
+            .unwrap_or_else(tokio::time::Instant::now);
         let mut overall_deadline = Box::pin(tokio::time::sleep_until(deadline_instant));
         let mut selection_sleep: Option<Pin<Box<tokio::time::Sleep>>> = None;
         let mut chosen: Option<ChosenCandidate> = None;
