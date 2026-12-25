@@ -2673,12 +2673,7 @@ async fn order_batcher_1000_order_burst_aborts_and_close_modes() {
     );
     let p2 = b2.enqueue(sample_order_wire(1, Tif::Gtc, false), Default::default());
     // Both dispatched immediately when hitting max_batch_size = 2!
-    for _ in 0..50 {
-        if gated.arrived_nonces.lock().len() == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    gated.wait_arrivals(1).await;
     post_cancel.cancel();
     assert!(p1.await.unwrap_err().is_aborted());
     // Capacity MUST still be retained (2) because the in-flight batch hasn't settled yet!

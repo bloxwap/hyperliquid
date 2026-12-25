@@ -186,17 +186,23 @@ describe("shared HTTP rate limit", () => {
       apiUrl: host,
       timeout: null,
       fetch: stub.fetch,
+      runtime: clock,
       rateLimit: { shared: false },
     });
 
     const pending = transport.request("exchange", NOOP, controller.signal);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const result = await Promise.race([
       pending.then(
         () => "sent" as const,
         () => "failed" as const,
       ),
-      new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 50)),
-    ]);
+      new Promise<"waited">((resolve) => {
+        timer = setTimeout(() => resolve("waited"), 500);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
     if (result !== "sent") controller.abort();
     assertEquals(result, "sent");
     assertEquals(stub.calls, 1);

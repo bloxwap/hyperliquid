@@ -29,6 +29,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,13 +80,17 @@ const schemaCache = new Map<string, JsonSchema>();
 // ============================================================
 
 const DISK_CACHE_VERSION = 1;
-const DISK_CACHE_DIR = join(tmpdir(), "hyperliquid-ts-schema-cache");
+const DISK_CACHE_DIR = join(tmpdir(), "hyperliquid-schema-cache");
 const SELF_PATH = fileURLToPath(import.meta.url);
+const GENERATOR_VERSION: string = (
+  createRequire(import.meta.url)("ts-json-schema-generator/package.json") as { version: string }
+).version;
 const CONFIG_HASH = createHash("sha256")
   .update(
     JSON.stringify({
       version: DISK_CACHE_VERSION,
       tsVersion: ts.version,
+      generatorVersion: GENERATOR_VERSION,
       compilerOptions,
       generatorConfig,
     }),

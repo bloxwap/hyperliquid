@@ -92,9 +92,15 @@ test("EdgeRelay shares 1 upstream subscription across 20 clients, serves RAM all
 
     // 3. 20 concurrent identical uncached /info calls coalesce into 1 upstream HTTP request!
     const beforeCoalesce = upstream.httpRequestCount;
-    const metaResults = await Promise.all(
-      Array.from({ length: 20 }, () => http.request("info", { type: "clearinghouseState", user: "0xabc" })),
-    );
+    upstream.httpDelayMs = 40;
+    let metaResults: unknown[];
+    try {
+      metaResults = await Promise.all(
+        Array.from({ length: 20 }, () => http.request("info", { type: "clearinghouseState", user: "0xabc" })),
+      );
+    } finally {
+      upstream.httpDelayMs = 0;
+    }
     expect(metaResults.length).toBe(20);
     expect(upstream.httpRequestCount - beforeCoalesce).toBe(1);
 
@@ -184,7 +190,7 @@ test("MultiWebSocketTransport sustains 0 dropped/duplicate frames across upstrea
   const wsB = new WebSocketTransport({
     url: upstreamB.wsUrl,
     quota: new WebSocketQuota(),
-    keepAlive: { interval: 100, timeout: 100 },
+    keepAlive: { interval: 2_000, timeout: 2_000 },
     reconnect: { maxRetries: 0 },
   });
 

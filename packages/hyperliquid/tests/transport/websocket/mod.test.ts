@@ -40,6 +40,7 @@ function createTransport(
 /** Serves the happy-path Hyperliquid protocol on an ephemeral port. */
 function createTestServer(): TestServer {
   return Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(request, server): Response | undefined {
       // `upgrade()` returning true means the response is owned by the WebSocket handler below.
@@ -94,7 +95,7 @@ describe("WebSocketTransport", () => {
 
   beforeAll(() => {
     server = createTestServer();
-    url = `ws://localhost:${server.port}`;
+    url = `ws://127.0.0.1:${server.port}`;
   });
 
   afterAll(async () => {
