@@ -875,7 +875,8 @@ fn msgpack_wide_integers_and_edge_cases_match_byte_vectors() {
     ];
     for (val, expected_hex) in literals {
         let bytes = encode_l1_to_vec(val).unwrap();
-        assert_eq!(hex::encode(&bytes), *expected_hex, "val={val}");
+        let actual_hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(actual_hex, *expected_hex, "val={val}");
     }
 
     // Width boundaries: uint32 max, int32 min, -0.0, 1e300, UTF-8 byte-length headers

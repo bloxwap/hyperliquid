@@ -25,7 +25,7 @@
 import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative as pathRelative, resolve } from "node:path";
+import { basename, dirname, join, relative as pathRelative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
 import ts from "typescript";
@@ -163,6 +163,7 @@ async function bundleSources(root: RootManifest): Promise<number> {
     "actions/execution.ts",
     "api/subscription/_methods/fastAssetCtxs.ts",
     "api/subscription/_methods/l2.ts",
+    "api/subscription/_methods/_base/_compressed.ts",
     "api/subscription/_methods/_base/_identity.ts",
     "api/subscription/_methods/_base/_tracking.ts",
   ];
@@ -195,12 +196,14 @@ async function bundleSources(root: RootManifest): Promise<number> {
                       ? "canonical"
                       : ["api/subscription/_methods/fastAssetCtxs.ts", "api/subscription/_methods/l2.ts"].includes(name)
                         ? "subscriptions"
-                        : [
-                              "api/subscription/_methods/_base/_identity.ts",
-                              "api/subscription/_methods/_base/_tracking.ts",
-                            ].includes(name)
-                          ? "subscription-tracking"
-                          : "exchange";
+                        : name === "api/subscription/_methods/_base/_compressed.ts"
+                          ? "subscription-compressed"
+                          : [
+                                "api/subscription/_methods/_base/_identity.ts",
+                                "api/subscription/_methods/_base/_tracking.ts",
+                              ].includes(name)
+                            ? "subscription-tracking"
+                            : "exchange";
       const names = Object.keys(await import(file));
       return { index, file, group, names };
     }),
@@ -535,7 +538,7 @@ async function pruneUnreachableDeclarations(root: RootManifest): Promise<number>
     }
   }
   const allDts = await listDeclarationFiles(DIST_DIR);
-  const toDelete = allDts.filter((file) => !reachable.has(file) && file.split("/").at(-1)!.startsWith("_"));
+  const toDelete = allDts.filter((file) => !reachable.has(file) && basename(file).startsWith("_"));
   await Promise.all(toDelete.map((file) => rm(file)));
   return toDelete.length;
 }

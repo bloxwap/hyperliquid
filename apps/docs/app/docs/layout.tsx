@@ -7,7 +7,7 @@ import { source } from "@/lib/source";
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 export default function Layout({ children }: { children: ReactNode }) {
-  const { links: _links, ...options } = baseOptions();
+  const options = baseOptions();
   return (
     <DocsLayout
       tree={source.getPageTree()}

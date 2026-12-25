@@ -426,7 +426,7 @@ fn shared_http_limiters() -> &'static DashMap<String, SharedLimiterEntry> {
 }
 
 /// Normalizes a URL or bare hostname to `hostname` (plus `:port` when non-default).
-pub(crate) fn http_rate_limit_host(host: &str) -> String {
+fn http_rate_limit_host(host: &str) -> String {
     let candidate = if host.contains("://") {
         host.to_owned()
     } else {

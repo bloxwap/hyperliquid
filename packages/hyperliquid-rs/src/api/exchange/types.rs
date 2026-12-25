@@ -2105,7 +2105,7 @@ fn val_from_sub_account(v: Option<&str>, skip: bool) -> Result<String> {
 
 /// Check `valid_until` suffix on `approveAgent.agentName` against `now_ms + 180d`.
 /// ALWAYS enforced even under `skip_validation: true`.
-pub(crate) fn check_approve_agent_valid_until(
+fn check_approve_agent_valid_until(
     agent_name: Option<&str>,
     now_ms: i64,
 ) -> Result<()> {
@@ -2140,7 +2140,7 @@ fn split_valid_until_suffix(name: &str) -> Option<(&str, &str)> {
 }
 
 /// Check `scheduleCancel.time >= now_ms + 5_000`. ALWAYS enforced even under `skip_validation`.
-pub(crate) fn check_schedule_cancel_time(time: Option<u64>, now_ms: i64) -> Result<()> {
+fn check_schedule_cancel_time(time: Option<u64>, now_ms: i64) -> Result<()> {
     if let Some(t) = time {
         if (t as i128) < (now_ms as i128) + (MIN_SCHEDULE_CANCEL_LEAD_MS as i128) {
             return Err(HyperliquidError::validation(
