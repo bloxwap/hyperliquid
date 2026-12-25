@@ -42,7 +42,7 @@
     },
     "packages/hyperliquid": {
       "name": "@bloxwap/hyperliquid",
-      "version": "0.15.1",
+      "version": "0.15.2",
       "dependencies": {
         "@noble/curves": "2.5.1",
         "@noble/hashes": "2.5.1",

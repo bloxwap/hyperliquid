@@ -2,6 +2,36 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.15.2 - 2026-12-24
+
+No breaking changes. Fuzz-discovered crash/DoS hardening, bundle and dependency trimming, flaky-test elimination, and
+documentation updates (#254).
+
+### Fixed
+
+- **Signing & MessagePack hardening**: Bound `MsgpackWriter` nesting depth and trim oversized retained singleton
+  buffers on `reset()`, guard non-string `vaultAddress` / `hex` inputs and empty multi-sig signer lists with typed
+  errors, cap the `HyperliquidSignTransaction` domain-separator cache, preserve own `__proto__` keys during L1 action
+  hashing, and safely format non-JSON-serializable discriminators in `canonicalize`.
+- **Transport & decompression hardening**: Guard `redactSignature` against throwing getters/Proxies and infinite
+  recursive `toJSON` chains; align `decompressJsonSync` strict base64 validation with `decompressJson`; validate
+  `HedgedTransport` and `MultiWebSocketTransport` numeric/upstream options eagerly; fix `isSubset` array and
+  prototype-chain checks; bound recursion in WebSocket `_id` helpers and make `exchangeWeight` iterative and
+  cycle-safe; guard `InfoCacheTransport` `ttlByType` `undefined` entries and `ArrayBufferView` freezing.
+- **Core, pagination & formatting hardening**: Validate malformed payloads across `fastAssetCtxs`, `CoreReader`,
+  `core/book`, `HyperCoreNodeTransport`, `NodeBookFeed`, `RegionalBookRelay`, `SymbolConverter`, `formatPrice`,
+  `formatSize`, `toDecimal`, `cloidFromInt`, and concurrent pagination (`planWindows` / `collectPagesConcurrently`).
+
+### Performance
+
+- Deduplicated `_compressed.ts` into a shared `_core/subscription-compressed.js` chunk (`pac.js` and `sac.js` shrank
+  from 4.5 KB to 260 B each) and pruned unreachable internal `.d.ts` declarations from the published package.
+- Removed dead internal signing helpers (`Adjusted`/`preadjustL1Action`, `signL1Inner`, `signRawDigest`,
+  `isPrivateKeyString`) including a hot-path `instanceof` check in `MsgpackWriter.valueL1`, and dropped unused
+  devDependencies.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.1...v0.15.2
+
 ## 0.15.1 - 2026-12-22
 
 No breaking changes. Security hardening and dependency updates across the TypeScript and Rust SDKs.

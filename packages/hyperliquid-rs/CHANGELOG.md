@@ -2,6 +2,38 @@
 
 All notable changes to `bloxwap-hyperliquid` (Rust SDK) are documented in this file.
 
+## 0.15.2 - 2026-12-24
+
+No breaking changes. Fuzz-discovered panic/DoS hardening, dependency & feature trimming, and reliability improvements
+(#254).
+
+### Fixed
+
+- **Decimal, calendar & formatting panic safety**: Guarded UTF-8 char boundaries in `DecimalParts` truncation/slicing
+  (`to_decimal_places`, `to_significant_digits`, `try_to_fixed`), saturated extreme exponent arithmetic, handled
+  `NaN`/`Infinity` in `exact_decimal_parts`, switched `utils::time` and `CoreReader`/`NodeBookFeed`/`RegionalBookRelay`/
+  `parse_retry_after_ms` timestamp math to overflow-safe `i128`, and used `u32::try_from` / checked asset-ID math in
+  `SymbolConverter`.
+- **Timeout, depth & cache bounds**: Replaced unchecked `Instant::now() + Duration` deadline math with `checked_add`/
+  bounded durations (`HttpTransport`, `WebSocketTransport`, `CoreReader`, `FreshInfoTransport`), fixed `NonceManager`
+  overflow at `i64::MAX`, bounded `MsgpackWriter` nesting depth and `hyperliquid_sign_domain_separator` cache size,
+  made `InfoCacheTransport::write_stable_key` and WebSocket routing equality/subset walks iterative, validated
+  `HedgedTransport` numeric options and `MultiWebSocketTransport::dedup_cache_size`, and bounded `RegionalBookStream`
+  chunk buffering.
+- **CLI RPC proxy hardening**: Rejected duplicate `Content-Length`/`Origin`/`Content-Type` headers and unsupported
+  `Transfer-Encoding`, applied write timeouts to `send_http_json` and WebSocket echo responses, and blocked
+  `fileSnapshot` requests on proxied WebSocket client frames.
+
+### Performance
+
+- Trimmed crate dependencies and feature gates: disabled `futures-util` default features (dropping `futures-macro`),
+  removed unused `hex` and `reqwest/json` runtime dependencies, moved `tokio/rt-multi-thread` and `tokio/net` behind
+  the `cli` feature for leaner `default-features = false` library builds, and disabled unused `clap` default features
+  (12 fewer crates in `Cargo.lock`).
+- Deduplicated raw-DEFLATE decompression into `transport::websocket::decompress`.
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.1...v0.15.2
+
 ## 0.15.1 - 2026-12-22
 
 No breaking changes. Security hardening, `#![forbid(unsafe_code)]`, and dependency updates.
