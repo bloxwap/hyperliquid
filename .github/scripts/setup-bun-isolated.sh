@@ -30,7 +30,8 @@ if [ -f "$DEST/bun.zip" ]; then
   actual=${actual%% *}
 fi
 if [ "$actual" != "$BUN_SHA256" ]; then
-  curl --proto '=https' --tlsv1.2 -fsSL "$URL" -o "$DEST/bun.zip"
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 --max-time 180 \
+    -fsSL "$URL" -o "$DEST/bun.zip"
   actual=$(shasum -a 256 "$DEST/bun.zip")
   actual=${actual%% *}
   if [ "$actual" != "$BUN_SHA256" ]; then
@@ -38,9 +39,13 @@ if [ "$actual" != "$BUN_SHA256" ]; then
     exit 1
   fi
   if mkdir -p "$CACHE_DIR" 2>/dev/null; then
-    tmp_zip="$CACHE_DIR/bun-darwin-aarch64.zip.$$"
-    if cp "$DEST/bun.zip" "$tmp_zip" 2>/dev/null; then
-      mv -f "$tmp_zip" "$CACHED_ZIP" 2>/dev/null || rm -f "$tmp_zip"
+    tmp_zip=$(mktemp "$CACHE_DIR/bun-darwin-aarch64.zip.XXXXXX") || tmp_zip=""
+    if [ -n "$tmp_zip" ]; then
+      if cp "$DEST/bun.zip" "$tmp_zip" 2>/dev/null; then
+        mv -f "$tmp_zip" "$CACHED_ZIP" 2>/dev/null || rm -f "$tmp_zip"
+      else
+        rm -f "$tmp_zip"
+      fi
     fi
   fi
 fi

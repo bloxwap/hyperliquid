@@ -43,7 +43,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Point TMPDIR at runner temp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -67,7 +70,7 @@ jobs:
         run: |
           set -eu
           TAG_VERSION="${GITHUB_REF_NAME#v}"
-          CRATE_VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; pkgs=json.load(sys.stdin)["packages"]; print(next(p["version"] for p in pkgs if p["name"]=="bloxwap-hyperliquid"))')
+          CRATE_VERSION=$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json,sys; pkgs=json.load(sys.stdin)["packages"]; print(next(p["version"] for p in pkgs if p["name"]=="bloxwap-hyperliquid"))')
           if [ "$TAG_VERSION" != "$CRATE_VERSION" ]; then
             echo "Release tag v$TAG_VERSION does not match Cargo version $CRATE_VERSION" >&2
             exit 1
@@ -78,6 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --locked
+          cargo check -p bloxwap-hyperliquid --no-default-features --locked
           cargo package --locked -p bloxwap-hyperliquid
 
   publish:
@@ -92,7 +96,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -102,6 +106,8 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -eu
+          rustc --version
+          cargo --version
           if [ "$DRY_RUN" = "true" ]; then
             cargo publish --dry-run --locked -p bloxwap-hyperliquid
           else

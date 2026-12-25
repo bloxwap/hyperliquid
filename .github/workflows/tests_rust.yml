@@ -6,6 +6,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "packages/hyperliquid-rs/**"
+      - "!packages/hyperliquid-rs/CHANGELOG.md"
       - "packages/core-book/**"
       - ".github/workflows/tests_rust.yml"
   push:
@@ -14,6 +15,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "packages/hyperliquid-rs/**"
+      - "!packages/hyperliquid-rs/CHANGELOG.md"
       - "packages/core-book/**"
       - ".github/workflows/tests_rust.yml"
   workflow_dispatch:
@@ -34,7 +36,10 @@ jobs:
       contents: read
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Point TMPDIR at runner temp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           clean: false
@@ -54,13 +59,15 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           if [ -d /opt/homebrew/bin ]; then echo "/opt/homebrew/bin" >> "$GITHUB_PATH"; fi
+          cargo_root="$HOME/.cache/bloxwap-cargo/${RUNNER_NAME:-default}"
           mkdir -p \
-            "$HOME/.cache/bloxwap-cargo/hyperliquid" \
-            "$HOME/.cache/bloxwap-cargo/hyperliquid-clippy" \
-            "$HOME/.cache/bloxwap-cargo/hyperliquid-package" \
-            "$HOME/.cache/bloxwap-cargo/hyperliquid-core-book"
+            "$cargo_root/hyperliquid" \
+            "$cargo_root/hyperliquid-lib" \
+            "$cargo_root/hyperliquid-package" \
+            "$cargo_root/hyperliquid-core-book"
           {
-            echo "CARGO_TARGET_DIR=$HOME/.cache/bloxwap-cargo/hyperliquid"
+            echo "CARGO_CACHE_ROOT=$cargo_root"
+            echo "CARGO_TARGET_DIR=$cargo_root/hyperliquid"
             echo "CARGO_INCREMENTAL=0"
             echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
             if command -v sccache >/dev/null 2>&1; then
@@ -70,7 +77,9 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Run Rust tests, clippy, package verification, and core-book build in parallel
+      # Two-stage parallel execution avoids 3x simultaneous cold-dependency compilation
+      # and lets clippy reuse the exact dependency graph compiled by cargo test.
+      - name: Run Rust tests, clippy, no-default-features check, package verification, and core-book build
         shell: bash
         run: |
           set -uo pipefail
@@ -78,17 +87,6 @@ jobs:
           log_dir="$RUNNER_TEMP/rust-ci-logs"
           rm -rf "$log_dir"
           mkdir -p "$log_dir"
-
-          cargo test --workspace --locked >"$log_dir/cargo-test.log" 2>&1 & p_test=$!
-          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-clippy" \
-            cargo clippy --workspace --all-targets --all-features --locked -- -A clippy::result_large_err -A clippy::type_complexity \
-            >"$log_dir/cargo-clippy.log" 2>&1 & p_clippy=$!
-          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-package" \
-            cargo package --locked -p bloxwap-hyperliquid \
-            >"$log_dir/cargo-package.log" 2>&1 & p_pkg=$!
-          CARGO_TARGET_DIR="$HOME/.cache/bloxwap-cargo/hyperliquid-core-book" \
-            cargo build --release --locked --manifest-path packages/core-book/Cargo.toml \
-            >"$log_dir/core-book.log" 2>&1 & p_book=$!
 
           collect() {
             local name="$1"
@@ -105,8 +103,27 @@ jobs:
             fi
           }
 
+          # Stage 1: warm workspace deps via cargo test while building standalone core-book in parallel.
+          cargo test --workspace --locked >"$log_dir/cargo-test.log" 2>&1 & p_test=$!
+          CARGO_TARGET_DIR="$CARGO_CACHE_ROOT/hyperliquid-core-book" \
+            cargo build --release --locked --manifest-path packages/core-book/Cargo.toml \
+            >"$log_dir/core-book.log" 2>&1 & p_book=$!
+
           collect cargo-test "$p_test"
-          collect cargo-clippy "$p_clippy"
-          collect cargo-package "$p_pkg"
           collect core-book "$p_book"
+
+          # Stage 2: clippy reuses Stage 1's CARGO_TARGET_DIR (0 dep rebuilds) while
+          # no-default-features and cargo package run in parallel with warm sccache.
+          cargo clippy --workspace --all-targets --all-features --locked -- -A clippy::result_large_err -A clippy::type_complexity \
+            >"$log_dir/cargo-clippy.log" 2>&1 & p_clippy=$!
+          CARGO_TARGET_DIR="$CARGO_CACHE_ROOT/hyperliquid-lib" \
+            cargo check -p bloxwap-hyperliquid --no-default-features --locked \
+            >"$log_dir/cargo-no-default-features.log" 2>&1 & p_nodef=$!
+          CARGO_TARGET_DIR="$CARGO_CACHE_ROOT/hyperliquid-package" \
+            cargo package --locked -p bloxwap-hyperliquid \
+            >"$log_dir/cargo-package.log" 2>&1 & p_pkg=$!
+
+          collect cargo-clippy "$p_clippy"
+          collect cargo-no-default-features "$p_nodef"
+          collect cargo-package "$p_pkg"
           exit "$rc"
