@@ -1678,7 +1678,7 @@ pub struct OutcomeDeployParams {
 }
 
 // ============================================================================
-// Perp Deploy Types (`perpDeploy` — all 19 variants)
+// Perp Deploy Types (`perpDeploy` — all 22 variants)
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1691,6 +1691,45 @@ pub enum PerpMarginMode {
     Normal,
 }
 
+/// Funding premium formula mode for `perpDeploy.setFundingPremiumFormulas`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PerpFundingPremiumFormula {
+    /// Impact spread formula (`"s"`).
+    #[serde(rename = "s")]
+    S,
+    /// Impact mid formula (`"m"`).
+    #[serde(rename = "m")]
+    M,
+}
+
+impl PerpFundingPremiumFormula {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::S => "s",
+            Self::M => "m",
+        }
+    }
+}
+
+/// HIP-3* schema options on `PerpDeploySchema` (`registerAsset` / `registerAsset2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hip3StarSchemaInput {
+    /// When `true`, users with portfolio margin enabled are restricted to reduce-only actions on this DEX.
+    #[serde(rename = "blockPortfolioMargin")]
+    pub block_portfolio_margin: bool,
+}
+
+fn deserialize_optional_nullable<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PerpDeploySchema {
     #[serde(rename = "fullName")]
@@ -1699,8 +1738,15 @@ pub struct PerpDeploySchema {
     pub collateral_token: u64,
     #[serde(rename = "oracleUpdater")]
     pub oracle_updater: Option<String>,
-    #[serde(rename = "isStar", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "isStar", default, skip_serializing_if = "Option::is_none")]
     pub is_star: Option<bool>,
+    #[serde(
+        rename = "starSchema",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
+    pub star_schema: Option<Option<Hip3StarSchemaInput>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1769,6 +1815,8 @@ pub enum Hip3StarSubDeployerVariant {
     SendAsset,
     #[serde(rename = "setOracle")]
     SetOracle,
+    #[serde(rename = "blockPortfolioMargin")]
+    BlockPortfolioMargin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1800,13 +1848,15 @@ pub enum PerpDeployStarOperation {
     SetOracle {
         oracle_pxs: Vec<(String, String)>,
     },
+    /// Restrict or restore portfolio-margin users to reduce-only actions on this HIP-3* venue.
+    BlockPortfolioMargin(bool),
     Proxy {
         user: String,
         operation: StarProxyOperation,
     },
 }
 
-/// All 19 variants of `perpDeploy`.
+/// All 22 variants of `perpDeploy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PerpDeployAction {
     RegisterAsset2 {
@@ -1830,6 +1880,10 @@ pub enum PerpDeployAction {
     SetFundingMultipliers(Vec<(String, String)>),
     SetFundingInterestRates(Vec<(String, String)>),
     SetFundingClamps(Vec<(String, String)>),
+    /// Sorted asset/premium-formula tuples (`"s"` = impact spread, `"m"` = impact mid).
+    SetFundingPremiumFormulas(Vec<(String, PerpFundingPremiumFormula)>),
+    /// Sorted asset/external-perp-price-bound tuples (`None` restores the default bound).
+    SetExternalPerpPxBounds(Vec<(String, Option<String>)>),
     SetDeployerFees(Vec<(String, PerpDeployerFee)>),
     HaltTrading {
         coin: String,
@@ -1843,6 +1897,11 @@ pub enum PerpDeployAction {
     SetFeeRecipient {
         dex: String,
         fee_recipient: String,
+    },
+    /// Disable or re-enable fee trials on a HIP-3 DEX.
+    SetFeeTrialsDisabled {
+        dex: String,
+        disabled: bool,
     },
     SetOpenInterestCaps(Vec<(String, Option<u64>)>),
     SetSubDeployers {
@@ -3324,7 +3383,8 @@ fn wire_perp_schema(schema: Option<&PerpDeploySchema>, skip: bool) -> Result<Val
         Some(u) => Value::String(val_address(u, skip)?),
         None => Value::Null,
     };
-    let mut m = Map::with_capacity(if s.is_star.is_some() { 4 } else { 3 });
+    let cap = 3 + usize::from(s.is_star.is_some()) + usize::from(s.star_schema.is_some());
+    let mut m = Map::with_capacity(cap);
     m.insert("fullName".to_owned(), Value::String(s.full_name.clone()));
     m.insert(
         "collateralToken".to_owned(),
@@ -3333,6 +3393,20 @@ fn wire_perp_schema(schema: Option<&PerpDeploySchema>, skip: bool) -> Result<Val
     m.insert("oracleUpdater".to_owned(), updater);
     if let Some(is_star) = s.is_star {
         m.insert("isStar".to_owned(), Value::Bool(is_star));
+    }
+    if let Some(star_schema) = &s.star_schema {
+        let val = match star_schema {
+            Some(inner) => {
+                let mut sm = Map::with_capacity(1);
+                sm.insert(
+                    "blockPortfolioMargin".to_owned(),
+                    Value::Bool(inner.block_portfolio_margin),
+                );
+                Value::Object(sm)
+            }
+            None => Value::Null,
+        };
+        m.insert("starSchema".to_owned(), val);
     }
     Ok(Value::Object(m))
 }
@@ -3486,6 +3560,27 @@ pub(crate) fn wire_perp_deploy(action: &PerpDeployAction, skip: bool) -> Result<
             }
             m.insert("setFundingClamps".to_owned(), Value::Array(arr));
         }
+        PerpDeployAction::SetFundingPremiumFormulas(pairs) => {
+            let mut arr = Vec::with_capacity(pairs.len());
+            for (k, formula) in pairs {
+                arr.push(Value::Array(vec![
+                    Value::String(k.clone()),
+                    Value::String(formula.as_str().to_owned()),
+                ]));
+            }
+            m.insert("setFundingPremiumFormulas".to_owned(), Value::Array(arr));
+        }
+        PerpDeployAction::SetExternalPerpPxBounds(pairs) => {
+            let mut arr = Vec::with_capacity(pairs.len());
+            for (k, bound) in pairs {
+                let val = match bound {
+                    Some(b) => Value::String(val_udec(b, skip)?),
+                    None => Value::Null,
+                };
+                arr.push(Value::Array(vec![Value::String(k.clone()), val]));
+            }
+            m.insert("setExternalPerpPxBounds".to_owned(), Value::Array(arr));
+        }
         PerpDeployAction::SetDeployerFees(pairs) => {
             let mut arr = Vec::with_capacity(pairs.len());
             for (k, fee) in pairs {
@@ -3561,6 +3656,12 @@ pub(crate) fn wire_perp_deploy(action: &PerpDeployAction, skip: bool) -> Result<
             inner.insert("feeRecipient".to_owned(), Value::String(addr));
             m.insert("setFeeRecipient".to_owned(), Value::Object(inner));
         }
+        PerpDeployAction::SetFeeTrialsDisabled { dex, disabled } => {
+            let mut inner = Map::with_capacity(2);
+            inner.insert("dex".to_owned(), Value::String(dex.clone()));
+            inner.insert("disabled".to_owned(), Value::Bool(*disabled));
+            m.insert("setFeeTrialsDisabled".to_owned(), Value::Object(inner));
+        }
         PerpDeployAction::SetOpenInterestCaps(pairs) => {
             let arr: Vec<Value> = pairs
                 .iter()
@@ -3591,6 +3692,9 @@ pub(crate) fn wire_perp_deploy(action: &PerpDeployAction, skip: bool) -> Result<
                             Hip3StarSubDeployerVariant::Order => "order",
                             Hip3StarSubDeployerVariant::SendAsset => "sendAsset",
                             Hip3StarSubDeployerVariant::SetOracle => "setOracle",
+                            Hip3StarSubDeployerVariant::BlockPortfolioMargin => {
+                                "blockPortfolioMargin"
+                            }
                         };
                         let mut hm = Map::with_capacity(1);
                         hm.insert("hip3Star".to_owned(), Value::String(s.to_owned()));
@@ -3667,6 +3771,9 @@ pub(crate) fn wire_perp_deploy(action: &PerpDeployAction, skip: bool) -> Result<
                         Value::Array(wire_str_udec_pairs(oracle_pxs, skip)?),
                     );
                     op_map.insert("setOracle".to_owned(), Value::Object(so));
+                }
+                PerpDeployStarOperation::BlockPortfolioMargin(block) => {
+                    op_map.insert("blockPortfolioMargin".to_owned(), Value::Bool(*block));
                 }
                 PerpDeployStarOperation::Proxy { user, operation } => {
                     let addr = val_address(user, skip)?;

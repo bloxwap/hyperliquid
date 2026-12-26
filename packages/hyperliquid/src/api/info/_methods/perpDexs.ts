@@ -64,7 +64,8 @@ export type PerpDexsResponse = /** Perpetual dex metadata. */ ({
             | "cancelAll"
             | "order"
             | "sendAsset"
-            | "setOracle";
+            | "setOracle"
+            | "blockPortfolioMargin";
         },
     /**
      * Authorized executor addresses.
@@ -94,6 +95,10 @@ export type PerpDexsResponse = /** Perpetual dex metadata. */ ({
   ][];
   /** Sorted asset/funding-clamp tuples (absent in older snapshots). */
   assetToFundingClamp?: [asset: string, clamp: string][];
+  /** Sorted asset/funding-premium-formula tuples (`"s"` = impact spread, `"m"` = impact mid; absent in older snapshots). */
+  assetToFundingPremiumFormula?: [asset: string, formula: "s" | "m"][];
+  /** Sorted asset/external-perp-price-bound tuples (`null` restores the default bound; absent in older snapshots). */
+  assetToExternalPerpPxBound?: [asset: string, bound: string | null][];
   /** Array of tuples mapping asset symbols to their funding interest rates. */
   assetToFundingInterestRate: [
     /** Asset symbol (e.g., xyz:AAPL). */

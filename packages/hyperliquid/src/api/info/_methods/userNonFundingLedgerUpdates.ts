@@ -403,6 +403,65 @@ export type UserNonFundingLedgerUpdatesResponse = {
          * @pattern ^[0-9]+(\.[0-9]+)?$
          */
         usdc: string;
+      }
+    | {
+        /** Update type. */
+        type: "hip3LiquidatorDeposit";
+        /** DEX name. */
+        dex: string;
+        /**
+         * Amount deposited in the collateral token.
+         * @pattern ^[0-9]+(\.[0-9]+)?$
+         */
+        amount: string;
+        /** Token symbol (e.g., USDC). */
+        token: string;
+      }
+    | {
+        /** Update type. */
+        type: "hip3LiquidatorWithdraw";
+        /** DEX name. */
+        dex: string;
+        /**
+         * Amount withdrawn in the collateral token.
+         * @pattern ^[0-9]+(\.[0-9]+)?$
+         */
+        amount: string;
+        /** Token symbol (e.g., USDC). */
+        token: string;
+      }
+    | {
+        /** Update type. */
+        type: "accountActivationGas";
+        /** Token symbol (e.g., USDC). */
+        token: string;
+        /**
+         * Amount in the specified token.
+         * @pattern ^[0-9]+(\.[0-9]+)?$
+         */
+        amount: string;
+      }
+    | {
+        /** Update type. */
+        type: "gossipPriorityGasAuction";
+        /** Token symbol (e.g., HYPE). */
+        token: string;
+        /**
+         * Amount in the specified token.
+         * @pattern ^[0-9]+(\.[0-9]+)?$
+         */
+        amount: string;
+      }
+    | {
+        /** Update type. */
+        type: "reserveRequestWeight";
+        /** Reserved request weight units. */
+        weight: number;
+        /**
+         * Cost paid in USDC.
+         * @pattern ^[0-9]+(\.[0-9]+)?$
+         */
+        usdc: string;
       };
 }[];
 

@@ -1127,7 +1127,7 @@ pub struct ValidatorL1Vote {
 }
 
 // ============================================================
-// Non-Funding Ledger Updates (all 19 delta variants)
+// Non-Funding Ledger Updates (all 24 delta variants)
 // ============================================================
 
 /// Liquidated position entry inside `UserNonFundingLedgerDelta::Liquidation`.
@@ -1138,7 +1138,7 @@ pub struct LiquidatedPosition {
     pub szi: String,
 }
 
-/// All 19 non-funding ledger update delta variants.
+/// All 24 non-funding ledger update delta variants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UserNonFundingLedgerDelta {
@@ -1268,6 +1268,33 @@ pub enum UserNonFundingLedgerDelta {
     #[serde(rename_all = "camelCase")]
     VaultLeaderCommission {
         user: String,
+        usdc: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorDeposit {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorWithdraw {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AccountActivationGas {
+        token: String,
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GossipPriorityGasAuction {
+        token: String,
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReserveRequestWeight {
+        weight: u64,
         usdc: String,
     },
 }
@@ -1763,6 +1790,12 @@ pub struct PerpDex {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_to_funding_clamp: Option<Vec<(String, String)>>,
     pub asset_to_funding_interest_rate: Vec<(String, String)>,
+    /// Per-asset funding premium formula (`"s"` = impact spread, `"m"` = impact mid).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_to_funding_premium_formula: Option<Vec<(String, String)>>,
+    /// Per-asset external perp price bound (`None` = default bound).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_to_external_perp_px_bound: Option<Vec<(String, Option<String>)>>,
 }
 
 /// Response for `perpDexStatus`.
@@ -1923,7 +1956,7 @@ pub struct UserStarDexState {
     pub is_backstop_liquidator_deposit_allowed: bool,
 }
 
-/// Response for `userStarState`.
+/// Response for `userStarState` (server returns `null` for users restricted from trading HIP-3* assets).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UserStarStateResponse {

@@ -719,10 +719,24 @@ const starDex = {
       },
       ["0x73b69db46d41c6b721fb5cb9ce9f29193140950e"],
     ],
+    [
+      {
+        hip3Star: "blockPortfolioMargin",
+      },
+      ["0x73b69db46d41c6b721fb5cb9ce9f29193140950e"],
+    ],
   ],
   assetToFundingMultiplier: [],
   assetToFundingInterestRate: [],
   assetToFundingClamp: [],
+  assetToFundingPremiumFormula: [
+    ["fcmt:BTC", "s"],
+    ["fcmt:ETH", "m"],
+  ],
+  assetToExternalPerpPxBound: [
+    ["fcmt:BTC", "0.05"],
+    ["fcmt:ETH", null],
+  ],
 };
 const ajv = new Ajv({ strict: false });
 function validator(method: string, type: string) {
@@ -738,6 +752,10 @@ test("both-network HIP-3 snapshots validate through all shared metadata response
   const dexes = validator("perpDexes", "PerpDexesResponse");
   expect(dexs([starDex]), JSON.stringify(dexs.errors)).toBe(true);
   expect(dexes([starDex]), JSON.stringify(dexes.errors)).toBe(true);
+  expect(dexs([{ ...starDex, assetToFundingPremiumFormula: [["fcmt:BTC", "x"]] }])).toBe(false);
+  expect(
+    dexs([{ ...starDex, subDeployers: [[{ hip3Star: "unknown" }, ["0x73b69db46d41c6b721fb5cb9ce9f29193140950e"]]] }]),
+  ).toBe(false);
   for (const snapshot of snapshots) {
     expect(snapshot.metas.length).toBeGreaterThan(0);
     for (const value of snapshot.metas) {

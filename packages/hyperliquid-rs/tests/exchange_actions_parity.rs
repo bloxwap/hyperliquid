@@ -1218,6 +1218,157 @@ async fn all_47_l1_methods_wire_format_and_coin_resolution() {
         transport.last_payload()["action"],
         json!({ "type": "perpDeploy", "disableDex": "xyz" })
     );
+    // setFeeTrialsDisabled
+    client
+        .perp_deploy(PerpDeployAction::SetFeeTrialsDisabled {
+            dex: "xyz".to_owned(),
+            disabled: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"],
+        json!({ "type": "perpDeploy", "setFeeTrialsDisabled": { "dex": "xyz", "disabled": true } })
+    );
+    // setFundingPremiumFormulas
+    client
+        .perp_deploy(PerpDeployAction::SetFundingPremiumFormulas(vec![
+            ("xyz:A".to_owned(), PerpFundingPremiumFormula::S),
+            ("xyz:B".to_owned(), PerpFundingPremiumFormula::M),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"],
+        json!({
+            "type": "perpDeploy",
+            "setFundingPremiumFormulas": [["xyz:A", "s"], ["xyz:B", "m"]]
+        })
+    );
+    // setExternalPerpPxBounds (decimal + null, rejects negative)
+    client
+        .perp_deploy(PerpDeployAction::SetExternalPerpPxBounds(vec![
+            ("xyz:A".to_owned(), Some("0.050".to_owned())),
+            ("xyz:B".to_owned(), None),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"],
+        json!({
+            "type": "perpDeploy",
+            "setExternalPerpPxBounds": [["xyz:A", "0.05"], ["xyz:B", null]]
+        })
+    );
+    assert!(client
+        .perp_deploy(PerpDeployAction::SetExternalPerpPxBounds(vec![(
+            "xyz:A".to_owned(),
+            Some("-0.05".to_owned()),
+        )]))
+        .await
+        .is_err());
+    // registerAsset2 & registerAsset with starSchema (object, null, omitted)
+    let schema_with_star = PerpDeploySchema {
+        full_name: "Test".to_owned(),
+        collateral_token: 0,
+        oracle_updater: None,
+        is_star: None,
+        star_schema: Some(Some(Hip3StarSchemaInput {
+            block_portfolio_margin: true,
+        })),
+    };
+    let schema_roundtrip: PerpDeploySchema =
+        serde_json::from_value(serde_json::to_value(&schema_with_star).unwrap()).unwrap();
+    assert_eq!(schema_roundtrip, schema_with_star);
+    let schema_null_star = PerpDeploySchema {
+        full_name: "Test".to_owned(),
+        collateral_token: 0,
+        oracle_updater: None,
+        is_star: None,
+        star_schema: Some(None),
+    };
+    let schema_null_roundtrip: PerpDeploySchema =
+        serde_json::from_value(serde_json::to_value(&schema_null_star).unwrap()).unwrap();
+    assert_eq!(schema_null_roundtrip, schema_null_star);
+    let schema_omitted_star: PerpDeploySchema = serde_json::from_value(json!({
+        "fullName": "Test",
+        "collateralToken": 0,
+        "oracleUpdater": null
+    }))
+    .unwrap();
+    assert_eq!(schema_omitted_star.star_schema, None);
+
+    client
+        .perp_deploy(PerpDeployAction::RegisterAsset2 {
+            max_gas: None,
+            asset_request: PerpRegisterAsset2Request {
+                coin: "test:BTC".to_owned(),
+                sz_decimals: 3,
+                oracle_px: "100".to_owned(),
+                margin_table_id: 1,
+                margin_mode: PerpMarginMode::Normal,
+            },
+            dex: "test".to_owned(),
+            schema: Some(schema_with_star),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"]["registerAsset2"]["schema"]["starSchema"],
+        json!({ "blockPortfolioMargin": true })
+    );
+    client
+        .perp_deploy(PerpDeployAction::RegisterAsset {
+            max_gas: None,
+            asset_request: PerpRegisterAssetRequest {
+                coin: "test:BTC".to_owned(),
+                sz_decimals: 3,
+                oracle_px: "100".to_owned(),
+                margin_table_id: 1,
+                only_isolated: false,
+            },
+            dex: "test".to_owned(),
+            schema: Some(schema_null_star),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"]["registerAsset"]["schema"]["starSchema"],
+        json!(null)
+    );
+    // Star operation blockPortfolioMargin
+    client
+        .perp_deploy(PerpDeployAction::Star {
+            dex: "xyz".to_owned(),
+            operation: PerpDeployStarOperation::BlockPortfolioMargin(true),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"],
+        json!({
+            "type": "perpDeploy",
+            "star": { "dex": "xyz", "operation": { "blockPortfolioMargin": true } }
+        })
+    );
+    // SetSubDeployers hip3Star: blockPortfolioMargin
+    client
+        .perp_deploy(PerpDeployAction::SetSubDeployers {
+            dex: "xyz".to_owned(),
+            sub_deployers: vec![PerpSubDeployer {
+                variant: PerpSubDeployerVariant::Hip3Star(
+                    Hip3StarSubDeployerVariant::BlockPortfolioMargin,
+                ),
+                user: ADDR_B.to_owned(),
+                allowed: true,
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        transport.last_payload()["action"]["setSubDeployers"]["subDeployers"][0]["variant"],
+        json!({ "hip3Star": "blockPortfolioMargin" })
+    );
     // Star proxy order rejects non-reduce-only orders
     assert!(client
         .perp_deploy(PerpDeployAction::Star {
@@ -2688,4 +2839,110 @@ async fn order_batcher_1000_order_burst_aborts_and_close_modes() {
         .to_string()
         .contains("Order batcher closed"));
     gated.release_all();
+}
+
+#[test]
+fn perp_deploy_0_16_variants_match_ts_l1_action_hashes() {
+    use hyperliquid::create_l1_action_hash_hex;
+    const NONCE: u64 = 1_700_000_000_000;
+    let cases = [
+        (
+            "setFeeTrialsDisabled",
+            PerpDeployAction::SetFeeTrialsDisabled {
+                dex: "xyz".to_owned(),
+                disabled: true,
+            },
+            "0xeb1ba5fe79dd32c89f2c6b1370c54a3be1e973d62e118b3ca8cbd2c98491f54a",
+        ),
+        (
+            "setFundingPremiumFormulas",
+            PerpDeployAction::SetFundingPremiumFormulas(vec![
+                ("xyz:A".to_owned(), PerpFundingPremiumFormula::S),
+                ("xyz:B".to_owned(), PerpFundingPremiumFormula::M),
+            ]),
+            "0x0dd16a47fd5665d14b7d85c3ac55023b61cdc709e707e65ecb826b775c8368c6",
+        ),
+        (
+            "setExternalPerpPxBounds",
+            PerpDeployAction::SetExternalPerpPxBounds(vec![
+                ("xyz:A".to_owned(), Some("0.05".to_owned())),
+                ("xyz:B".to_owned(), None),
+            ]),
+            "0x09018926005d03be38e3fe1cf3edf757578f58b218e12365ddf8e003989fc8af",
+        ),
+        (
+            "registerAsset2StarSchema",
+            PerpDeployAction::RegisterAsset2 {
+                max_gas: None,
+                asset_request: PerpRegisterAsset2Request {
+                    coin: "test:BTC".to_owned(),
+                    sz_decimals: 3,
+                    oracle_px: "100".to_owned(),
+                    margin_table_id: 1,
+                    margin_mode: PerpMarginMode::Normal,
+                },
+                dex: "test".to_owned(),
+                schema: Some(PerpDeploySchema {
+                    full_name: "Test".to_owned(),
+                    collateral_token: 0,
+                    oracle_updater: None,
+                    is_star: None,
+                    star_schema: Some(Some(Hip3StarSchemaInput {
+                        block_portfolio_margin: true,
+                    })),
+                }),
+            },
+            "0x0c3a74e9f97d88b5e0ebc0272d42b5ed2a704b6e215daa2e913bbe063966056f",
+        ),
+        (
+            "registerAssetNullStarSchema",
+            PerpDeployAction::RegisterAsset {
+                max_gas: None,
+                asset_request: PerpRegisterAssetRequest {
+                    coin: "test:BTC".to_owned(),
+                    sz_decimals: 3,
+                    oracle_px: "100".to_owned(),
+                    margin_table_id: 1,
+                    only_isolated: false,
+                },
+                dex: "test".to_owned(),
+                schema: Some(PerpDeploySchema {
+                    full_name: "Test".to_owned(),
+                    collateral_token: 0,
+                    oracle_updater: None,
+                    is_star: None,
+                    star_schema: Some(None),
+                }),
+            },
+            "0xc74bc69a04d2c43b042df695520dcb86309bc89df19bb862f123c457c696e04a",
+        ),
+        (
+            "starBlockPortfolioMargin",
+            PerpDeployAction::Star {
+                dex: "xyz".to_owned(),
+                operation: PerpDeployStarOperation::BlockPortfolioMargin(true),
+            },
+            "0xcf9e682cc93b9e6084dc741a772e8a24067c876aa129ca84b998169b0bdd0d0d",
+        ),
+        (
+            "setSubDeployersBlockPm",
+            PerpDeployAction::SetSubDeployers {
+                dex: "xyz".to_owned(),
+                sub_deployers: vec![PerpSubDeployer {
+                    variant: PerpSubDeployerVariant::Hip3Star(
+                        Hip3StarSubDeployerVariant::BlockPortfolioMargin,
+                    ),
+                    user: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                    allowed: true,
+                }],
+            },
+            "0xe91de105075a96318f7ee78ce90916ead43d20553febb6a80f2e1921d327fdbb",
+        ),
+    ];
+
+    for (name, action, expected_hash) in cases {
+        let canonical = build_perp_deploy(action).expect(name);
+        let hash = create_l1_action_hash_hex(canonical.payload(), NONCE, None, None).expect(name);
+        assert_eq!(hash, expected_hash, "TS/Rust L1 hash mismatch for {name}");
+    }
 }

@@ -678,6 +678,28 @@ pub enum LedgerDelta {
         user: String,
         usdc: String,
     },
+    Hip3LiquidatorDeposit {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    Hip3LiquidatorWithdraw {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    AccountActivationGas {
+        token: String,
+        amount: String,
+    },
+    GossipPriorityGasAuction {
+        token: String,
+        amount: String,
+    },
+    ReserveRequestWeight {
+        weight: u64,
+        usdc: String,
+    },
     /// Forward-compatible catch-all for ledger delta variants added server-side.
     Unknown(Value),
 }
@@ -886,6 +908,45 @@ enum KnownLedgerDelta {
         #[serde(default)]
         usdc: String,
     },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorDeposit {
+        #[serde(default)]
+        dex: String,
+        #[serde(default)]
+        amount: String,
+        #[serde(default)]
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorWithdraw {
+        #[serde(default)]
+        dex: String,
+        #[serde(default)]
+        amount: String,
+        #[serde(default)]
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AccountActivationGas {
+        #[serde(default)]
+        token: String,
+        #[serde(default)]
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GossipPriorityGasAuction {
+        #[serde(default)]
+        token: String,
+        #[serde(default)]
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReserveRequestWeight {
+        #[serde(default)]
+        weight: u64,
+        #[serde(default)]
+        usdc: String,
+    },
 }
 
 impl From<KnownLedgerDelta> for LedgerDelta {
@@ -1027,6 +1088,21 @@ impl From<KnownLedgerDelta> for LedgerDelta {
             }
             KnownLedgerDelta::VaultLeaderCommission { user, usdc } => {
                 Self::VaultLeaderCommission { user, usdc }
+            }
+            KnownLedgerDelta::Hip3LiquidatorDeposit { dex, amount, token } => {
+                Self::Hip3LiquidatorDeposit { dex, amount, token }
+            }
+            KnownLedgerDelta::Hip3LiquidatorWithdraw { dex, amount, token } => {
+                Self::Hip3LiquidatorWithdraw { dex, amount, token }
+            }
+            KnownLedgerDelta::AccountActivationGas { token, amount } => {
+                Self::AccountActivationGas { token, amount }
+            }
+            KnownLedgerDelta::GossipPriorityGasAuction { token, amount } => {
+                Self::GossipPriorityGasAuction { token, amount }
+            }
+            KnownLedgerDelta::ReserveRequestWeight { weight, usdc } => {
+                Self::ReserveRequestWeight { weight, usdc }
             }
         }
     }
@@ -1214,6 +1290,43 @@ impl Serialize for LedgerDelta {
                 usdc: usdc.clone(),
             }
             .serialize(serializer),
+            Self::Hip3LiquidatorDeposit { dex, amount, token } => {
+                KnownLedgerDelta::Hip3LiquidatorDeposit {
+                    dex: dex.clone(),
+                    amount: amount.clone(),
+                    token: token.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::Hip3LiquidatorWithdraw { dex, amount, token } => {
+                KnownLedgerDelta::Hip3LiquidatorWithdraw {
+                    dex: dex.clone(),
+                    amount: amount.clone(),
+                    token: token.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::AccountActivationGas { token, amount } => {
+                KnownLedgerDelta::AccountActivationGas {
+                    token: token.clone(),
+                    amount: amount.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::GossipPriorityGasAuction { token, amount } => {
+                KnownLedgerDelta::GossipPriorityGasAuction {
+                    token: token.clone(),
+                    amount: amount.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::ReserveRequestWeight { weight, usdc } => {
+                KnownLedgerDelta::ReserveRequestWeight {
+                    weight: *weight,
+                    usdc: usdc.clone(),
+                }
+                .serialize(serializer)
+            }
         }
     }
 }
