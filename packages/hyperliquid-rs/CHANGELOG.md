@@ -10,17 +10,18 @@ order book diffs, and `float_to_wire`.
 ### Added
 
 - **HIP-3 `perpDeploy` deployer actions**:
-  - Added `PerpDeployParams::SetFeeTrialsDisabled`, `SetFundingPremiumFormulas`, and `SetExternalPerpPxBounds` (with
-    `FundingPremiumFormula`), verified bit-for-bit against the TypeScript L1 action hash.
-  - Added optional `star_schema: Option<Option<PerpDeployStarSchema>>` on `PerpDeploySchema` (`registerAsset` /
+  - Added `PerpDeployAction::SetFeeTrialsDisabled`, `SetFundingPremiumFormulas`, and `SetExternalPerpPxBounds` (with
+    `PerpFundingPremiumFormula`), verified bit-for-bit against the TypeScript L1 action hash.
+  - Added optional `star_schema: Option<Option<Hip3StarSchemaInput>>` on `PerpDeploySchema` (`registerAsset` /
     `registerAsset2`).
-  - Added `PerpDeployStarOperation::BlockPortfolioMargin` and `Hip3StarSubDeployerVariant::BlockPortfolioMargin` for
-    `setSubDeployers` and `perpDexs` permissions.
+  - Added `PerpDeployStarOperation::BlockPortfolioMargin` (for `PerpDeployAction::Star`) and
+    `Hip3StarSubDeployerVariant::BlockPortfolioMargin` (for `setSubDeployers` permissions).
 - **`perpDexs` info response**: Added `asset_to_funding_premium_formula` and `asset_to_external_perp_px_bound` on
-  `PerpDex`, plus `Hip3StarSubDeployerVariant::BlockPortfolioMargin` in `PerpDexSubDeployerFunction`.
+  `PerpDex`, and verified `PerpDexSubDeployerFunction::Hip3Star { hip3_star: String }` deserialization for
+  `"blockPortfolioMargin"`.
 - **`userNonFundingLedgerUpdates` delta types** (info & subscription): Added `Hip3LiquidatorDeposit`,
   `Hip3LiquidatorWithdraw`, `AccountActivationGas`, `GossipPriorityGasAuction`, and `ReserveRequestWeight` to both
-  `UserNonFundingLedgerDelta` and `LedgerDelta` / `KnownLedgerDelta`.
+  `UserNonFundingLedgerDelta` and `LedgerDelta`.
 
 ### Changed
 

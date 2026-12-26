@@ -593,6 +593,107 @@ impl<'de> Deserialize<'de> for Leverage {
                 d.deserialize_str(KindVisitor)
             }
         }
+        enum RawUsdValue {
+            Str(String),
+            Other,
+        }
+        impl<'de> Deserialize<'de> for RawUsdValue {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                d: D,
+            ) -> std::result::Result<Self, D::Error> {
+                struct RawUsdVisitor;
+                impl<'de> serde::de::Visitor<'de> for RawUsdVisitor {
+                    type Value = RawUsdValue;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+                    #[inline]
+                    fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Str(v))
+                    }
+                    #[inline]
+                    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Str(v.to_owned()))
+                    }
+                    #[inline]
+                    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_bytes<E>(self, _: &[u8]) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_some<D: serde::Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> std::result::Result<Self::Value, D::Error> {
+                        d.deserialize_any(self)
+                    }
+                    #[inline]
+                    fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> std::result::Result<Self::Value, D::Error> {
+                        d.deserialize_any(self)
+                    }
+                    #[inline]
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(RawUsdValue::Other)
+                    }
+                }
+                d.deserialize_any(RawUsdVisitor)
+            }
+        }
+        enum RawUsdState {
+            Absent,
+            Valid(String),
+            InvalidType,
+            Duplicate,
+        }
         struct LeverageVisitor;
         impl<'de> serde::de::Visitor<'de> for LeverageVisitor {
             type Value = Leverage;
@@ -605,7 +706,7 @@ impl<'de> Deserialize<'de> for Leverage {
             ) -> std::result::Result<Self::Value, A::Error> {
                 let mut kind: Option<Kind> = None;
                 let mut value: Option<u32> = None;
-                let mut raw_usd: Option<String> = None;
+                let mut raw_usd = RawUsdState::Absent;
                 while let Some(field) = map.next_key::<Field>()? {
                     match field {
                         Field::Type => {
@@ -620,16 +721,37 @@ impl<'de> Deserialize<'de> for Leverage {
                             }
                             value = Some(map.next_value::<u32>()?);
                         }
-                        Field::RawUsd => {
-                            if kind == Some(Kind::Cross) {
+                        Field::RawUsd => match kind {
+                            Some(Kind::Cross) => {
                                 let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            } else {
-                                if raw_usd.is_some() {
+                            }
+                            Some(Kind::Isolated) => match raw_usd {
+                                RawUsdState::Absent => {
+                                    raw_usd = RawUsdState::Valid(map.next_value::<String>()?);
+                                }
+                                RawUsdState::InvalidType => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                                RawUsdState::Valid(_) | RawUsdState::Duplicate => {
                                     return Err(serde::de::Error::duplicate_field("rawUsd"));
                                 }
-                                raw_usd = Some(map.next_value::<String>()?);
-                            }
-                        }
+                            },
+                            None => match raw_usd {
+                                RawUsdState::Absent => {
+                                    raw_usd = match map.next_value::<RawUsdValue>()? {
+                                        RawUsdValue::Str(s) => RawUsdState::Valid(s),
+                                        RawUsdValue::Other => RawUsdState::InvalidType,
+                                    };
+                                }
+                                RawUsdState::InvalidType => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                                RawUsdState::Valid(_) | RawUsdState::Duplicate => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                    raw_usd = RawUsdState::Duplicate;
+                                }
+                            },
+                        },
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -638,11 +760,14 @@ impl<'de> Deserialize<'de> for Leverage {
                 let kind = kind.ok_or_else(|| serde::de::Error::missing_field("type"))?;
                 let value = value.ok_or_else(|| serde::de::Error::missing_field("value"))?;
                 match kind {
-                    Kind::Isolated => {
-                        let raw_usd =
-                            raw_usd.ok_or_else(|| serde::de::Error::missing_field("rawUsd"))?;
-                        Ok(Leverage::Isolated { value, raw_usd })
-                    }
+                    Kind::Isolated => match raw_usd {
+                        RawUsdState::Valid(raw_usd) => Ok(Leverage::Isolated { value, raw_usd }),
+                        RawUsdState::Absent => Err(serde::de::Error::missing_field("rawUsd")),
+                        RawUsdState::InvalidType => Err(serde::de::Error::custom(
+                            "invalid type for field `rawUsd`, expected a string",
+                        )),
+                        RawUsdState::Duplicate => Err(serde::de::Error::duplicate_field("rawUsd")),
+                    },
                     Kind::Cross => Ok(Leverage::Cross { value }),
                 }
             }
