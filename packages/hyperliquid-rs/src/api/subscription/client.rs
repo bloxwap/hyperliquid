@@ -2809,28 +2809,60 @@ mod tests {
             OrderProcessingStatus::Unknown("futureRejected".to_owned())
         );
 
-        // LedgerDelta: known + unknown
+        // LedgerDelta: known (including 5 new variants) + unknown
         let ledger_raw = json!({
             "user": USER_LOWER,
             "nonFundingLedgerUpdates": [
                 { "time": 1, "hash": "0x0", "delta": { "type": "deposit", "usdc": "500" } },
                 { "time": 2, "hash": "0x1", "delta": { "type": "accountClassTransfer", "usdc": "100", "toPerp": true } },
                 { "time": 3, "hash": "0x2", "delta": { "type": "borrowLend", "token": "USDC", "operation": "supply", "amount": "50", "interestAmount": "0.1" } },
-                { "time": 4, "hash": "0x3", "delta": { "type": "futureDeltaType", "extra": 123 } }
+                { "time": 4, "hash": "0x3", "delta": { "type": "hip3LiquidatorDeposit", "dex": "xyz", "amount": "100.5", "token": "USDC" } },
+                { "time": 5, "hash": "0x4", "delta": { "type": "hip3LiquidatorWithdraw", "dex": "xyz", "amount": "50", "token": "USDC" } },
+                { "time": 6, "hash": "0x5", "delta": { "type": "accountActivationGas", "token": "USDC", "amount": "1" } },
+                { "time": 7, "hash": "0x6", "delta": { "type": "gossipPriorityGasAuction", "token": "HYPE", "amount": "0.25" } },
+                { "time": 8, "hash": "0x7", "delta": { "type": "reserveRequestWeight", "weight": 1000, "usdc": "0.5" } },
+                { "time": 9, "hash": "0x8", "delta": { "type": "futureDeltaType", "extra": 123 } }
             ],
             "isSnapshot": true
         });
         let parsed_ledger: UserNonFundingLedgerUpdatesEvent =
-            serde_json::from_value(ledger_raw).unwrap();
-        assert_eq!(parsed_ledger.non_funding_ledger_updates.len(), 4);
+            serde_json::from_value(ledger_raw.clone()).unwrap();
+        assert_eq!(parsed_ledger.non_funding_ledger_updates.len(), 9);
         assert!(matches!(
             parsed_ledger.non_funding_ledger_updates[0].delta,
             LedgerDelta::Deposit { .. }
         ));
         assert!(matches!(
             parsed_ledger.non_funding_ledger_updates[3].delta,
+            LedgerDelta::Hip3LiquidatorDeposit { ref dex, ref amount, ref token }
+            if dex == "xyz" && amount == "100.5" && token == "USDC"
+        ));
+        assert!(matches!(
+            parsed_ledger.non_funding_ledger_updates[4].delta,
+            LedgerDelta::Hip3LiquidatorWithdraw { ref dex, ref amount, ref token }
+            if dex == "xyz" && amount == "50" && token == "USDC"
+        ));
+        assert!(matches!(
+            parsed_ledger.non_funding_ledger_updates[5].delta,
+            LedgerDelta::AccountActivationGas { ref token, ref amount }
+            if token == "USDC" && amount == "1"
+        ));
+        assert!(matches!(
+            parsed_ledger.non_funding_ledger_updates[6].delta,
+            LedgerDelta::GossipPriorityGasAuction { ref token, ref amount }
+            if token == "HYPE" && amount == "0.25"
+        ));
+        assert!(matches!(
+            parsed_ledger.non_funding_ledger_updates[7].delta,
+            LedgerDelta::ReserveRequestWeight { weight: 1000, ref usdc }
+            if usdc == "0.5"
+        ));
+        assert!(matches!(
+            parsed_ledger.non_funding_ledger_updates[8].delta,
             LedgerDelta::Unknown(_)
         ));
+        let roundtrip_ledger = serde_json::to_value(&parsed_ledger).unwrap();
+        assert_eq!(roundtrip_ledger, ledger_raw);
     }
 
     #[test]

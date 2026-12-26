@@ -97,7 +97,7 @@ pub struct SpotAssetCtx {
 }
 
 /// Leverage configuration (`isolated` or `cross`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Leverage {
     #[serde(rename_all = "camelCase")]
@@ -109,6 +109,255 @@ pub enum Leverage {
     Cross {
         value: u32,
     },
+}
+
+impl<'de> Deserialize<'de> for Leverage {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Kind {
+            Isolated,
+            Cross,
+        }
+        enum Field {
+            Type,
+            Value,
+            RawUsd,
+            Ignore,
+        }
+        impl<'de> Deserialize<'de> for Field {
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("a Leverage field")
+                    }
+                    #[inline]
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(match v {
+                            "type" => Field::Type,
+                            "value" => Field::Value,
+                            "rawUsd" => Field::RawUsd,
+                            _ => Field::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(FieldVisitor)
+            }
+        }
+        impl<'de> Deserialize<'de> for Kind {
+            #[inline]
+            fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                struct KindVisitor;
+                impl<'de> serde::de::Visitor<'de> for KindVisitor {
+                    type Value = Kind;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("`isolated` or `cross`")
+                    }
+                    #[inline]
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        match v {
+                            "isolated" => Ok(Kind::Isolated),
+                            "cross" => Ok(Kind::Cross),
+                            other => Err(E::unknown_variant(other, &["isolated", "cross"])),
+                        }
+                    }
+                }
+                d.deserialize_str(KindVisitor)
+            }
+        }
+        enum RawUsdValue {
+            Str(String),
+            Other,
+        }
+        impl<'de> Deserialize<'de> for RawUsdValue {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                struct RawUsdVisitor;
+                impl<'de> serde::de::Visitor<'de> for RawUsdVisitor {
+                    type Value = RawUsdValue;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+                    #[inline]
+                    fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Str(v))
+                    }
+                    #[inline]
+                    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Str(v.to_owned()))
+                    }
+                    #[inline]
+                    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_bytes<E>(self, _: &[u8]) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_some<D: Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> std::result::Result<Self::Value, D::Error> {
+                        d.deserialize_any(self)
+                    }
+                    #[inline]
+                    fn visit_newtype_struct<D: Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> std::result::Result<Self::Value, D::Error> {
+                        d.deserialize_any(self)
+                    }
+                    #[inline]
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(RawUsdValue::Other)
+                    }
+                }
+                d.deserialize_any(RawUsdVisitor)
+            }
+        }
+        enum RawUsdState {
+            Absent,
+            Valid(String),
+            InvalidType,
+            Duplicate,
+        }
+        struct LeverageVisitor;
+        impl<'de> serde::de::Visitor<'de> for LeverageVisitor {
+            type Value = Leverage;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Leverage object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut kind: Option<Kind> = None;
+                let mut value: Option<u32> = None;
+                let mut raw_usd = RawUsdState::Absent;
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Type => {
+                            if kind.is_some() {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            kind = Some(map.next_value::<Kind>()?);
+                        }
+                        Field::Value => {
+                            if value.is_some() {
+                                return Err(serde::de::Error::duplicate_field("value"));
+                            }
+                            value = Some(map.next_value::<u32>()?);
+                        }
+                        Field::RawUsd => match kind {
+                            Some(Kind::Cross) => {
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                            Some(Kind::Isolated) => match raw_usd {
+                                RawUsdState::Absent => {
+                                    raw_usd = RawUsdState::Valid(map.next_value::<String>()?);
+                                }
+                                RawUsdState::InvalidType => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                                RawUsdState::Valid(_) | RawUsdState::Duplicate => {
+                                    return Err(serde::de::Error::duplicate_field("rawUsd"));
+                                }
+                            },
+                            None => match raw_usd {
+                                RawUsdState::Absent => {
+                                    raw_usd = match map.next_value::<RawUsdValue>()? {
+                                        RawUsdValue::Str(s) => RawUsdState::Valid(s),
+                                        RawUsdValue::Other => RawUsdState::InvalidType,
+                                    };
+                                }
+                                RawUsdState::InvalidType => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                                RawUsdState::Valid(_) | RawUsdState::Duplicate => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                    raw_usd = RawUsdState::Duplicate;
+                                }
+                            },
+                        },
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("type"))?;
+                let value = value.ok_or_else(|| serde::de::Error::missing_field("value"))?;
+                match kind {
+                    Kind::Isolated => match raw_usd {
+                        RawUsdState::Valid(raw_usd) => Ok(Leverage::Isolated { value, raw_usd }),
+                        RawUsdState::Absent => Ok(Leverage::Isolated {
+                            value,
+                            raw_usd: String::new(),
+                        }),
+                        RawUsdState::InvalidType => Err(serde::de::Error::custom(
+                            "invalid type for field `rawUsd`, expected a string",
+                        )),
+                        RawUsdState::Duplicate => Err(serde::de::Error::duplicate_field("rawUsd")),
+                    },
+                    Kind::Cross => Ok(Leverage::Cross { value }),
+                }
+            }
+        }
+        deserializer.deserialize_map(LeverageVisitor)
+    }
 }
 
 impl Default for Leverage {
@@ -678,6 +927,28 @@ pub enum LedgerDelta {
         user: String,
         usdc: String,
     },
+    Hip3LiquidatorDeposit {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    Hip3LiquidatorWithdraw {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    AccountActivationGas {
+        token: String,
+        amount: String,
+    },
+    GossipPriorityGasAuction {
+        token: String,
+        amount: String,
+    },
+    ReserveRequestWeight {
+        weight: u64,
+        usdc: String,
+    },
     /// Forward-compatible catch-all for ledger delta variants added server-side.
     Unknown(Value),
 }
@@ -886,6 +1157,45 @@ enum KnownLedgerDelta {
         #[serde(default)]
         usdc: String,
     },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorDeposit {
+        #[serde(default)]
+        dex: String,
+        #[serde(default)]
+        amount: String,
+        #[serde(default)]
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorWithdraw {
+        #[serde(default)]
+        dex: String,
+        #[serde(default)]
+        amount: String,
+        #[serde(default)]
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AccountActivationGas {
+        #[serde(default)]
+        token: String,
+        #[serde(default)]
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GossipPriorityGasAuction {
+        #[serde(default)]
+        token: String,
+        #[serde(default)]
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReserveRequestWeight {
+        #[serde(default)]
+        weight: u64,
+        #[serde(default)]
+        usdc: String,
+    },
 }
 
 impl From<KnownLedgerDelta> for LedgerDelta {
@@ -1027,6 +1337,21 @@ impl From<KnownLedgerDelta> for LedgerDelta {
             }
             KnownLedgerDelta::VaultLeaderCommission { user, usdc } => {
                 Self::VaultLeaderCommission { user, usdc }
+            }
+            KnownLedgerDelta::Hip3LiquidatorDeposit { dex, amount, token } => {
+                Self::Hip3LiquidatorDeposit { dex, amount, token }
+            }
+            KnownLedgerDelta::Hip3LiquidatorWithdraw { dex, amount, token } => {
+                Self::Hip3LiquidatorWithdraw { dex, amount, token }
+            }
+            KnownLedgerDelta::AccountActivationGas { token, amount } => {
+                Self::AccountActivationGas { token, amount }
+            }
+            KnownLedgerDelta::GossipPriorityGasAuction { token, amount } => {
+                Self::GossipPriorityGasAuction { token, amount }
+            }
+            KnownLedgerDelta::ReserveRequestWeight { weight, usdc } => {
+                Self::ReserveRequestWeight { weight, usdc }
             }
         }
     }
@@ -1214,6 +1539,43 @@ impl Serialize for LedgerDelta {
                 usdc: usdc.clone(),
             }
             .serialize(serializer),
+            Self::Hip3LiquidatorDeposit { dex, amount, token } => {
+                KnownLedgerDelta::Hip3LiquidatorDeposit {
+                    dex: dex.clone(),
+                    amount: amount.clone(),
+                    token: token.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::Hip3LiquidatorWithdraw { dex, amount, token } => {
+                KnownLedgerDelta::Hip3LiquidatorWithdraw {
+                    dex: dex.clone(),
+                    amount: amount.clone(),
+                    token: token.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::AccountActivationGas { token, amount } => {
+                KnownLedgerDelta::AccountActivationGas {
+                    token: token.clone(),
+                    amount: amount.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::GossipPriorityGasAuction { token, amount } => {
+                KnownLedgerDelta::GossipPriorityGasAuction {
+                    token: token.clone(),
+                    amount: amount.clone(),
+                }
+                .serialize(serializer)
+            }
+            Self::ReserveRequestWeight { weight, usdc } => {
+                KnownLedgerDelta::ReserveRequestWeight {
+                    weight: *weight,
+                    usdc: usdc.clone(),
+                }
+                .serialize(serializer)
+            }
         }
     }
 }
@@ -1697,12 +2059,51 @@ impl L2BookParams {
 
 pub type L2BookParameters = L2BookParams;
 
+fn deserialize_l2_levels<'de, D>(
+    deserializer: D,
+) -> std::result::Result<[Vec<L2Level>; 2], D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct SideVec(Vec<L2Level>);
+    impl<'de> Deserialize<'de> for SideVec {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            struct SideVisitor;
+            impl<'de> serde::de::Visitor<'de> for SideVisitor {
+                type Value = SideVec;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a sequence of L2 levels")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let Some(first) = seq.next_element::<L2Level>()? else {
+                        return Ok(SideVec(Vec::new()));
+                    };
+                    let cap = seq.size_hint().unwrap_or(20).min(1024);
+                    let mut out = Vec::with_capacity(cap.max(1));
+                    out.push(first);
+                    while let Some(level) = seq.next_element::<L2Level>()? {
+                        out.push(level);
+                    }
+                    Ok(SideVec(out))
+                }
+            }
+            d.deserialize_seq(SideVisitor)
+        }
+    }
+    let [bids, asks]: [SideVec; 2] = Deserialize::deserialize(deserializer)?;
+    Ok([bids.0, asks.0])
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct L2BookEvent {
     pub coin: String,
     pub time: u64,
     /// `[bids, asks]`.
+    #[serde(deserialize_with = "deserialize_l2_levels")]
     pub levels: [Vec<L2Level>; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spread: Option<String>,

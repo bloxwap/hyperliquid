@@ -2,6 +2,37 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
+## 0.16.0 - 2026-12-26
+
+Hyperliquid API parity update and targeted `floatToWire` optimization.
+
+### Added
+
+- **HIP-3 `perpDeploy` deployer actions**:
+  - Added `setFeeTrialsDisabled: { dex: string; disabled: boolean }`,
+    `setFundingPremiumFormulas: [string, "s" | "m"][]`, and
+    `setExternalPerpPxBounds: [string, string | null][]` variants to `PerpDeployRequest` and canonical L1 signing.
+  - Added optional `starSchema?: { blockPortfolioMargin: boolean } | null` to `PerpDexSchemaInput` (used by
+    `registerAsset` / `registerAsset2`).
+  - Added `{ blockPortfolioMargin: boolean }` to `Hip3StarOperation` (`star.operation`) and
+    `{ hip3Star: "blockPortfolioMargin" }` to `setSubDeployers` permissions.
+- **`perpDexs` info response**: Added `assetToFundingPremiumFormula`, `assetToExternalPerpPxBound`, and
+  `"blockPortfolioMargin"` on `subDeployers` `hip3Star` permissions.
+- **`userNonFundingLedgerUpdates` delta types** (info & subscription): Added `hip3LiquidatorDeposit`,
+  `hip3LiquidatorWithdraw`, `accountActivationGas`, `gossipPriorityGasAuction`, and `reserveRequestWeight`.
+
+### Changed
+
+- **`userStarState` info response**: `UserStarStateResponse` now allows `null`, matching live Hyperliquid responses
+  for users restricted from trading HIP-3* assets.
+
+### Performance
+
+- **`floatToWire` Clinger integer-scaled fast path**: Added an exact integer-scaled fast path for `1e-12 <= |x| < 1e7`
+  that avoids `toFixed(9)` dtoa and `Number(wire)` strtod (`utils/float_to_wire`: 341.8 ns → 142.1 ns, -58.4%).
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.2...v0.16.0
+
 ## 0.15.2 - 2026-12-24
 
 No breaking changes. Fuzz-discovered crash/DoS hardening, bundle and dependency trimming, flaky-test elimination, and

@@ -1407,6 +1407,61 @@ describe("builder branches & schema edge cases", () => {
     });
     expect(starOracle.payload.type).toBe("perpDeploy");
 
+    const starBlockPm = actionsMod.buildPerpDeploy({
+      star: { dex: "test", operation: { blockPortfolioMargin: true } },
+    });
+    expect(starBlockPm.payload.star).toEqual({ dex: "test", operation: { blockPortfolioMargin: true } });
+
+    const feeTrials = actionsMod.buildPerpDeploy({
+      setFeeTrialsDisabled: { dex: "test", disabled: true },
+    });
+    expect(feeTrials.payload.setFeeTrialsDisabled).toEqual({ dex: "test", disabled: true });
+
+    const formulas = actionsMod.buildPerpDeploy({
+      setFundingPremiumFormulas: [
+        ["test:BTC", "s"],
+        ["test:ETH", "m"],
+      ],
+    });
+    expect(formulas.payload.setFundingPremiumFormulas).toEqual([
+      ["test:BTC", "s"],
+      ["test:ETH", "m"],
+    ]);
+
+    const bounds = actionsMod.buildPerpDeploy({
+      setExternalPerpPxBounds: [
+        ["test:BTC", "0.05"],
+        ["test:ETH", null],
+      ],
+    });
+    expect(bounds.payload.setExternalPerpPxBounds).toEqual([
+      ["test:BTC", "0.05"],
+      ["test:ETH", null],
+    ]);
+
+    const withStarSchema = actionsMod.buildPerpDeploy({
+      registerAsset2: {
+        maxGas: null,
+        assetRequest: { coin: "BTC", szDecimals: 4, oraclePx: "50000", marginTableId: 1, marginMode: "normal" },
+        dex: "test",
+        schema: {
+          fullName: "Test DEX",
+          collateralToken: 0,
+          oracleUpdater: ADDR1,
+          starSchema: { blockPortfolioMargin: true },
+        },
+      },
+    });
+    expect(withStarSchema.payload.type).toBe("perpDeploy");
+
+    const subDeployerBlockPm = actionsMod.buildPerpDeploy({
+      setSubDeployers: {
+        dex: "test",
+        subDeployers: [{ variant: { hip3Star: "blockPortfolioMargin" }, user: ADDR1, allowed: true }],
+      },
+    });
+    expect(subDeployerBlockPm.payload.type).toBe("perpDeploy");
+
     const starProxyOrder = actionsMod.buildPerpDeploy({
       star: {
         dex: "test",

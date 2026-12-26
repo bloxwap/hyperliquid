@@ -247,7 +247,8 @@ pub fn frame_route_keys(channel: &str, data: &Value) -> (Option<String>, Option<
 // =============================================================================
 
 /// Fast prefix peek returning `(channel_slice, remainder_after_closing_quote)` when `raw` begins
-/// with `{"channel":"<unescaped>"`. Does not scan the remainder.
+/// with `{"channel":"<unescaped>"` containing only valid unescaped JSON string bytes (`>= 0x20`,
+/// no `\` or `"`). Does not scan the remainder.
 #[inline]
 fn peek_raw_channel(raw: &str) -> Option<(&str, &str)> {
     let bytes = raw.as_bytes();
@@ -256,7 +257,7 @@ fn peek_raw_channel(raw: &str) -> Option<(&str, &str)> {
     }
     let rest = &bytes[CHANNEL_PREFIX.len()..];
     for (i, &b) in rest.iter().enumerate() {
-        if b == b'\\' {
+        if b == b'\\' || b < 0x20 {
             return None;
         }
         if b == b'"' {
@@ -770,10 +771,447 @@ fn extract_raw_route_keys<'a>(
 }
 
 #[inline]
-fn parse_raw_data_value(data_raw: Option<&RawValue>) -> Value {
-    match data_raw {
-        Some(raw) => serde_json::from_str::<Value>(raw.get()).unwrap_or(Value::Null),
-        None => Value::Null,
+fn parse_raw_data_value(data_str: &str) -> Value {
+    if data_str == "null" {
+        Value::Null
+    } else {
+        serde_json::from_str::<Value>(data_str).unwrap_or(Value::Null)
+    }
+}
+
+// =============================================================================
+// Single-pass compact JSON validator + routing-key extractor
+// =============================================================================
+
+#[inline(always)]
+fn skip_json_ws(bytes: &[u8], mut i: usize) -> usize {
+    let len = bytes.len();
+    while i < len && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    i
+}
+
+/// Scans an unescaped RFC 8259 JSON string starting at the opening `"` at `start_quote`,
+/// returning the byte index immediately AFTER the closing `"`.
+///
+/// Returns `None` on any `\` escape, unescaped control byte `< 0x20`, or unterminated string
+/// (causing callers to fall back cleanly to `serde_json::from_str::<RawEnvelope>`).
+#[inline(always)]
+fn scan_unescaped_json_string(bytes: &[u8], start_quote: usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut i = start_quote + 1;
+
+    // 8-byte SWAR scan: reject bytes < 0x20, '"' (0x22), and '\\' (0x5C) in parallel.
+    while i + 8 <= len {
+        let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+        let has_ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & !w & 0x8080_8080_8080_8080;
+        let q = w ^ 0x2222_2222_2222_2222;
+        let has_quote = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
+        let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
+        let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
+        if (has_ctrl | has_quote | has_bs) != 0 {
+            break;
+        }
+        i += 8;
+    }
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some(i + 1);
+        }
+        if b == b'\\' || b < 0x20 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Validates a conservative RFC 8259 JSON number (optional `-`, integer without leading zero,
+/// optional `.digits`, <= 18 total digits, no `e`/`E` exponent), returning the byte index
+/// immediately after the number. Exponents and >18-digit numbers return `None` to fall back
+/// to `serde_json` (which handles float overflow checks).
+#[inline(always)]
+fn scan_simple_json_number(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let len = bytes.len();
+    if i < len && bytes[i] == b'-' {
+        i += 1;
+    }
+    if i >= len {
+        return None;
+    }
+    let mut digits = 0usize;
+    if bytes[i] == b'0' {
+        i += 1;
+        digits = 1;
+        if i < len && bytes[i].is_ascii_digit() {
+            return None;
+        }
+    } else if bytes[i].is_ascii_digit() {
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    } else {
+        return None;
+    }
+    if i < len && bytes[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+        if i == frac_start {
+            return None;
+        }
+    }
+    if digits > 18 || (i < len && (bytes[i] == b'e' || bytes[i] == b'E')) {
+        return None;
+    }
+    Some(i)
+}
+
+#[inline(always)]
+fn classify_route_key(
+    route: Option<RouteKind>,
+    depth: usize,
+    key: &str,
+    in_user_state: bool,
+    in_trades_first: bool,
+) -> u8 {
+    let Some(kind) = route else {
+        return 0;
+    };
+    match kind {
+        RouteKind::ByCoin => u8::from(depth == 1 && key == "coin"),
+        RouteKind::ByUser => u8::from(depth == 1 && key == "user"),
+        RouteKind::ByCoinUser => {
+            if depth != 1 {
+                0
+            } else if key == "coin" {
+                1
+            } else if key == "user" {
+                2
+            } else {
+                0
+            }
+        }
+        RouteKind::ByCandle => {
+            if depth != 1 {
+                0
+            } else if key == "s" {
+                1
+            } else if key == "i" {
+                2
+            } else {
+                0
+            }
+        }
+        RouteKind::ByUserDex => {
+            if depth != 1 {
+                0
+            } else if key == "user" {
+                1
+            } else if key == "dex" {
+                2
+            } else {
+                0
+            }
+        }
+        RouteKind::ByUserState => {
+            if depth == 1 && key == "userState" {
+                3
+            } else if depth == 2 && in_user_state && key == "user" {
+                1
+            } else {
+                0
+            }
+        }
+        RouteKind::ByTradesCoin => u8::from(depth == 2 && in_trades_first && key == "coin"),
+    }
+}
+
+#[inline]
+fn finalize_compact_route_keys<'a>(
+    route: Option<RouteKind>,
+    primary: Option<&'a str>,
+    secondary: Option<&'a str>,
+) -> (Option<Cow<'a, str>>, Option<Cow<'a, str>>) {
+    match route {
+        None => (None, None),
+        Some(RouteKind::ByCoin | RouteKind::ByTradesCoin) => (primary.map(Cow::Borrowed), None),
+        Some(RouteKind::ByUser | RouteKind::ByUserState) => (primary.map(fold_ascii_lower), None),
+        Some(RouteKind::ByCoinUser) => match primary {
+            Some(coin) => (Some(Cow::Borrowed(coin)), secondary.map(fold_ascii_lower)),
+            None => (None, None),
+        },
+        Some(RouteKind::ByCandle) => match primary {
+            Some(coin) => (Some(Cow::Borrowed(coin)), secondary.map(Cow::Borrowed)),
+            None => (None, None),
+        },
+        Some(RouteKind::ByUserDex) => match primary {
+            Some(user) => (Some(fold_ascii_lower(user)), secondary.map(Cow::Borrowed)),
+            None => (None, None),
+        },
+    }
+}
+
+/// Validates that `body` is a single complete unescaped RFC 8259 JSON value with zero trailing
+/// tokens (proving the surrounding `{"channel":"<ch>","data":<body>}` frame has no duplicate or
+/// trailing outer keys), while simultaneously extracting `(primary, secondary)` routing keys with
+/// exact last-key-wins semantics in one zero-allocation pass.
+///
+/// Conservatively returns `None` on any `\` escape, `e`/`E` exponent, >18-digit number, nesting
+/// deeper than 64, trailing outer tokens, or invalid JSON so the caller falls back to
+/// `serde_json::from_str::<RawEnvelope>`.
+fn validate_and_extract_compact_data<'a>(
+    body: &'a str,
+    route: Option<RouteKind>,
+) -> Option<(Option<Cow<'a, str>>, Option<Cow<'a, str>>)> {
+    const OBJ: u8 = 0;
+    const ARR: u8 = 1;
+
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    let mut stack = [0u8; 64];
+    let mut depth = 0usize;
+
+    let mut primary: Option<&'a str> = None;
+    let mut secondary: Option<&'a str> = None;
+    let mut capture: u8 = 0;
+    let mut in_user_state = false;
+    let mut in_trades_first = false;
+    let mut trades_idx = 0usize;
+
+    'value: loop {
+        if i < len && bytes[i] <= b' ' {
+            i = skip_json_ws(bytes, i);
+        }
+        if i >= len {
+            return None;
+        }
+
+        match bytes[i] {
+            b'"' => {
+                let val_start = i + 1;
+                i = scan_unescaped_json_string(bytes, i)?;
+                if capture != 0 {
+                    let val = &body[val_start..i - 1];
+                    match capture {
+                        1 => primary = Some(val),
+                        2 => secondary = Some(val),
+                        3 => primary = None,
+                        _ => {}
+                    }
+                    capture = 0;
+                }
+            }
+            b'{' => {
+                i += 1;
+                let opened_user_state = capture == 3;
+                match capture {
+                    1 => primary = None,
+                    2 => secondary = None,
+                    3 => {
+                        primary = None;
+                        in_user_state = true;
+                    }
+                    _ => {}
+                }
+                capture = 0;
+                let opened_trades_first = depth == 1
+                    && matches!(route, Some(RouteKind::ByTradesCoin))
+                    && stack[0] == ARR
+                    && trades_idx == 0;
+                if opened_trades_first {
+                    in_trades_first = true;
+                }
+                if i < len && bytes[i] <= b' ' {
+                    i = skip_json_ws(bytes, i);
+                }
+                if i >= len {
+                    return None;
+                }
+                if bytes[i] == b'}' {
+                    i += 1;
+                    if opened_user_state {
+                        in_user_state = false;
+                    }
+                    if opened_trades_first {
+                        in_trades_first = false;
+                    }
+                } else {
+                    if depth >= stack.len() || bytes[i] != b'"' {
+                        return None;
+                    }
+                    stack[depth] = OBJ;
+                    depth += 1;
+                    let k_start = i + 1;
+                    i = scan_unescaped_json_string(bytes, i)?;
+                    let key = &body[k_start..i - 1];
+                    if i < len && bytes[i] <= b' ' {
+                        i = skip_json_ws(bytes, i);
+                    }
+                    if i >= len || bytes[i] != b':' {
+                        return None;
+                    }
+                    i += 1;
+                    capture = classify_route_key(route, depth, key, in_user_state, in_trades_first);
+                    continue 'value;
+                }
+            }
+            b'[' => {
+                i += 1;
+                if capture != 0 {
+                    match capture {
+                        1 | 3 => primary = None,
+                        2 => secondary = None,
+                        _ => {}
+                    }
+                    capture = 0;
+                }
+                if i < len && bytes[i] <= b' ' {
+                    i = skip_json_ws(bytes, i);
+                }
+                if i >= len {
+                    return None;
+                }
+                if bytes[i] == b']' {
+                    i += 1;
+                } else {
+                    if depth >= stack.len() {
+                        return None;
+                    }
+                    stack[depth] = ARR;
+                    depth += 1;
+                    continue 'value;
+                }
+            }
+            b'0'..=b'9' | b'-' => {
+                i = scan_simple_json_number(bytes, i)?;
+                if capture != 0 {
+                    match capture {
+                        1 | 3 => primary = None,
+                        2 => secondary = None,
+                        _ => {}
+                    }
+                    capture = 0;
+                }
+            }
+            b't' => {
+                if !bytes[i..].starts_with(b"true") {
+                    return None;
+                }
+                i += 4;
+                if capture != 0 {
+                    match capture {
+                        1 | 3 => primary = None,
+                        2 => secondary = None,
+                        _ => {}
+                    }
+                    capture = 0;
+                }
+            }
+            b'f' => {
+                if !bytes[i..].starts_with(b"false") {
+                    return None;
+                }
+                i += 5;
+                if capture != 0 {
+                    match capture {
+                        1 | 3 => primary = None,
+                        2 => secondary = None,
+                        _ => {}
+                    }
+                    capture = 0;
+                }
+            }
+            b'n' => {
+                if !bytes[i..].starts_with(b"null") {
+                    return None;
+                }
+                i += 4;
+                if capture != 0 {
+                    match capture {
+                        1 | 3 => primary = None,
+                        2 => secondary = None,
+                        _ => {}
+                    }
+                    capture = 0;
+                }
+            }
+            _ => return None,
+        }
+
+        loop {
+            if i < len && bytes[i] <= b' ' {
+                i = skip_json_ws(bytes, i);
+            }
+            if depth == 0 {
+                if i != len {
+                    return None;
+                }
+                return Some(finalize_compact_route_keys(route, primary, secondary));
+            }
+            if i >= len {
+                return None;
+            }
+            if stack[depth - 1] == OBJ {
+                match bytes[i] {
+                    b',' => {
+                        i += 1;
+                        if i < len && bytes[i] <= b' ' {
+                            i = skip_json_ws(bytes, i);
+                        }
+                        if i >= len || bytes[i] != b'"' {
+                            return None;
+                        }
+                        let k_start = i + 1;
+                        i = scan_unescaped_json_string(bytes, i)?;
+                        let key = &body[k_start..i - 1];
+                        if i < len && bytes[i] <= b' ' {
+                            i = skip_json_ws(bytes, i);
+                        }
+                        if i >= len || bytes[i] != b':' {
+                            return None;
+                        }
+                        i += 1;
+                        capture =
+                            classify_route_key(route, depth, key, in_user_state, in_trades_first);
+                        continue 'value;
+                    }
+                    b'}' => {
+                        i += 1;
+                        depth -= 1;
+                        if depth == 1 {
+                            in_user_state = false;
+                            in_trades_first = false;
+                        }
+                    }
+                    _ => return None,
+                }
+            } else {
+                match bytes[i] {
+                    b',' => {
+                        i += 1;
+                        if depth == 1 {
+                            trades_idx += 1;
+                        }
+                        continue 'value;
+                    }
+                    b']' => {
+                        i += 1;
+                        depth -= 1;
+                    }
+                    _ => return None,
+                }
+            }
+        }
     }
 }
 
@@ -1188,11 +1626,90 @@ impl EventDispatcher {
     ///
     /// Returns the number of listener invocations performed.
     pub fn dispatch_raw_text(&self, raw: &str) -> usize {
-        // Zero-parse fast path: peek `{"channel":"<name>"` without touching `serde_json`.
+        // Fast path for compact `{"channel":"<name>"...` envelopes: single lock acquisition,
+        // zero-parse skip for unlistened channels, and single-pass SWAR JSON validation +
+        // routing-key extraction for compact `,"data":<body>}` frames (avoiding `RawEnvelope`'s
+        // recursive `serde_json` parse and extra route-key scans).
         if let Some((channel, remainder)) = peek_raw_channel(raw) {
-            let listened = self.state.read().channels.contains_key(channel);
-            if !listened && remainder_has_no_channel_override(remainder) {
-                return 0;
+            let gen_before = self.generation.load(Ordering::Acquire);
+            let fast_match = {
+                let state = self.state.read();
+                if let Some(dispatch) = state.channels.get(channel) {
+                    if remainder == "}" {
+                        Some((
+                            "null",
+                            None,
+                            None,
+                            dispatch.bare.clone(),
+                            None,
+                            None,
+                            dispatch.route.is_some(),
+                        ))
+                    } else if let Some(body) = remainder
+                        .strip_prefix(r#","data":"#)
+                        .and_then(|s| s.strip_suffix('}'))
+                    {
+                        let route_for_scan = dispatch
+                            .route
+                            .filter(|_| !dispatch.primary.is_empty() || !dispatch.compound.is_empty());
+                        validate_and_extract_compact_data(body, route_for_scan).map(
+                            |(p_cow, s_cow)| {
+                                if let Some(kind) = dispatch.route {
+                                    let mut compound_slot = None;
+                                    let mut primary_slot = None;
+                                    if let Some(ref p) = p_cow {
+                                        if kind.has_secondary() {
+                                            if let Some(ref s) = s_cow {
+                                                compound_slot = dispatch
+                                                    .compound
+                                                    .get(p.as_ref())
+                                                    .and_then(|m| m.get(s.as_ref()))
+                                                    .cloned();
+                                            }
+                                        }
+                                        primary_slot = dispatch.primary.get(p.as_ref()).cloned();
+                                    }
+                                    let bare_slot = dispatch.bare.clone();
+                                    let slot_listeners =
+                                        compound_slot.as_ref().map_or(0, SlotListeners::len)
+                                            + primary_slot.as_ref().map_or(0, SlotListeners::len)
+                                            + bare_slot.as_ref().map_or(0, SlotListeners::len);
+                                    let (p_own, s_own) = if slot_listeners > 1 {
+                                        (p_cow.map(Cow::into_owned), s_cow.map(Cow::into_owned))
+                                    } else {
+                                        (None, None)
+                                    };
+                                    (body, compound_slot, primary_slot, bare_slot, p_own, s_own, true)
+                                } else {
+                                    (body, None, None, dispatch.bare.clone(), None, None, false)
+                                }
+                            },
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    drop(state);
+                    if remainder_has_no_channel_override(remainder) {
+                        return 0;
+                    }
+                    None
+                }
+            };
+            if let Some((data_str, compound_slot, primary_slot, bare_slot, p_own, s_own, is_routed)) =
+                fast_match
+            {
+                return self.deliver_matched_raw_slots(
+                    channel,
+                    data_str,
+                    gen_before,
+                    compound_slot,
+                    primary_slot,
+                    bare_slot,
+                    p_own,
+                    s_own,
+                    is_routed,
+                );
             }
         } else {
             let first_non_ws = raw
@@ -1276,6 +1793,32 @@ impl EventDispatcher {
             }
         };
 
+        self.deliver_matched_raw_slots(
+            channel,
+            data_str,
+            gen_before,
+            compound_slot,
+            primary_slot,
+            bare_slot,
+            primary_owned,
+            secondary_owned,
+            is_routed,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_matched_raw_slots(
+        &self,
+        channel: &str,
+        data_str: &str,
+        gen_before: u64,
+        compound_slot: Option<SlotListeners>,
+        primary_slot: Option<SlotListeners>,
+        bare_slot: Option<SlotListeners>,
+        primary_owned: Option<String>,
+        secondary_owned: Option<String>,
+        is_routed: bool,
+    ) -> usize {
         let c_len = compound_slot.as_ref().map_or(0, SlotListeners::len);
         let p_len = primary_slot.as_ref().map_or(0, SlotListeners::len);
         let b_len = bare_slot.as_ref().map_or(0, SlotListeners::len);
@@ -1296,7 +1839,7 @@ impl EventDispatcher {
             match &entry.callback {
                 ListenerCallback::Raw(cb) => invoke_raw_isolated(cb, data_str),
                 ListenerCallback::Value(cb) => {
-                    invoke_value_isolated(cb, parse_raw_data_value(data_raw));
+                    invoke_value_isolated(cb, parse_raw_data_value(data_str));
                 }
             }
             if is_routed && !was_bare && self.generation.load(Ordering::Acquire) != gen_before {
@@ -1316,7 +1859,6 @@ impl EventDispatcher {
                         None,
                         2,
                         &slot,
-                        data_raw,
                         data_str,
                         &mut parsed_value,
                         &mut remaining_values,
@@ -1342,7 +1884,6 @@ impl EventDispatcher {
                 s_ref,
                 0,
                 &slot,
-                data_raw,
                 data_str,
                 &mut parsed_value,
                 &mut remaining_values,
@@ -1357,7 +1898,6 @@ impl EventDispatcher {
                 s_ref,
                 1,
                 &slot,
-                data_raw,
                 data_str,
                 &mut parsed_value,
                 &mut remaining_values,
@@ -1390,7 +1930,6 @@ impl EventDispatcher {
                 None,
                 2,
                 &slot,
-                data_raw,
                 data_str,
                 &mut parsed_value,
                 &mut remaining_values,
@@ -1613,7 +2152,6 @@ impl EventDispatcher {
         secondary: Option<&str>,
         slot_kind: u8,
         slot: &SlotListeners,
-        data_raw: Option<&RawValue>,
         data_str: &str,
         parsed_value: &mut Option<Value>,
         remaining_values: &mut usize,
@@ -1635,10 +2173,10 @@ impl EventDispatcher {
                     let payload = if *remaining_values == 0 {
                         parsed_value
                             .take()
-                            .unwrap_or_else(|| parse_raw_data_value(data_raw))
+                            .unwrap_or_else(|| parse_raw_data_value(data_str))
                     } else {
                         parsed_value
-                            .get_or_insert_with(|| parse_raw_data_value(data_raw))
+                            .get_or_insert_with(|| parse_raw_data_value(data_str))
                             .clone()
                     };
                     invoke_value_isolated(cb, payload);
@@ -2339,5 +2877,139 @@ mod tests {
         );
         assert_eq!(l2_called.load(Ordering::Relaxed), 0);
         assert_eq!(bare_called.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn compact_json_validator_and_route_key_extraction_edge_cases() {
+        // 1. Direct validator soundness: malformed JSON MUST return None (forcing RawEnvelope fallback).
+        for invalid in [
+            "",
+            "   ",
+            "{",
+            "}",
+            "[",
+            "]",
+            "{\"a\":1,}",
+            "[1,]",
+            "{\"a\":1 \"b\":2}",
+            "{\"a\" 1}",
+            "{1:2}",
+            "{\"a\":}",
+            "{\"a\":01}",
+            "{\"a\":-01}",
+            "{\"a\":-}",
+            "{\"a\":1.}",
+            "{\"a\":truex}",
+            "{\"a\":fals}",
+            "{\"a\":nul}",
+            "{\"a\":\"unterminated}",
+            "{\"a\":\"ctrl\nchar\"}",
+            "{\"a\":1}{\"b\":2}",
+            "{\"coin\":\"BTC\"},\"channel\":\"other\"",
+            "{\"coin\":\"BTC\"},\"data\":{\"coin\":\"ETH\"}",
+            "{\"coin\":\"BTC\"},\"extra\":1",
+            "{\"a\":1}\x0b",
+            "{\"a\":\"escaped\\n\"}",
+            "{\"a\":1e5}",
+            "{\"a\":1234567890123456789}",
+        ] {
+            assert!(
+                validate_and_extract_compact_data(invalid, Some(RouteKind::ByCoin)).is_none(),
+                "expected None for {invalid:?}"
+            );
+        }
+
+        // 2. Deep nesting (> 64) conservatively falls back to RawEnvelope without panicking.
+        let deep = format!("{}0{}", "[".repeat(65), "]".repeat(65));
+        assert!(validate_and_extract_compact_data(&deep, None).is_none());
+
+        // 3. Exact last-key-wins and depth-isolation semantics across every RouteKind.
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"{"coin":"BTC","nested":{"coin":"WRONG"},"coin":"ETH"}"#,
+                Some(RouteKind::ByCoin)
+            ),
+            Some((Some(Cow::Borrowed("ETH")), None))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"{"coin":"BTC","coin":123}"#,
+                Some(RouteKind::ByCoin)
+            ),
+            Some((None, None))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"{"userState":{"nested":{"user":"0xWRONG"},"user":"0xAbC"},"other":{"userState":{"user":"0xBAD"}}}"#,
+                Some(RouteKind::ByUserState)
+            ),
+            Some((Some(Cow::Owned("0xabc".to_owned())), None))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"{"userState":{"user":"0xAbC"},"userState":null}"#,
+                Some(RouteKind::ByUserState)
+            ),
+            Some((None, None))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"[{"coin":"BTC","nested":{"coin":"WRONG"}},{"coin":"ETH"}]"#,
+                Some(RouteKind::ByTradesCoin)
+            ),
+            Some((Some(Cow::Borrowed("BTC")), None))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"[[{"coin":"WRONG"}],{"coin":"WRONG2"}]"#,
+                Some(RouteKind::ByTradesCoin)
+            ),
+            Some((None, None))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(
+                r#"{"dex":"xyz","user":"0xAbC"}"#,
+                Some(RouteKind::ByUserDex)
+            ),
+            Some((
+                Some(Cow::Owned("0xabc".to_owned())),
+                Some(Cow::Borrowed("xyz"))
+            ))
+        );
+        assert_eq!(
+            validate_and_extract_compact_data(r#"{"dex":"xyz"}"#, Some(RouteKind::ByUserDex)),
+            Some((None, None))
+        );
+
+        // 4. End-to-end dispatch_raw_text preserves fallback behavior for trailing keys, escapes,
+        // exponents, deep arrays, and rejects control bytes inside channel name.
+        let disp = EventDispatcher::new();
+        let btc_hits = Arc::new(AtomicUsize::new(0));
+        let eth_hits = Arc::new(AtomicUsize::new(0));
+        let b = btc_hits.clone();
+        let e = eth_hits.clone();
+        disp.add_raw_listener("l2Book\0BTC", Arc::new(move |_| { b.fetch_add(1, Ordering::Relaxed); }));
+        disp.add_raw_listener("l2Book\0ETH", Arc::new(move |_| { e.fetch_add(1, Ordering::Relaxed); }));
+
+        // Duplicate outer "data" key falls back to RawEnvelope -> last-key-wins (ETH).
+        assert_eq!(
+            disp.dispatch_raw_text(r#"{"channel":"l2Book","data":{"coin":"BTC"},"data":{"coin":"ETH"}}"#),
+            1
+        );
+        assert_eq!(btc_hits.load(Ordering::Relaxed), 0);
+        assert_eq!(eth_hits.load(Ordering::Relaxed), 1);
+
+        // Extra sibling key after "data" falls back to RawEnvelope -> delivers BTC.
+        assert_eq!(
+            disp.dispatch_raw_text(r#"{"channel":"l2Book","data":{"coin":"BTC","time":1e3},"extra":1}"#),
+            1
+        );
+        assert_eq!(btc_hits.load(Ordering::Relaxed), 1);
+
+        // Invalid JSON with control byte in channel or body is rejected with 0 deliveries.
+        assert_eq!(disp.dispatch_raw_text("{\"channel\":\"l2\nBook\",\"data\":{\"coin\":\"BTC\"}}"), 0);
+        assert_eq!(disp.dispatch_raw_text("{\"channel\":\"l2Book\",\"data\":{\"coin\":\"BTC\",\"x\":01}}"), 0);
+        assert_eq!(disp.dispatch_raw_text("{\"channel\":\"l2Book\",\"data\":}"), 0);
+        assert_eq!(btc_hits.load(Ordering::Relaxed), 1);
     }
 }

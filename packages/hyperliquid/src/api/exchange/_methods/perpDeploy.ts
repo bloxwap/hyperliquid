@@ -14,6 +14,28 @@ import { OrderRequest } from "./order.ts";
  * @see https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions
  */
 export const PerpDeployRequest = /* @__PURE__ */ (() => {
+  const perpDexSchema = v.nullable(
+    v.object({
+      /** Full name of the DEX. */
+      fullName: v.string(),
+      /** Collateral token index. */
+      collateralToken: UnsignedInteger,
+      /** User to update oracles. If not provided, then deployer is assumed to be oracle updater. */
+      oracleUpdater: v.nullable(Address),
+      /** Whether this is a HIP-3* venue (testnet only). Defaults to false. */
+      isStar: v.optional(v.boolean()),
+      /** HIP-3* venue schema (testnet only). Defaults to null (regular HIP-3 venue). */
+      starSchema: v.optional(
+        v.nullable(
+          v.object({
+            /** Whether users with portfolio margin enabled are restricted to reduce-only actions on this venue. */
+            blockPortfolioMargin: v.boolean(),
+          }),
+        ),
+      ),
+    }),
+  );
+
   return v.object({
     /** Action to perform. */
     action: v.variant("type", [
@@ -40,18 +62,7 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
           /** DEX name. */
           dex: v.string(),
           /** Contains new dex parameters. */
-          schema: v.nullable(
-            v.object({
-              /** Full name of the DEX. */
-              fullName: v.string(),
-              /** Collateral token index. */
-              collateralToken: UnsignedInteger,
-              /** User to update oracles. If not provided, then deployer is assumed to be oracle updater. */
-              oracleUpdater: v.nullable(Address),
-              /** Whether this is a HIP-3* venue (testnet only). Defaults to false. */
-              isStar: v.optional(v.boolean()),
-            }),
-          ),
+          schema: perpDexSchema,
         }),
       }),
       v.object({
@@ -77,18 +88,7 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
           /** DEX name. */
           dex: v.string(),
           /** Contains new dex parameters. */
-          schema: v.nullable(
-            v.object({
-              /** Full name of the DEX. */
-              fullName: v.string(),
-              /** Collateral token index. */
-              collateralToken: UnsignedInteger,
-              /** User to update oracles. If not provided, then deployer is assumed to be oracle updater. */
-              oracleUpdater: v.nullable(Address),
-              /** Whether this is a HIP-3* venue (testnet only). Defaults to false. */
-              isStar: v.optional(v.boolean()),
-            }),
-          ),
+          schema: perpDexSchema,
         }),
       }),
       v.object({
@@ -131,6 +131,18 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
             ),
           ]),
         ),
+      }),
+      v.object({
+        /** Type of action. */
+        type: v.literal("perpDeploy"),
+        /** Sorted asset/premium-formula tuples (`"m"` = impact mid, `"s"` = impact spread). */
+        setFundingPremiumFormulas: v.array(v.tuple([v.string(), v.picklist(["s", "m"])])),
+      }),
+      v.object({
+        /** Type of action. */
+        type: v.literal("perpDeploy"),
+        /** Sorted asset/external-perp-price-bound tuples (`null` restores the default bound). */
+        setExternalPerpPxBounds: v.array(v.tuple([v.string(), v.nullable(UnsignedDecimal)])),
       }),
       v.object({
         /** Type of action. */
@@ -214,6 +226,17 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
       v.object({
         /** Type of action. */
         type: v.literal("perpDeploy"),
+        /** Parameters for disabling or re-enabling fee trials on a DEX. */
+        setFeeTrialsDisabled: v.object({
+          /** DEX name. */
+          dex: v.string(),
+          /** When `true`, users on a fee trial pay their normal (non-trial) fee rates on this DEX. */
+          disabled: v.boolean(),
+        }),
+      }),
+      v.object({
+        /** Type of action. */
+        type: v.literal("perpDeploy"),
         /** A list (sorted by key) of asset and open interest cap notionals. */
         setOpenInterestCaps: v.array(v.tuple([v.string(), v.nullable(UnsignedInteger)])),
       }),
@@ -241,6 +264,7 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
                     "order",
                     "sendAsset",
                     "setOracle",
+                    "blockPortfolioMargin",
                   ]),
                 }),
               ]),
@@ -299,7 +323,7 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
         star: v.object({
           /** DEX name. */
           dex: v.string(),
-          /** Oracle update or action proxied on behalf of an approved user. */
+          /** Oracle update, portfolio-margin toggle, or action proxied on behalf of an approved user. */
           operation: v.union([
             v.object({
               /** Spot oracle prices, sorted by asset symbol. */
@@ -307,6 +331,10 @@ export const PerpDeployRequest = /* @__PURE__ */ (() => {
                 /** Sorted asset/price tuples. */
                 oraclePxs: v.array(v.tuple([v.string(), UnsignedDecimal])),
               }),
+            }),
+            v.object({
+              /** Restrict/restore users with portfolio margin enabled to reduce-only actions on this venue. */
+              blockPortfolioMargin: v.boolean(),
             }),
             v.object({
               /** User address and the operation applied to their account. */

@@ -13,6 +13,24 @@ const operations: PerpDeployParameters[] = [
     ],
   },
   {
+    setFundingPremiumFormulas: [
+      ["xyz:A", "s"],
+      ["xyz:B", "m"],
+    ],
+  },
+  {
+    setExternalPerpPxBounds: [
+      ["xyz:A", "0.05"],
+      ["xyz:B", null],
+    ],
+  },
+  {
+    setFeeTrialsDisabled: { dex: "xyz", disabled: true },
+  },
+  {
+    setFeeTrialsDisabled: { dex: "xyz", disabled: false },
+  },
+  {
     setDeployerFees: [
       ["xyz:A", { scale: "3", growthMode: false }],
       ["xyz:B", { scale: "9.99", growthMode: true }],
@@ -44,7 +62,7 @@ test("HIP-3 setters preserve tuple order, fields and independent msgpack/hash pa
     );
   }
 });
-test("clamp/fee ranges reject invalid inputs before any transport call", async () => {
+test("clamp/fee/formula/bound/fee-trial inputs reject invalid values before any transport call", async () => {
   for (const operation of [
     ...["-0.001", "0.0101"].map((clamp) => ({ setFundingClamps: [["xyz:A", clamp]] })),
     ...[
@@ -52,6 +70,10 @@ test("clamp/fee ranges reject invalid inputs before any transport call", async (
       { scale: "3.01", growthMode: false },
       { scale: "10", growthMode: true },
     ].map((fee) => ({ setDeployerFees: [["xyz:A", fee]] })),
+    { setFundingPremiumFormulas: [["xyz:A", "x"]] },
+    { setExternalPerpPxBounds: [["xyz:A", "-0.05"]] },
+    { setExternalPerpPxBounds: [["xyz:A", "not-a-number"]] },
+    { setFeeTrialsDisabled: { dex: "xyz", disabled: "yes" } },
   ]) {
     const { transport, calls } = recordingTransport();
     await expect(async () => perpDeploy(singleWalletConfig(transport), operation as never)).toThrow();

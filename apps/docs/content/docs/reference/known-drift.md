@@ -175,14 +175,17 @@ When an entry is resolved upstream (docs fixed, or server aligned with docs), mo
 
 ### 14. HIP-3* user state is serialized as tuples
 
-- **Verified:** 2026-09-29 using read-only testnet requests.
-- **Docs claim:** `userStarState.dexToState` is an object keyed by venue.
+- **Verified:** 2026-09-29 and 2026-12-26 using read-only testnet requests.
+- **Docs claim:** `userStarState.dexToState` is an object keyed by venue (and the top-level response is `null` for users restricted from trading HIP-3* assets).
 - **Server reality:** empty state is `[]`; a nonempty response for
   `0x0c839e7f21c712e64f80ca0775ec1f35a43af3ee` is `[["nimb", null]]`, confirming tuple serialization
-  and removed-approval state. Approved-state flag names follow the documented schema.
-- **SDK behavior:** types the observed tuple array. HIP-3* registration, star oracle/proxy operations,
-  object-valued grants and `userStarState` are supported; these features are documented as testnet-only.
-  Proxied orders must be reduce-only, and scoped cancellation accepts 1-10 asset IDs or null/omission for all.
+  and removed-approval state; restricted accounts such as `0x0000000000000000000000000000000000000000`
+  return `null`. Approved-state flag names follow the documented schema.
+- **SDK behavior:** types the observed tuple array and nullable top-level response (`UserStarStateResponse | null`
+  in TypeScript, `Option<UserStarStateResponse>` in Rust). HIP-3* registration (`starSchema` and legacy `isStar`),
+  star oracle/portfolio-margin/proxy operations, object-valued grants, and `userStarState` are supported; these
+  features are documented as testnet-only. Proxied orders must be reduce-only, and scoped cancellation accepts
+  1-10 asset IDs or null/omission for all.
 
 ### 15. `allPerpMetas` returns metadata without contexts
 

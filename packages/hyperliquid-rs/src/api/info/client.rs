@@ -1990,21 +1990,21 @@ impl InfoClient {
     // 80. userStarState
     // ============================================================
 
-    /// Request HIP-3 star state for a user across DEXs.
+    /// Request HIP-3 star state for a user across DEXs (`None` for users restricted from trading HIP-3* assets).
     pub async fn user_star_state(
         &self,
         params: impl Into<UserStarStateParams>,
-    ) -> Result<UserStarStateResponse> {
+    ) -> Result<Option<UserStarStateResponse>> {
         self.user_star_state_with_options(params, InfoRequestOptions::default())
             .await
     }
 
-    /// Request HIP-3 star state with custom request options.
+    /// Request HIP-3 star state with custom request options (`None` for users restricted from trading HIP-3* assets).
     pub async fn user_star_state_with_options(
         &self,
         params: impl Into<UserStarStateParams>,
         opts: InfoRequestOptions,
-    ) -> Result<UserStarStateResponse> {
+    ) -> Result<Option<UserStarStateResponse>> {
         let payload = payload_type_user("userStarState", params.into().user, opts.skip_validation)?;
         self.post(&payload, opts).await
     }
@@ -2454,7 +2454,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_19_non_funding_ledger_delta_variants_deserialize() {
+    async fn all_24_non_funding_ledger_delta_variants_deserialize() {
         let samples = vec![
             json!({"type": "accountClassTransfer", "usdc": "10", "toPerp": true}),
             json!({"type": "deposit", "usdc": "100"}),
@@ -2475,13 +2475,20 @@ mod tests {
             json!({"type": "spotGenesis", "token": "PURR", "amount": "1000"}),
             json!({"type": "activateDexAbstraction", "dex": "xyz", "token": "USDC", "amount": "10"}),
             json!({"type": "vaultLeaderCommission", "user": USER, "usdc": "5"}),
+            json!({"type": "hip3LiquidatorDeposit", "dex": "xyz", "amount": "100.5", "token": "USDC"}),
+            json!({"type": "hip3LiquidatorWithdraw", "dex": "xyz", "amount": "50", "token": "USDC"}),
+            json!({"type": "accountActivationGas", "token": "USDC", "amount": "1"}),
+            json!({"type": "gossipPriorityGasAuction", "token": "HYPE", "amount": "0.25"}),
+            json!({"type": "reserveRequestWeight", "weight": 1000, "usdc": "0.5"}),
         ];
-        assert_eq!(samples.len(), 19);
+        assert_eq!(samples.len(), 24);
         for (idx, delta) in samples.into_iter().enumerate() {
             let item = json!({ "time": idx as u64, "hash": "0x00", "delta": delta });
-            let parsed: UserNonFundingLedgerUpdate = serde_json::from_value(item)
+            let parsed: UserNonFundingLedgerUpdate = serde_json::from_value(item.clone())
                 .unwrap_or_else(|e| panic!("failed to parse delta #{idx}: {e}"));
             assert_eq!(parsed.time, idx as u64);
+            let roundtrip = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(roundtrip, item);
         }
     }
 
@@ -2667,10 +2674,51 @@ mod tests {
             .unwrap();
         }
 
-        // PerpDexSubDeployerFunction (named + hip3Star)
+        // PerpDexSubDeployerFunction (named + hip3Star including blockPortfolioMargin)
         let _: PerpDexSubDeployerFunction = serde_json::from_value(json!("registerAsset")).unwrap();
         let _: PerpDexSubDeployerFunction =
             serde_json::from_value(json!({"hip3Star": "order"})).unwrap();
+        let block_pm: PerpDexSubDeployerFunction =
+            serde_json::from_value(json!({"hip3Star": "blockPortfolioMargin"})).unwrap();
+        assert_eq!(
+            block_pm,
+            PerpDexSubDeployerFunction::Hip3Star {
+                hip3_star: "blockPortfolioMargin".to_owned(),
+            }
+        );
+
+        // PerpDex with funding premium formulas and external perp price bounds (present & omitted)
+        let dex: PerpDex = serde_json::from_value(json!({
+            "name": "xyz",
+            "fullName": "XYZ",
+            "deployer": USER,
+            "oracleUpdater": null,
+            "feeRecipient": null,
+            "assetToStreamingOiCap": [],
+            "subDeployers": [[{"hip3Star": "blockPortfolioMargin"}, [USER]]],
+            "assetToFundingMultiplier": [],
+            "assetToFundingInterestRate": [],
+            "assetToFundingPremiumFormula": [["xyz:BTC", "s"], ["xyz:ETH", "m"]],
+            "assetToExternalPerpPxBound": [["xyz:BTC", "0.05"], ["xyz:ETH", null]]
+        }))
+        .unwrap();
+        assert_eq!(
+            dex.asset_to_funding_premium_formula,
+            Some(vec![
+                ("xyz:BTC".to_owned(), "s".to_owned()),
+                ("xyz:ETH".to_owned(), "m".to_owned()),
+            ])
+        );
+        assert_eq!(
+            dex.asset_to_external_perp_px_bound,
+            Some(vec![
+                ("xyz:BTC".to_owned(), Some("0.05".to_owned())),
+                ("xyz:ETH".to_owned(), None),
+            ])
+        );
+        let legacy_dex: PerpDex = serde_json::from_value(json!({"name": "legacy"})).unwrap();
+        assert_eq!(legacy_dex.asset_to_funding_premium_formula, None);
+        assert_eq!(legacy_dex.asset_to_external_perp_px_bound, None);
 
         // UserAbstraction (all 5 variants)
         for a in [
@@ -2737,6 +2785,7 @@ mod tests {
                 | "subAccounts"
                 | "subAccounts2"
                 | "userDexAbstraction"
+                | "userStarState"
                 | "userToMultiSigSigners"
                 | "vaultDetails" => json!(null),
                 "orderStatus" => json!({"status": "unknownOid"}),
@@ -2846,5 +2895,40 @@ mod tests {
         let _ = c.web_data2(USER).await.unwrap();
 
         assert_eq!(transport.calls.lock().unwrap().len(), 91);
+    }
+
+    #[tokio::test]
+    async fn user_star_state_handles_null_and_populated_responses() {
+        let null_transport = MockTransport::new(|_| json!(null));
+        let client_null = InfoClient::new(null_transport);
+        assert_eq!(client_null.user_star_state(USER).await.unwrap(), None);
+
+        let populated_transport = MockTransport::new(|_| {
+            json!({
+                "dexToState": [
+                    ["nimb", null],
+                    ["test", { "isReduceOnly": false, "isBackstopLiquidatorDepositAllowed": true }]
+                ]
+            })
+        });
+        let client_populated = InfoClient::new(populated_transport);
+        let state = client_populated
+            .user_star_state(USER)
+            .await
+            .unwrap()
+            .expect("expected Some(UserStarStateResponse)");
+        assert_eq!(
+            state.dex_to_state,
+            vec![
+                ("nimb".to_owned(), None),
+                (
+                    "test".to_owned(),
+                    Some(UserStarDexState {
+                        is_reduce_only: false,
+                        is_backstop_liquidator_deposit_allowed: true,
+                    }),
+                ),
+            ]
+        );
     }
 }

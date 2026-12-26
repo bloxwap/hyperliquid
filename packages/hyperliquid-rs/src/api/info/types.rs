@@ -447,6 +447,46 @@ pub struct L2Level {
     pub n: u64,
 }
 
+fn deserialize_l2_levels<'de, D>(
+    deserializer: D,
+) -> std::result::Result<[Vec<L2Level>; 2], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct SideVec(Vec<L2Level>);
+    impl<'de> Deserialize<'de> for SideVec {
+        fn deserialize<D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> std::result::Result<Self, D::Error> {
+            struct SideVisitor;
+            impl<'de> serde::de::Visitor<'de> for SideVisitor {
+                type Value = SideVec;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a sequence of L2 levels")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let Some(first) = seq.next_element::<L2Level>()? else {
+                        return Ok(SideVec(Vec::new()));
+                    };
+                    let cap = seq.size_hint().unwrap_or(20).min(1024);
+                    let mut out = Vec::with_capacity(cap.max(1));
+                    out.push(first);
+                    while let Some(level) = seq.next_element::<L2Level>()? {
+                        out.push(level);
+                    }
+                    Ok(SideVec(out))
+                }
+            }
+            d.deserialize_seq(SideVisitor)
+        }
+    }
+    let [bids, asks]: [SideVec; 2] = Deserialize::deserialize(deserializer)?;
+    Ok([bids.0, asks.0])
+}
+
 /// Response for `l2Book` (server returns `null` if the coin does not exist).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -454,6 +494,7 @@ pub struct L2BookResponse {
     pub coin: String,
     pub time: u64,
     /// `[bids, asks]`.
+    #[serde(deserialize_with = "deserialize_l2_levels")]
     pub levels: [Vec<L2Level>; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spread: Option<String>,
@@ -474,13 +515,265 @@ pub struct MarginSummary {
 }
 
 /// Leverage configuration for a position or active asset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Leverage {
     #[serde(rename_all = "camelCase")]
     Isolated { value: u32, raw_usd: String },
     #[serde(rename_all = "camelCase")]
     Cross { value: u32 },
+}
+
+impl<'de> Deserialize<'de> for Leverage {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Kind {
+            Isolated,
+            Cross,
+        }
+        enum Field {
+            Type,
+            Value,
+            RawUsd,
+            Ignore,
+        }
+        impl<'de> Deserialize<'de> for Field {
+            #[inline]
+            fn deserialize<D: serde::Deserializer<'de>>(
+                d: D,
+            ) -> std::result::Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("a Leverage field")
+                    }
+                    #[inline]
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        Ok(match v {
+                            "type" => Field::Type,
+                            "value" => Field::Value,
+                            "rawUsd" => Field::RawUsd,
+                            _ => Field::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(FieldVisitor)
+            }
+        }
+        impl<'de> Deserialize<'de> for Kind {
+            #[inline]
+            fn deserialize<D: serde::Deserializer<'de>>(
+                d: D,
+            ) -> std::result::Result<Self, D::Error> {
+                struct KindVisitor;
+                impl<'de> serde::de::Visitor<'de> for KindVisitor {
+                    type Value = Kind;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("`isolated` or `cross`")
+                    }
+                    #[inline]
+                    fn visit_str<E: serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> std::result::Result<Self::Value, E> {
+                        match v {
+                            "isolated" => Ok(Kind::Isolated),
+                            "cross" => Ok(Kind::Cross),
+                            other => Err(E::unknown_variant(other, &["isolated", "cross"])),
+                        }
+                    }
+                }
+                d.deserialize_str(KindVisitor)
+            }
+        }
+        enum RawUsdValue {
+            Str(String),
+            Other,
+        }
+        impl<'de> Deserialize<'de> for RawUsdValue {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                d: D,
+            ) -> std::result::Result<Self, D::Error> {
+                struct RawUsdVisitor;
+                impl<'de> serde::de::Visitor<'de> for RawUsdVisitor {
+                    type Value = RawUsdValue;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+                    #[inline]
+                    fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Str(v))
+                    }
+                    #[inline]
+                    fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Str(v.to_owned()))
+                    }
+                    #[inline]
+                    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_i128<E>(self, _: i128) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_u128<E>(self, _: u128) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_bytes<E>(self, _: &[u8]) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_some<D: serde::Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> std::result::Result<Self::Value, D::Error> {
+                        d.deserialize_any(self)
+                    }
+                    #[inline]
+                    fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> std::result::Result<Self::Value, D::Error> {
+                        d.deserialize_any(self)
+                    }
+                    #[inline]
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(RawUsdValue::Other)
+                    }
+                    #[inline]
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> std::result::Result<Self::Value, A::Error> {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(RawUsdValue::Other)
+                    }
+                }
+                d.deserialize_any(RawUsdVisitor)
+            }
+        }
+        enum RawUsdState {
+            Absent,
+            Valid(String),
+            InvalidType,
+            Duplicate,
+        }
+        struct LeverageVisitor;
+        impl<'de> serde::de::Visitor<'de> for LeverageVisitor {
+            type Value = Leverage;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Leverage object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut kind: Option<Kind> = None;
+                let mut value: Option<u32> = None;
+                let mut raw_usd = RawUsdState::Absent;
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Type => {
+                            if kind.is_some() {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            kind = Some(map.next_value::<Kind>()?);
+                        }
+                        Field::Value => {
+                            if value.is_some() {
+                                return Err(serde::de::Error::duplicate_field("value"));
+                            }
+                            value = Some(map.next_value::<u32>()?);
+                        }
+                        Field::RawUsd => match kind {
+                            Some(Kind::Cross) => {
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                            Some(Kind::Isolated) => match raw_usd {
+                                RawUsdState::Absent => {
+                                    raw_usd = RawUsdState::Valid(map.next_value::<String>()?);
+                                }
+                                RawUsdState::InvalidType => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                                RawUsdState::Valid(_) | RawUsdState::Duplicate => {
+                                    return Err(serde::de::Error::duplicate_field("rawUsd"));
+                                }
+                            },
+                            None => match raw_usd {
+                                RawUsdState::Absent => {
+                                    raw_usd = match map.next_value::<RawUsdValue>()? {
+                                        RawUsdValue::Str(s) => RawUsdState::Valid(s),
+                                        RawUsdValue::Other => RawUsdState::InvalidType,
+                                    };
+                                }
+                                RawUsdState::InvalidType => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                                RawUsdState::Valid(_) | RawUsdState::Duplicate => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                    raw_usd = RawUsdState::Duplicate;
+                                }
+                            },
+                        },
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("type"))?;
+                let value = value.ok_or_else(|| serde::de::Error::missing_field("value"))?;
+                match kind {
+                    Kind::Isolated => match raw_usd {
+                        RawUsdState::Valid(raw_usd) => Ok(Leverage::Isolated { value, raw_usd }),
+                        RawUsdState::Absent => Err(serde::de::Error::missing_field("rawUsd")),
+                        RawUsdState::InvalidType => Err(serde::de::Error::custom(
+                            "invalid type for field `rawUsd`, expected a string",
+                        )),
+                        RawUsdState::Duplicate => Err(serde::de::Error::duplicate_field("rawUsd")),
+                    },
+                    Kind::Cross => Ok(Leverage::Cross { value }),
+                }
+            }
+        }
+        deserializer.deserialize_map(LeverageVisitor)
+    }
 }
 
 impl Default for Leverage {
@@ -1127,7 +1420,7 @@ pub struct ValidatorL1Vote {
 }
 
 // ============================================================
-// Non-Funding Ledger Updates (all 19 delta variants)
+// Non-Funding Ledger Updates (all 24 delta variants)
 // ============================================================
 
 /// Liquidated position entry inside `UserNonFundingLedgerDelta::Liquidation`.
@@ -1138,7 +1431,7 @@ pub struct LiquidatedPosition {
     pub szi: String,
 }
 
-/// All 19 non-funding ledger update delta variants.
+/// All 24 non-funding ledger update delta variants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UserNonFundingLedgerDelta {
@@ -1268,6 +1561,33 @@ pub enum UserNonFundingLedgerDelta {
     #[serde(rename_all = "camelCase")]
     VaultLeaderCommission {
         user: String,
+        usdc: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorDeposit {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hip3LiquidatorWithdraw {
+        dex: String,
+        amount: String,
+        token: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AccountActivationGas {
+        token: String,
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GossipPriorityGasAuction {
+        token: String,
+        amount: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReserveRequestWeight {
+        weight: u64,
         usdc: String,
     },
 }
@@ -1763,6 +2083,12 @@ pub struct PerpDex {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_to_funding_clamp: Option<Vec<(String, String)>>,
     pub asset_to_funding_interest_rate: Vec<(String, String)>,
+    /// Per-asset funding premium formula (`"s"` = impact spread, `"m"` = impact mid).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_to_funding_premium_formula: Option<Vec<(String, String)>>,
+    /// Per-asset external perp price bound (`None` = default bound).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_to_external_perp_px_bound: Option<Vec<(String, Option<String>)>>,
 }
 
 /// Response for `perpDexStatus`.
@@ -1923,7 +2249,7 @@ pub struct UserStarDexState {
     pub is_backstop_liquidator_deposit_allowed: bool,
 }
 
-/// Response for `userStarState`.
+/// Response for `userStarState` (server returns `null` for users restricted from trading HIP-3* assets).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UserStarStateResponse {

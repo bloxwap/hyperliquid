@@ -155,6 +155,18 @@ runTest({
         ],
       },
       { setFundingClamps: [["TEST0", "0.0003"]] },
+      {
+        setFundingPremiumFormulas: [
+          ["TEST0", "s"],
+          ["TEST1", "m"],
+        ],
+      },
+      {
+        setExternalPerpPxBounds: [
+          ["TEST0", "0.05"],
+          ["TEST1", null],
+        ],
+      },
       { setDeployerFees: [["TEST0", { scale: "1", growthMode: false }]] },
       { setOpenInterestCaps: [["TEST0", null]] },
       { setMarginModes: [["TEST0", "normal"]] },
@@ -178,6 +190,7 @@ runTest({
           feeRecipient: "0x0000000000000000000000000000000000000000",
         },
       },
+      { setFeeTrialsDisabled: { dex: "test", disabled: true } },
       { setOpenInterestCaps: [["TEST0", 1]] },
       {
         setSubDeployers: {
@@ -231,9 +244,11 @@ runTest({
     schemaCoverage(paramsSchema, params, [
       // Star signing/request variants have dedicated offline coverage; avoid live mutations.
       "#/anyOf/0/properties/registerAsset2/properties/schema/anyOf/0/properties/isStar/present",
+      "#/anyOf/0/properties/registerAsset2/properties/schema/anyOf/0/properties/starSchema/present",
       "#/anyOf/1/properties/registerAsset/properties/schema/anyOf/0/properties/isStar/present",
-      "#/anyOf/12/properties/setSubDeployers/properties/subDeployers/items/properties/variant/anyOf/1",
-      "#/anyOf/17",
+      "#/anyOf/1/properties/registerAsset/properties/schema/anyOf/0/properties/starSchema/present",
+      "#/anyOf/15/properties/setSubDeployers/properties/subDeployers/items/properties/variant/anyOf/1",
+      "#/anyOf/20",
     ]);
   },
 });

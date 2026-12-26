@@ -2167,4 +2167,135 @@ async fn fuzz_regressions_relay_metrics_book_node_and_routing_boundaries() {
         }],
     );
     assert!(matches!(wrong_coin, Err(HyperliquidError::Validation(_))));
+
+    // 5. apply_l2_diff enforces MAX_SAFE_INT, depth <= 20, duplicate updates, and zero size/px.
+    let mut over_max_time = sample_diff(1u64 << 53);
+    over_max_time.r = [vec![], vec![]];
+    over_max_time.l = [vec![], vec![]];
+    assert_eq!(
+        apply_l2_diff(&base, &over_max_time)
+            .unwrap_err()
+            .to_string(),
+        "validation error: Invalid book"
+    );
+
+    // Duplicate removal index and duplicate update price on the same side.
+    let dup_diff = L2Diff {
+        c: "BTC".to_owned(),
+        t: 1500,
+        s: None,
+        r: [vec![2, 2], vec![]],
+        l: [
+            vec![
+                L2LevelUpdate {
+                    p: "99".to_owned(),
+                    s: "1.1".to_owned(),
+                },
+                L2LevelUpdate {
+                    p: "99.0".to_owned(),
+                    s: "3.3".to_owned(),
+                },
+            ],
+            vec![],
+        ],
+    };
+    let merged = apply_l2_diff(&base, &dup_diff).unwrap();
+    assert_eq!(merged.levels[0].len(), 2);
+    assert_eq!(merged.levels[0][1].px, "99.0");
+    assert_eq!(merged.levels[0][1].sz, "3.3");
+
+    // 6. Zero-buffering Leverage Deserialize edge cases (both info and subscription types).
+    use hyperliquid::api::info::Leverage as InfoLeverage;
+    use hyperliquid::api::subscription::Leverage as SubLeverage;
+
+    // Order-independent fields + unknown extra fields ignored.
+    let iso_info: InfoLeverage = serde_json::from_str(
+        r#"{"rawUsd":"-50.25","extra":{"ignored":true},"value":10,"type":"isolated"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        iso_info,
+        InfoLeverage::Isolated {
+            value: 10,
+            raw_usd: "-50.25".to_owned()
+        }
+    );
+    // Missing rawUsd: errors on info::Leverage, defaults to "" on subscription::Leverage.
+    assert!(serde_json::from_str::<InfoLeverage>(r#"{"type":"isolated","value":5}"#).is_err());
+    let iso_sub: SubLeverage =
+        serde_json::from_str(r#"{"type":"isolated","value":5}"#).unwrap();
+    assert_eq!(
+        iso_sub,
+        SubLeverage::Isolated {
+            value: 5,
+            raw_usd: String::new()
+        }
+    );
+    // Cross ignores extra rawUsd field regardless of field order, type, or duplication.
+    for cross_json in [
+        r#"{"type":"cross","value":20,"rawUsd":123}"#,
+        r#"{"type":"cross","rawUsd":"1","rawUsd":"2","value":20}"#,
+        r#"{"rawUsd":123,"value":20,"type":"cross"}"#,
+        r#"{"rawUsd":null,"value":20,"type":"cross"}"#,
+        r#"{"rawUsd":{"nested":[1,true]},"value":20,"type":"cross"}"#,
+        r#"{"rawUsd":"1","rawUsd":"2","value":20,"type":"cross"}"#,
+        r#"{"rawUsd":123,"rawUsd":"2","value":20,"type":"cross"}"#,
+        r#"{"rawUsd":"1","type":"cross","rawUsd":456,"value":20}"#,
+    ] {
+        let info_cross: InfoLeverage = serde_json::from_str(cross_json).unwrap();
+        assert_eq!(info_cross, InfoLeverage::Cross { value: 20 }, "{cross_json}");
+        let sub_cross: SubLeverage = serde_json::from_str(cross_json).unwrap();
+        assert_eq!(sub_cross, SubLeverage::Cross { value: 20 }, "{cross_json}");
+    }
+    // Same field-order independence through `serde_json::from_value`.
+    assert_eq!(
+        serde_json::from_value::<InfoLeverage>(json!({"rawUsd": 123, "value": 20, "type": "cross"}))
+            .unwrap(),
+        InfoLeverage::Cross { value: 20 }
+    );
+    assert_eq!(
+        serde_json::from_value::<SubLeverage>(json!({"rawUsd": [1, 2], "value": 20, "type": "cross"}))
+            .unwrap(),
+        SubLeverage::Cross { value: 20 }
+    );
+
+    // Isolated validates rawUsd type and rejects duplicates regardless of field order.
+    for bad_iso in [
+        r#"{"rawUsd":123,"value":5,"type":"isolated"}"#,
+        r#"{"type":"isolated","rawUsd":123,"value":5}"#,
+        r#"{"rawUsd":null,"value":5,"type":"isolated"}"#,
+        r#"{"rawUsd":"1","rawUsd":"2","value":5,"type":"isolated"}"#,
+        r#"{"rawUsd":"1","rawUsd":123,"value":5,"type":"isolated"}"#,
+        r#"{"rawUsd":"1","type":"isolated","rawUsd":"2","value":5}"#,
+        r#"{"type":"isolated","rawUsd":"1","rawUsd":"2","value":5}"#,
+        r#"{"rawUsd":123,"type":"isolated","rawUsd":"2","value":5}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<InfoLeverage>(bad_iso).is_err(),
+            "info::Leverage should reject {bad_iso}"
+        );
+        assert!(
+            serde_json::from_str::<SubLeverage>(bad_iso).is_err(),
+            "subscription::Leverage should reject {bad_iso}"
+        );
+    }
+
+    // Valid isolated with rawUsd before type succeeds on both info and subscription Leverage.
+    let iso_sub_before: SubLeverage =
+        serde_json::from_str(r#"{"rawUsd":"-50.25","value":10,"type":"isolated"}"#).unwrap();
+    assert_eq!(
+        iso_sub_before,
+        SubLeverage::Isolated {
+            value: 10,
+            raw_usd: "-50.25".to_owned()
+        }
+    );
+
+    // Unknown type and duplicate value/type still error.
+    assert!(serde_json::from_str::<SubLeverage>(r#"{"type":"unknown","value":5}"#).is_err());
+    assert!(serde_json::from_str::<InfoLeverage>(r#"{"type":"cross","value":5,"value":6}"#).is_err());
+    assert!(
+        serde_json::from_str::<InfoLeverage>(r#"{"type":"cross","type":"cross","value":5}"#)
+            .is_err()
+    );
 }

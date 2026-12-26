@@ -1,3 +1,5 @@
+import { expect, test } from "bun:test";
+import Ajv from "ajv";
 import {
   userNonFundingLedgerUpdates,
   type UserNonFundingLedgerUpdatesParameters,
@@ -34,7 +36,14 @@ runTest({
     const data = await Promise.all(params.map((p) => client.userNonFundingLedgerUpdates(p)));
 
     schemaCoverage(paramsSchema, params);
-    schemaCoverage(responseSchema, data, ["#/items/properties/delta/anyOf/3/properties/leverageType/enum/0"]);
+    schemaCoverage(responseSchema, data, [
+      "#/items/properties/delta/anyOf/3/properties/leverageType/enum/0",
+      "#/items/properties/delta/anyOf/19",
+      "#/items/properties/delta/anyOf/20",
+      "#/items/properties/delta/anyOf/21",
+      "#/items/properties/delta/anyOf/22",
+      "#/items/properties/delta/anyOf/23",
+    ]);
   },
 });
 
@@ -51,4 +60,26 @@ runOfflineMethodTests({
     { params: { user: "0x0000000000000000000000000000000000000001", startTime: 1000, endTime: 2000 } },
   ],
   invalidParams: [{ user: "0x123" }, { user: "0x0000000000000000000000000000000000000001", startTime: -1 }],
+});
+
+test("offline schema validates newly added ledger delta variants and rejects malformed deltas", () => {
+  const sourceFile = new URL("../../../src/api/info/_methods/userNonFundingLedgerUpdates.ts", import.meta.url).pathname;
+  const validate = new Ajv({ strict: false }).compile(
+    typeToJsonSchema(sourceFile, "UserNonFundingLedgerUpdatesResponse"),
+  );
+  const hash = "0x0000000000000000000000000000000000000000000000000000000000000001";
+  const samples = [
+    { time: 1700000000000, hash, delta: { type: "hip3LiquidatorDeposit", dex: "xyz", amount: "100.5", token: "USDC" } },
+    { time: 1700000000001, hash, delta: { type: "hip3LiquidatorWithdraw", dex: "xyz", amount: "50", token: "USDC" } },
+    { time: 1700000000002, hash, delta: { type: "accountActivationGas", token: "USDC", amount: "1" } },
+    { time: 1700000000003, hash, delta: { type: "gossipPriorityGasAuction", token: "HYPE", amount: "0.25" } },
+    { time: 1700000000004, hash, delta: { type: "reserveRequestWeight", weight: 1000, usdc: "0.5" } },
+  ];
+  expect(validate(samples), JSON.stringify(validate.errors)).toBe(true);
+  expect(
+    validate([{ time: 1700000000005, hash, delta: { type: "reserveRequestWeight", weight: "1000", usdc: "0.5" } }]),
+  ).toBe(false);
+  expect(
+    validate([{ time: 1700000000006, hash, delta: { type: "hip3LiquidatorDeposit", amount: "100", token: "USDC" } }]),
+  ).toBe(false);
 });

@@ -2,6 +2,49 @@
 
 All notable changes to `bloxwap-hyperliquid` (Rust SDK) are documented in this file.
 
+## 0.16.0 - 2026-12-26
+
+Hyperliquid API parity update and targeted hot-path optimizations across WebSocket dispatch, serde deserialization,
+order book diffs, and `float_to_wire`.
+
+### Added
+
+- **HIP-3 `perpDeploy` deployer actions**:
+  - Added `PerpDeployAction::SetFeeTrialsDisabled`, `SetFundingPremiumFormulas`, and `SetExternalPerpPxBounds` (with
+    `PerpFundingPremiumFormula`), verified bit-for-bit against the TypeScript L1 action hash.
+  - Added optional `star_schema: Option<Option<Hip3StarSchemaInput>>` on `PerpDeploySchema` (`registerAsset` /
+    `registerAsset2`).
+  - Added `PerpDeployStarOperation::BlockPortfolioMargin` (for `PerpDeployAction::Star`) and
+    `Hip3StarSubDeployerVariant::BlockPortfolioMargin` (for `setSubDeployers` permissions).
+- **`perpDexs` info response**: Added `asset_to_funding_premium_formula` and `asset_to_external_perp_px_bound` on
+  `PerpDex`, and verified `PerpDexSubDeployerFunction::Hip3Star { hip3_star: String }` deserialization for
+  `"blockPortfolioMargin"`.
+- **`userNonFundingLedgerUpdates` delta types** (info & subscription): Added `Hip3LiquidatorDeposit`,
+  `Hip3LiquidatorWithdraw`, `AccountActivationGas`, `GossipPriorityGasAuction`, and `ReserveRequestWeight` to both
+  `UserNonFundingLedgerDelta` and `LedgerDelta`.
+
+### Changed
+
+- **`user_star_state` info response**: `InfoClient::user_star_state` and `user_star_state_with_options` now return
+  `Result<Option<UserStarStateResponse>>` to handle `null` responses for users restricted from trading HIP-3* assets.
+
+### Performance
+
+- **Single-pass WebSocket compact-envelope dispatch**: Added a SWAR-accelerated RFC 8259 validator + simultaneous
+  routing-key extractor in `EventDispatcher::dispatch_raw_text` with single read-lock acquisition, eliminating
+  redundant `RawEnvelope` parses and repeated route-key scans on compact frames (20.6%–43.9% faster across `l2Book`,
+  `clearinghouseState`, `spotState`, `webData3`, `user_dispatch_15_users`, and `ws_mixed_firehose_200_subs`).
+- **Zero-buffering `Leverage` deserialization & pre-sized `L2Book` levels**: Replaced `#[serde(tag = "type")]`
+  content buffering on `Leverage` (info & subscription) with direct `MapAccess` visitors and pre-allocated 20-level
+  side vectors on non-empty L2 snapshots.
+- **Allocation-free `core::book::apply_l2_diff` & single-pass `units()`**: Replaced per-diff `HashSet`/`HashMap`
+  allocations with stack bitmasks + sorted `Vec` updates and validated invariants directly without re-parsing prices
+  (`core/book_apply_l2_diff`: 17.38 µs → 9.51 µs, -45.2%).
+- **`float_to_wire` Clinger integer-scaled fast path**: Direct stack-buffer formatting for `|x| < 1e7` avoiding
+  `format!("{x:.9}")` and `str::parse::<f64>()` (`utils/float_to_wire`: 371.1 ns → 75.3 ns, -79.7%).
+
+Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.2...v0.16.0
+
 ## 0.15.2 - 2026-12-24
 
 No breaking changes. Fuzz-discovered panic/DoS hardening, dependency & feature trimming, and reliability improvements

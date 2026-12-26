@@ -822,3 +822,40 @@ describe("plain-decimal fast path", () => {
     }
   });
 });
+
+describe("floatToWire Clinger integer-scaled fast path", () => {
+  test("covers signed integer-carry, zero-underflow, fractional, boundary, and tie fallback branches", () => {
+    // Non-integer doubles rounding cleanly to exact integers (`frac === 0`) for both signs.
+    assertEquals(floatToWire(1.0000000000000002), "1");
+    assertEquals(floatToWire(-1.0000000000000002), "-1");
+    assertEquals(floatToWire(9999999.99999999), "9999999.99999999");
+    assertEquals(floatToWire(-9999999.99999999), "-9999999.99999999");
+    // Tiny values passing the 1e-12 guard collapse to "0" (including negatives).
+    assertEquals(floatToWire(1e-13), "0");
+    assertEquals(floatToWire(-1e-13), "0");
+    assertEquals(floatToWire(9.99999999999999e-13), "0");
+    assertEquals(floatToWire(-9.99999999999999e-13), "0");
+    // 1e-12 threshold rejected on both signs.
+    assertThrows(() => floatToWire(1e-12), FormatError);
+    assertThrows(() => floatToWire(-1e-12), FormatError);
+    assertThrows(() => floatToWire(2e-12), FormatError);
+    assertThrows(() => floatToWire(-2e-12), FormatError);
+    // Clean fractional values across 1e-8..1e7 and both signs.
+    assertEquals(floatToWire(1e-8), "0.00000001");
+    assertEquals(floatToWire(-1e-8), "-0.00000001");
+    assertEquals(floatToWire(0.30000000000000004), "0.3");
+    assertEquals(floatToWire(-0.30000000000000004), "-0.3");
+    // Exact 8-decimal ties fall back cleanly past the < 0.25 guard.
+    assertThrows(() => floatToWire(1 / 512), FormatError);
+    assertThrows(() => floatToWire(-1 / 512), FormatError);
+    assertThrows(() => floatToWire(9999999.999999998), FormatError);
+    // Carry-across-decimal-point cases on the toFixed(9) path (both intZeros === 0 and > 0, and carry out front).
+    assertThrows(() => floatToWire(10000000.999999998), FormatError);
+    assertThrows(() => floatToWire(19999999.999999996), FormatError);
+    assertThrows(() => floatToWire(9999999.999999996), FormatError);
+    assertThrows(() => floatToWire(-9999999.999999996), FormatError);
+    // Boundary at |x| >= 1e7 uses the toFixed(9) path cleanly.
+    assertEquals(floatToWire(1e7 + 0.125), "10000000.125");
+    assertEquals(floatToWire(-(1e7 + 0.125)), "-10000000.125");
+  });
+});

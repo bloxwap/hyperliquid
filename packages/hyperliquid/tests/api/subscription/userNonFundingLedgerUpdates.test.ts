@@ -1,3 +1,5 @@
+import { expect, test } from "bun:test";
+import Ajv from "ajv";
 import {
   type UserNonFundingLedgerUpdatesEvent,
   type UserNonFundingLedgerUpdatesParameters,
@@ -42,7 +44,35 @@ runTest({
       "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/10",
       "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/11",
       "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/14",
+      "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/19",
+      "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/20",
+      "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/21",
+      "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/22",
+      "#/properties/nonFundingLedgerUpdates/items/properties/delta/anyOf/23",
       "#/properties/isSnapshot/missing",
     ]);
   },
+});
+
+test("offline subscription event schema validates all newly added ledger delta variants", () => {
+  const sourceFile = new URL("../../../src/api/subscription/_methods/userNonFundingLedgerUpdates.ts", import.meta.url)
+    .pathname;
+  const validate = new Ajv({ strict: false }).compile(typeToJsonSchema(sourceFile, "UserNonFundingLedgerUpdatesEvent"));
+  const hash = "0x0000000000000000000000000000000000000000000000000000000000000001";
+  const event: UserNonFundingLedgerUpdatesEvent = {
+    isSnapshot: true,
+    user: "0x0000000000000000000000000000000000000001",
+    nonFundingLedgerUpdates: [
+      {
+        time: 1700000000000,
+        hash,
+        delta: { type: "hip3LiquidatorDeposit", dex: "xyz", amount: "100.5", token: "USDC" },
+      },
+      { time: 1700000000001, hash, delta: { type: "hip3LiquidatorWithdraw", dex: "xyz", amount: "50", token: "USDC" } },
+      { time: 1700000000002, hash, delta: { type: "accountActivationGas", token: "USDC", amount: "1" } },
+      { time: 1700000000003, hash, delta: { type: "gossipPriorityGasAuction", token: "HYPE", amount: "0.25" } },
+      { time: 1700000000004, hash, delta: { type: "reserveRequestWeight", weight: 1000, usdc: "0.5" } },
+    ],
+  };
+  expect(validate(event), JSON.stringify(validate.errors)).toBe(true);
 });

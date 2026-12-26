@@ -23,11 +23,47 @@ const registration = {
   dex: "test",
   schema: { fullName: "Test", collateralToken: 0, oracleUpdater: null, isStar: true },
 };
+const registrationWithStarSchema = {
+  maxGas: null,
+  assetRequest: { coin: "test:BTC", szDecimals: 3, oraclePx: "100", marginTableId: 1, marginMode: "normal" },
+  dex: "test",
+  schema: {
+    fullName: "Test",
+    collateralToken: 0,
+    oracleUpdater: null,
+    starSchema: { blockPortfolioMargin: true },
+  },
+};
+const registrationWithNullStarSchema = {
+  maxGas: null,
+  assetRequest: { coin: "test:BTC", szDecimals: 3, oraclePx: "100", marginTableId: 1, marginMode: "normal" },
+  dex: "test",
+  schema: {
+    fullName: "Test",
+    collateralToken: 0,
+    oracleUpdater: null,
+    starSchema: null,
+  },
+};
 const operations = [
   { registerAsset2: registration },
+  { registerAsset2: registrationWithStarSchema },
+  { registerAsset2: registrationWithNullStarSchema },
   {
     registerAsset: {
       ...registration,
+      assetRequest: { coin: "test:BTC", szDecimals: 3, oraclePx: "100", marginTableId: 1, onlyIsolated: false },
+    },
+  },
+  {
+    registerAsset: {
+      ...registrationWithStarSchema,
+      assetRequest: { coin: "test:BTC", szDecimals: 3, oraclePx: "100", marginTableId: 1, onlyIsolated: false },
+    },
+  },
+  {
+    registerAsset: {
+      ...registrationWithNullStarSchema,
       assetRequest: { coin: "test:BTC", szDecimals: 3, oraclePx: "100", marginTableId: 1, onlyIsolated: false },
     },
   },
@@ -44,12 +80,25 @@ const operations = [
       },
     },
   },
+  {
+    star: {
+      dex: "test",
+      operation: { blockPortfolioMargin: true },
+    },
+  },
+  {
+    star: {
+      dex: "test",
+      operation: { blockPortfolioMargin: false },
+    },
+  },
   ...proxies.map((proxy) => ({ star: { dex: "test", operation: { proxy: [address, proxy] } } })),
   {
     setSubDeployers: {
       dex: "test",
       subDeployers: [
         { variant: { hip3Star: "modifyApproval" }, user: address, allowed: true },
+        { variant: { hip3Star: "blockPortfolioMargin" }, user: address, allowed: true },
         { variant: "setOracle", user: address, allowed: false },
       ],
     },
@@ -100,6 +149,23 @@ test("nested addresses normalize and cancel/order restrictions reject before sig
         star: { dex: "test", operation: { proxy: [address, proxy] } },
       } as never),
     ).toThrow();
+  }
+  for (const invalid of [
+    { star: { dex: "test", operation: { blockPortfolioMargin: "yes" } } },
+    {
+      setSubDeployers: {
+        dex: "test",
+        subDeployers: [{ variant: { hip3Star: "unknown" }, user: address, allowed: true }],
+      },
+    },
+    {
+      registerAsset2: {
+        ...registration,
+        schema: { ...registration.schema, starSchema: { blockPortfolioMargin: "yes" } },
+      },
+    },
+  ]) {
+    expect(() => perpDeploy(singleWalletConfig(transport), invalid as never)).toThrow();
   }
   expect(calls).toHaveLength(1);
 });

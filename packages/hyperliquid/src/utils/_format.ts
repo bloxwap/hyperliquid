@@ -284,7 +284,32 @@ export function floatToWire(x: number): string {
     return x === 0 ? "0" : String(x);
   }
 
-  // Fast path: for |x| < 1e21, native `toFixed` renders the EXACT stored double (V8/JSC exact-mode
+  // Fast path 1 (Clinger integer-scaled path): for |x| < 1e7, 1e8 is exact in IEEE-754 f64 and
+  // |x * 1e8| < 1e15 < 2^50 (0.5 ULP <= 0.0625). When |scaled - round(scaled)| < 0.25,
+  // |exact(x * 10^8) - r| < 0.3125 < 0.5, proving `r` is the unique exact 8-decimal rounding
+  // with no tie ambiguity; by Clinger's theorem `r / 1e8` equals `Number(wire)` bit-for-bit,
+  // skipping both `toFixed(9)` dtoa and `Number(wire)` strtod.
+  const absX = Math.abs(x);
+  if (absX >= 1e-12 && absX < 1e7) {
+    const scaled = x * 1e8;
+    const r = Math.round(scaled);
+    if (Math.abs(scaled - r) < 0.25) {
+      if (Math.abs(r / 1e8 - x) >= 1e-12) {
+        throw new FormatError(`floatToWire causes rounding: ${x}`);
+      }
+      const neg = r < 0;
+      const absR = neg ? -r : r;
+      const whole = Math.floor(absR / 1e8);
+      const frac = absR - whole * 1e8;
+      if (frac === 0) return neg ? `-${whole}` : `${whole}`;
+      const f = String(1e8 + frac);
+      let end = 9;
+      while (f.charCodeAt(end - 1) === 48 /* "0" */) end--;
+      return `${neg ? "-" : ""}${whole}.${f.slice(1, end)}`;
+    }
+  }
+
+  // Fast path 2: for |x| < 1e21, native `toFixed` renders the EXACT stored double (V8/JSC exact-mode
   // dtoa — `1e18 + 128` comes out as "1000000000000000128.000000000"), byte-identical to CPython's
   // fixed-point render on every input EXCEPT an exact 8-decimal tie, where it rounds half-up while
   // Python rounds half-even (repro: -233095212199.9004 → toFixed gives …063, Python gives …062).
@@ -299,7 +324,7 @@ export function floatToWire(x: number): string {
   // to `String()` (exponent form) there. This path never exceeds 28 significant digits (≤ 20
   // integer digits + 8 decimals below 1e20; doubles in [1e20, 1e21) are integers), so the
   // context-28 normalize below can only strip here.
-  if (Math.abs(x) < 1e21) {
+  if (absX < 1e21) {
     const round9 = x.toFixed(9);
     const lastDigit = round9.charCodeAt(round9.length - 1);
     if (lastDigit !== 53 /* "5" */) {

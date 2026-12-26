@@ -297,6 +297,67 @@ pub fn format_size_f64(size: f64, sz_decimals: u32) -> Result<String> {
     format_size(&s, sz_decimals)
 }
 
+/// Formats a non-zero signed 8-decimal scaled integer (`abs <= 1e15`) directly into a stack
+/// ASCII buffer, stripping trailing fractional zeros and any bare decimal point.
+#[inline]
+fn format_scaled_8(ri: i64) -> String {
+    let neg = ri < 0;
+    let abs = ri.unsigned_abs();
+    let whole = abs / 100_000_000;
+    let mut frac = (abs % 100_000_000) as u32;
+
+    // Max output: '-' (1) + 8 integer digits + '.' (1) + 8 fractional digits = 18 bytes.
+    let mut buf = [0u8; 24];
+    let mut pos = 0usize;
+
+    if neg {
+        buf[pos] = b'-';
+        pos += 1;
+    }
+
+    // Write integer digits in reverse into a small stack scratch, then copy forward.
+    if whole == 0 {
+        buf[pos] = b'0';
+        pos += 1;
+    } else {
+        let mut tmp = [0u8; 16];
+        let mut t = 0usize;
+        let mut w = whole;
+        while w > 0 {
+            tmp[t] = b'0' + (w % 10) as u8;
+            w /= 10;
+            t += 1;
+        }
+        while t > 0 {
+            t -= 1;
+            buf[pos] = tmp[t];
+            pos += 1;
+        }
+    }
+
+    if frac != 0 {
+        buf[pos] = b'.';
+        pos += 1;
+        let mut frac_buf = [b'0'; 8];
+        let mut end = 8usize;
+        for idx in (0..8).rev() {
+            let d = (frac % 10) as u8;
+            frac /= 10;
+            frac_buf[idx] = b'0' + d;
+        }
+        while end > 0 && frac_buf[end - 1] == b'0' {
+            end -= 1;
+        }
+        buf[pos..pos + end].copy_from_slice(&frac_buf[..end]);
+        pos += end;
+    }
+
+    // SAFETY: `buf[..pos]` contains exclusively ASCII '-', '.', and '0'..='9'.
+    std::str::from_utf8(&buf[..pos])
+        .expect("ASCII digits")
+        .to_owned()
+}
+
 /// Convert a float to its wire string, byte-for-byte mirroring `@bloxwap/hyperliquid`'s
 /// `floatToWire` and the Python SDK's `float_to_wire`:
 /// - Rejects non-finite values with `HyperliquidError::Format`
@@ -314,17 +375,40 @@ pub fn float_to_wire(x: f64) -> Result<String> {
     }
 
     // Fast path 1: safe integers (|x| <= 2^53 - 1 < 1e16) are exact with zero fraction and <= 16 sig figs.
-    if x.abs() <= MAX_SAFE_INTEGER && x.fract() == 0.0 {
+    let ax = x.abs();
+    if ax <= MAX_SAFE_INTEGER && x.fract() == 0.0 {
         if x == 0.0 {
             return Ok("0".to_owned());
         }
         return Ok((x as i64).to_string());
     }
 
-    // Fast path 2: for |x| < 1e21, exact-mode fixed-point formatting to 9 decimals detects every
+    // Fast path 2 (Clinger integer-scaled path): for |x| < 1e7, 1e8 is exact in f64 and
+    // |x * 1e8| < 1e15 < 2^50 (so 0.5 ULP <= 0.0625). When |scaled - round(scaled)| < 0.25,
+    // |exact(x * 10^8) - r| < 0.3125 < 0.5, proving `r` is the unique exact 8-decimal rounding
+    // with zero tie ambiguity. By Clinger's theorem (both `r` and `1e8` are exact in f64),
+    // `r / 1e8` is bit-for-bit identical to `wire.parse::<f64>()`, avoiding both dtoa and strtod.
+    if ax < 1e7 {
+        const SCALE_F64: f64 = 1e8;
+        let scaled = x * SCALE_F64;
+        let r = scaled.round();
+        if (scaled - r).abs() < 0.25 {
+            if ((r / SCALE_F64) - x).abs() >= 1e-12 {
+                return Err(HyperliquidError::format(format!(
+                    "floatToWire causes rounding: {x}"
+                )));
+            }
+            if r == 0.0 {
+                return Ok("0".to_owned());
+            }
+            return Ok(format_scaled_8(r as i64));
+        }
+    }
+
+    // Fast path 3: for |x| < 1e21, exact-mode fixed-point formatting to 9 decimals detects every
     // potential 8-decimal tie (digit 9 == '5') with zero false negatives. Non-ties resolve in a
     // single slice/carry pass without big-integer expansion and stay within 28 significant digits.
-    if x.abs() < 1e21 {
+    if ax < 1e21 {
         let round9 = format!("{x:.9}");
         let bytes = round9.as_bytes();
         let len = bytes.len();
