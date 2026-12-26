@@ -2350,3 +2350,68 @@ fn symbol_converter_outcome_market_ticks_and_rounding() {
         }
     }
 }
+
+#[test]
+fn float_to_wire_clinger_fast_path_matches_exact_across_boundaries() {
+    let cases: &[f64] = &[
+        0.0,
+        -0.0,
+        1e-13,
+        -1e-13,
+        9.99999999999999e-13,
+        -9.99999999999999e-13,
+        1e-12,
+        -1e-12,
+        2e-12,
+        -2e-12,
+        1e-8,
+        -1e-8,
+        0.30000000000000004,
+        -0.30000000000000004,
+        1.0000000000000002,
+        -1.0000000000000002,
+        1.0 / 512.0,
+        -1.0 / 512.0,
+        0.000000005,
+        -0.000000005,
+        0.000000015,
+        -0.000000015,
+        9_999_999.99999999,
+        -9_999_999.99999999,
+        9_999_999.999999998,
+        -9_999_999.999999998,
+        1e7 + 0.125,
+        -(1e7 + 0.125),
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+    ];
+    for &x in cases {
+        assert_eq!(
+            outcome_key(float_to_wire(x)),
+            outcome_key(float_to_wire_exact(x)),
+            "mismatch for {x:?}"
+        );
+    }
+
+    // Sweep 10,000 deterministic wire-clean and near-boundary values in (-1e7, 1e7).
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in 0..10_000u64 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let mag = 10f64.powi(((i % 15) as i32) - 8);
+        let sign = if (state & 1) == 0 { 1.0 } else { -1.0 };
+        let frac = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+        let x = sign * (1.0 + frac * 8.999) * mag;
+        assert_eq!(
+            outcome_key(float_to_wire(x)),
+            outcome_key(float_to_wire_exact(x)),
+            "fuzz mismatch for {x:?}"
+        );
+        // Also test values snapped to 8 decimals (guaranteed to hit the Clinger path).
+        let snapped = (x * 1e8).round() / 1e8;
+        assert_eq!(
+            outcome_key(float_to_wire(snapped)),
+            outcome_key(float_to_wire_exact(snapped)),
+            "snapped mismatch for {snapped:?}"
+        );
+    }
+}

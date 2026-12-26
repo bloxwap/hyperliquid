@@ -7,7 +7,7 @@ use crate::api::info::{L2BookResponse, L2Level as InfoL2Level};
 use crate::api::subscription::{L2Diff, L2Level as SubL2Level, L2Snapshot};
 use crate::errors::{HyperliquidError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Fixed-point scale factor (`10^8` — HyperCore prices and sizes have at most 8 fractional digits).
 pub const SCALE: u128 = 100_000_000;
@@ -129,6 +129,18 @@ pub struct PendingLevel {
     pub size_delta: String,
 }
 
+const POW10: [u128; 9] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+];
+
 /// Parse an unsigned decimal string matching `/^\d{1,32}(\.\d{1,8})?$/` into exact
 /// 8-decimal fixed-point `u128` units (`value * 100_000_000`).
 pub fn units(value: &str) -> Result<u128> {
@@ -137,55 +149,45 @@ pub fn units(value: &str) -> Result<u128> {
         return Err(HyperliquidError::validation("Invalid book decimal"));
     }
 
-    let mut dot_pos: Option<usize> = None;
-    for (i, &b) in bytes.iter().enumerate() {
+    let mut acc: u128 = 0;
+    let mut whole_len = 0usize;
+    let mut frac_len = 0usize;
+    let mut seen_dot = false;
+
+    for &b in bytes {
         if b == b'.' {
-            if dot_pos.is_some() {
+            if seen_dot || whole_len == 0 {
                 return Err(HyperliquidError::validation("Invalid book decimal"));
             }
-            dot_pos = Some(i);
-        } else if !b.is_ascii_digit() {
+            seen_dot = true;
+        } else if b.is_ascii_digit() {
+            if seen_dot {
+                frac_len += 1;
+                if frac_len > 8 {
+                    return Err(HyperliquidError::validation("Invalid book decimal"));
+                }
+            } else {
+                whole_len += 1;
+                if whole_len > 32 {
+                    return Err(HyperliquidError::validation("Invalid book decimal"));
+                }
+            }
+            let d = (b - b'0') as u128;
+            acc = acc
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(d))
+                .ok_or_else(|| HyperliquidError::validation("Invalid book decimal"))?;
+        } else {
             return Err(HyperliquidError::validation("Invalid book decimal"));
         }
     }
 
-    let (whole, frac) = match dot_pos {
-        Some(pos) => (&value[..pos], &value[pos + 1..]),
-        None => (value, ""),
-    };
-
-    if whole.is_empty() || whole.len() > 32 {
-        return Err(HyperliquidError::validation("Invalid book decimal"));
-    }
-    if dot_pos.is_some() && (frac.is_empty() || frac.len() > 8) {
+    if whole_len == 0 || (seen_dot && frac_len == 0) {
         return Err(HyperliquidError::validation("Invalid book decimal"));
     }
 
-    let mut acc: u128 = 0;
-    for &b in whole.as_bytes() {
-        let d = (b - b'0') as u128;
-        acc = acc
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(d))
-            .ok_or_else(|| HyperliquidError::validation("Invalid book decimal"))?;
-    }
-
-    for &b in frac.as_bytes() {
-        let d = (b - b'0') as u128;
-        acc = acc
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(d))
-            .ok_or_else(|| HyperliquidError::validation("Invalid book decimal"))?;
-    }
-
-    let pad = 8 - frac.len();
-    for _ in 0..pad {
-        acc = acc
-            .checked_mul(10)
-            .ok_or_else(|| HyperliquidError::validation("Invalid book decimal"))?;
-    }
-
-    Ok(acc)
+    acc.checked_mul(POW10[8 - frac_len])
+        .ok_or_else(|| HyperliquidError::validation("Invalid book decimal"))
 }
 
 /// Format exact 8-decimal fixed-point `u128` units into a canonical decimal string
@@ -255,46 +257,129 @@ pub fn apply_l2_diff(book: &CoreBook, diff: &L2Diff) -> Result<CoreBook> {
         return Err(HyperliquidError::validation("Invalid book diff"));
     }
 
-    let build_side = |index: usize| -> Result<Vec<CoreLevel>> {
+    let build_side = |index: usize| -> Result<Vec<(u128, CoreLevel)>> {
         let old = &book.levels[index];
-        let mut removed = HashSet::with_capacity(diff.r[index].len());
+        let mut removed_mask: u64 = 0;
+        let mut removed_vec: Vec<bool> = Vec::new();
+        let use_mask = old.len() <= 64;
+        if !use_mask && !diff.r[index].is_empty() {
+            removed_vec.resize(old.len(), false);
+        }
+        let mut removed_count = 0usize;
         for &i in &diff.r[index] {
             if i >= old.len() {
                 return Err(HyperliquidError::validation("Missing previous level"));
             }
-            removed.insert(i);
-        }
-
-        let mut levels: HashMap<u128, CoreLevel> =
-            HashMap::with_capacity(old.len() + diff.l[index].len());
-        for (i, level) in old.iter().enumerate() {
-            if !removed.contains(&i) {
-                levels.insert(units(&level.px)?, level.clone());
+            if use_mask {
+                let bit = 1u64 << i;
+                if (removed_mask & bit) == 0 {
+                    removed_mask |= bit;
+                    removed_count += 1;
+                }
+            } else if !removed_vec[i] {
+                removed_vec[i] = true;
+                removed_count += 1;
             }
         }
-        for upd in &diff.l[index] {
-            levels.insert(
-                units(&upd.p)?,
-                CoreLevel {
-                    px: upd.p.clone(),
-                    sz: upd.s.clone(),
-                    n: None,
-                },
-            );
+
+        let mut entries: Vec<(u128, CoreLevel)> =
+            Vec::with_capacity(old.len() - removed_count + diff.l[index].len());
+        let mut prev_old_px: Option<u128> = None;
+        let mut old_strictly_ordered = true;
+        for (i, level) in old.iter().enumerate() {
+            let is_removed = if use_mask {
+                (removed_mask & (1u64 << i)) != 0
+            } else {
+                !removed_vec.is_empty() && removed_vec[i]
+            };
+            if is_removed {
+                continue;
+            }
+            let px = units(&level.px)?;
+            if let Some(prev) = prev_old_px {
+                if (index == 1 && px <= prev) || (index == 0 && px >= prev) {
+                    old_strictly_ordered = false;
+                }
+            }
+            prev_old_px = Some(px);
+            if old_strictly_ordered {
+                entries.push((px, level.clone()));
+            } else if let Some(slot) = entries.iter_mut().find(|(p, _)| *p == px) {
+                slot.1 = level.clone();
+            } else {
+                entries.push((px, level.clone()));
+            }
         }
 
-        let mut sorted: Vec<(u128, CoreLevel)> = levels.into_iter().collect();
-        if index == 1 {
-            sorted.sort_by_key(|(px, _)| *px);
-        } else {
-            sorted.sort_by(|(a, _), (b, _)| b.cmp(a));
+        for upd in &diff.l[index] {
+            let px = units(&upd.p)?;
+            let new_level = CoreLevel {
+                px: upd.p.clone(),
+                sz: upd.s.clone(),
+                n: None,
+            };
+            if let Some(slot) = entries.iter_mut().find(|(p, _)| *p == px) {
+                slot.1 = new_level;
+            } else {
+                entries.push((px, new_level));
+            }
         }
-        Ok(sorted.into_iter().map(|(_, level)| level).collect())
+
+        if index == 1 {
+            entries.sort_unstable_by_key(|(px, _)| *px);
+        } else {
+            entries.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
+        }
+        Ok(entries)
     };
 
-    let bids = build_side(0)?;
-    let asks = build_side(1)?;
-    snapshot(CoreBook {
+    let bids_entries = build_side(0)?;
+    let asks_entries = build_side(1)?;
+
+    // Validate all `snapshot()` invariants directly with the already-parsed `u128` prices.
+    if diff.t > MAX_SAFE_INT {
+        return Err(HyperliquidError::validation("Invalid book"));
+    }
+
+    let validate_side = |side: usize, entries: Vec<(u128, CoreLevel)>| -> Result<(Option<u128>, Vec<CoreLevel>)> {
+        if entries.len() > 20 {
+            return Err(HyperliquidError::validation("Unexpected depth"));
+        }
+        let mut previous: Option<u128> = None;
+        let top_px = entries.first().map(|(px, _)| *px);
+        let mut levels = Vec::with_capacity(entries.len());
+        for (px, level) in entries {
+            if let Some(n) = level.n {
+                if n < 1 {
+                    return Err(HyperliquidError::validation("Invalid order count"));
+                }
+            }
+            let sz = units(&level.sz)?;
+            if px == 0 || sz == 0 {
+                return Err(HyperliquidError::validation("Invalid book order"));
+            }
+            if let Some(prev) = previous {
+                let bad = if side == 1 { px <= prev } else { px >= prev };
+                if bad {
+                    return Err(HyperliquidError::validation("Invalid book order"));
+                }
+            }
+            previous = Some(px);
+            levels.push(level);
+        }
+        Ok((top_px, levels))
+    };
+
+    let (best_bid, bids) = validate_side(0, bids_entries)?;
+    let (best_ask, asks) = validate_side(1, asks_entries)?;
+
+    if let (Some(bid), Some(ask)) = (best_bid, best_ask) {
+        if bid >= ask {
+            return Err(HyperliquidError::validation("Crossed book"));
+        }
+    }
+
+    Ok(CoreBook {
         coin: book.coin.clone(),
         time: diff.t,
         levels: [bids, asks],
