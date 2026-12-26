@@ -290,14 +290,13 @@ export function floatToWire(x: number): string {
   // with no tie ambiguity; by Clinger's theorem `r / 1e8` equals `Number(wire)` bit-for-bit,
   // skipping both `toFixed(9)` dtoa and `Number(wire)` strtod.
   const absX = Math.abs(x);
-  if (absX < 1e7) {
+  if (absX >= 1e-12 && absX < 1e7) {
     const scaled = x * 1e8;
     const r = Math.round(scaled);
     if (Math.abs(scaled - r) < 0.25) {
       if (Math.abs(r / 1e8 - x) >= 1e-12) {
         throw new FormatError(`floatToWire causes rounding: ${x}`);
       }
-      if (r === 0) return "0";
       const neg = r < 0;
       const absR = neg ? -r : r;
       const whole = Math.floor(absR / 1e8);

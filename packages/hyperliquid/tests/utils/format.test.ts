@@ -849,6 +849,11 @@ describe("floatToWire Clinger integer-scaled fast path", () => {
     assertThrows(() => floatToWire(1 / 512), FormatError);
     assertThrows(() => floatToWire(-1 / 512), FormatError);
     assertThrows(() => floatToWire(9999999.999999998), FormatError);
+    // Carry-across-decimal-point cases on the toFixed(9) path (both intZeros === 0 and > 0, and carry out front).
+    assertThrows(() => floatToWire(10000000.999999998), FormatError);
+    assertThrows(() => floatToWire(19999999.999999996), FormatError);
+    assertThrows(() => floatToWire(9999999.999999996), FormatError);
+    assertThrows(() => floatToWire(-9999999.999999996), FormatError);
     // Boundary at |x| >= 1e7 uses the toFixed(9) path cleanly.
     assertEquals(floatToWire(1e7 + 0.125), "10000000.125");
     assertEquals(floatToWire(-(1e7 + 0.125)), "-10000000.125");

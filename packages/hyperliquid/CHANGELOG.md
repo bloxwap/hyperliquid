@@ -28,8 +28,8 @@ Hyperliquid API parity update and targeted `floatToWire` optimization.
 
 ### Performance
 
-- **`floatToWire` Clinger integer-scaled fast path**: Added an exact integer-scaled fast path for `|x| < 1e7` that
-  avoids `toFixed(9)` dtoa and `Number(wire)` strtod (`utils/float_to_wire`: 341.8 ns → 161.3 ns, -52.8%).
+- **`floatToWire` Clinger integer-scaled fast path**: Added an exact integer-scaled fast path for `1e-12 <= |x| < 1e7`
+  that avoids `toFixed(9)` dtoa and `Number(wire)` strtod (`utils/float_to_wire`: 341.8 ns → 142.1 ns, -58.4%).
 
 Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.2...v0.16.0
 
