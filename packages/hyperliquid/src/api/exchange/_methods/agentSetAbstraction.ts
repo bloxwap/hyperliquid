@@ -5,7 +5,7 @@ import * as v from "valibot";
 // API Schemas
 // ============================================================
 
-import { Hex, UnsignedInteger } from "../../_schemas.ts";
+import { SignatureSchema, UnsignedInteger } from "../../_schemas.ts";
 
 /**
  * Set user abstraction mode (method for agent wallet).
@@ -31,14 +31,7 @@ export const AgentSetAbstractionRequest = /* @__PURE__ */ (() => {
     /** Nonce (timestamp in ms) used to prevent replay attacks. */
     nonce: UnsignedInteger,
     /** ECDSA signature components. */
-    signature: v.object({
-      /** First 32-byte component. */
-      r: v.pipe(Hex, v.length(66)),
-      /** Second 32-byte component. */
-      s: v.pipe(Hex, v.length(66)),
-      /** Recovery identifier. */
-      v: v.picklist([27, 28]),
-    }),
+    signature: SignatureSchema,
     /** Expiration time of the action. */
     expiresAfter: v.optional(UnsignedInteger),
   });

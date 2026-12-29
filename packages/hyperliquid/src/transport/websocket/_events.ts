@@ -193,6 +193,13 @@ interface ChannelDispatch {
  * errors, unlike the DOM).
  */
 export class HyperliquidEventTarget {
+  /**
+   * Package-internal activity hook, called on every inbound frame before channel filtering or
+   * JSON parsing so the keep-alive watchdog can skip pings on active sockets without attaching
+   * a public `"message"` listener (which would force `MessageEvent` allocations on the hot path).
+   */
+  _onActivity: (() => void) | undefined = undefined;
+
   /** Direct per-channel dispatch table: channel name -> bare, primary, and compound listener slots. */
   private readonly _channels: Map<string, ChannelDispatch> = new Map();
 
@@ -576,6 +583,7 @@ export class HyperliquidEventTarget {
 
   /** Parses one raw inbound frame and dispatches it to the listeners that asked for it. */
   private _handleFrame(data: unknown): void {
+    this._onActivity?.();
     // A frame on a channel nobody listens to — the SDK's own consumers (`subscriptionResponse`,
     // `post`, `error`, `pong`) included, since they register here like any listener — would be
     // parsed only to be dropped below. Skip the parse when the channel can be read off the raw

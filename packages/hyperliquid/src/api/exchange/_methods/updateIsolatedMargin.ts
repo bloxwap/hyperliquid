@@ -5,7 +5,7 @@ import * as v from "valibot";
 // API Schemas
 // ============================================================
 
-import { Address, Hex, Integer, UnsignedInteger } from "../../_schemas.ts";
+import { Address, Integer, SignatureSchema, UnsignedInteger } from "../../_schemas.ts";
 
 /**
  * Add or remove margin from isolated position.
@@ -27,14 +27,7 @@ export const UpdateIsolatedMarginRequest = /* @__PURE__ */ (() => {
     /** Nonce (timestamp in ms) used to prevent replay attacks. */
     nonce: UnsignedInteger,
     /** ECDSA signature components. */
-    signature: v.object({
-      /** First 32-byte component. */
-      r: v.pipe(Hex, v.length(66)),
-      /** Second 32-byte component. */
-      s: v.pipe(Hex, v.length(66)),
-      /** Recovery identifier. */
-      v: v.picklist([27, 28]),
-    }),
+    signature: SignatureSchema,
     /** Vault address (for vault trading). */
     vaultAddress: v.optional(Address),
     /** Expiration time of the action. */
