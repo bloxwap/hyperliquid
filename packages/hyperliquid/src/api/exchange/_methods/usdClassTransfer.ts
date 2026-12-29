@@ -5,7 +5,7 @@ import * as v from "valibot";
 // API Schemas
 // ============================================================
 
-import { Hex, UnsignedDecimal, UnsignedInteger } from "../../_schemas.ts";
+import { Hex, SignatureSchema, UnsignedDecimal, UnsignedInteger } from "../../_schemas.ts";
 import type { UserSignedActionTypes } from "../../../signing/_userSignedShape.ts";
 
 /**
@@ -40,14 +40,7 @@ export const UsdClassTransferRequest = /* @__PURE__ */ (() => {
     /** Nonce (timestamp in ms) used to prevent replay attacks. */
     nonce: UnsignedInteger,
     /** ECDSA signature components. */
-    signature: v.object({
-      /** First 32-byte component. */
-      r: v.pipe(Hex, v.length(66)),
-      /** Second 32-byte component. */
-      s: v.pipe(Hex, v.length(66)),
-      /** Recovery identifier. */
-      v: v.picklist([27, 28]),
-    }),
+    signature: SignatureSchema,
   });
 })();
 export type UsdClassTransferRequest = v.InferOutput<typeof UsdClassTransferRequest>;

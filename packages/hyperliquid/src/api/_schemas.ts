@@ -495,3 +495,29 @@ export const Percent: PercentSchema = /* @__PURE__ */ (() => {
   );
 })();
 export type Percent = v.InferOutput<typeof Percent>;
+
+/** Schema type for {@linkcode SignatureSchema}. Named as an interface so declaration emit stays compact. */
+export interface SignatureObjectSchema
+  extends v.ObjectSchema<
+    {
+      /** First 32-byte component. */
+      readonly r: v.SchemaWithPipe<readonly [HexSchema, v.LengthAction<`0x${string}`, 66, undefined>]>;
+      /** Second 32-byte component. */
+      readonly s: v.SchemaWithPipe<readonly [HexSchema, v.LengthAction<`0x${string}`, 66, undefined>]>;
+      /** Recovery identifier. */
+      readonly v: v.PicklistSchema<readonly [27, 28], undefined>;
+    },
+    undefined
+  > {}
+
+/** ECDSA signature components (`r`, `s`, `v`). */
+export const SignatureSchema: SignatureObjectSchema = /* @__PURE__ */ (() => {
+  return v.object({
+    /** First 32-byte component. */
+    r: v.pipe(Hex, v.length(66)),
+    /** Second 32-byte component. */
+    s: v.pipe(Hex, v.length(66)),
+    /** Recovery identifier. */
+    v: v.picklist([27, 28]),
+  });
+})();

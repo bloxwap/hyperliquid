@@ -327,13 +327,15 @@ const transport = new WebSocketTransport({
 
 ### Keep-alive
 
-A ping/pong watchdog detects a half-open connection — one that looks open but no longer carries frames — and forces
-a [reconnect](#reconnection). Every `interval` it sends a ping; if no pong arrives within `timeout`, the connection
-is recycled.
+An activity-gated ping/pong watchdog detects a half-open connection — one that looks open but no longer carries
+frames — and forces a [reconnect](#reconnection). Any inbound frame resets the idle window so active sockets send zero
+redundant pings; once a socket stays silent for `interval`, a ping is sent, and if no pong (or other inbound frame)
+arrives within `timeout`, the connection is recycled.
 
-Defaults are `interval: 5_000` and `timeout: 3_000`, so a dead feed is detected in at most ~8 s. The server closes a
-connection that has been silent for ~60 s, so keep the interval well below that. Lower values detect a stale feed
-faster at the cost of more ping traffic; raise them on constrained networks.
+Defaults are `interval: 25_000` and `timeout: 5_000`, so a silent dead feed is detected in at most ~30 s while live
+streams spend zero ping quota. The server closes a connection that has been silent for ~60 s, so keep the interval well
+below that. Lower values detect a stale feed faster at the cost of more idle ping traffic; raise them on constrained
+networks.
 
 ```ts
 import { WebSocketTransport } from "@bloxwap/hyperliquid";

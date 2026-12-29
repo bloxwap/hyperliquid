@@ -95,7 +95,7 @@ test("keep-alive pings and request timeouts run on the injected WebSocket clock"
   await drain();
   socket.open();
 
-  clock.advance(5_000); // default keep-alive interval
+  clock.advance(25_000); // default keep-alive interval
   expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ method: "ping" });
 
   const signal = new AbortController().signal;

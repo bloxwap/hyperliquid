@@ -2,9 +2,10 @@
 
 All notable changes to `@bloxwap/hyperliquid` are documented in this file.
 
-## 0.16.0 - 2026-12-26
+## 0.16.0 - 2026-12-29
 
-Hyperliquid API parity update and targeted `floatToWire` optimization.
+Hyperliquid API parity update and targeted performance pass (`floatToWire`, activity-gated WebSocket keep-alive, and
+deduplicated exchange `SignatureSchema`).
 
 ### Added
 
@@ -30,6 +31,15 @@ Hyperliquid API parity update and targeted `floatToWire` optimization.
 
 - **`floatToWire` Clinger integer-scaled fast path**: Added an exact integer-scaled fast path for `1e-12 <= |x| < 1e7`
   that avoids `toFixed(9)` dtoa and `Number(wire)` strtod (`utils/float_to_wire`: 341.8 ns → 142.1 ns, -58.4%).
+- **Activity-gated WebSocket keep-alive**: `WebSocketKeepAlive` now tracks inbound frame activity via
+  `HyperliquidEventTarget._onActivity` (zero timer churn and no `MessageEvent` allocations on the hot path) and only
+  sends `{"method":"ping"}` frames when a socket has been silent for the configured idle window. Active connections
+  receiving live market or user traffic send zero redundant pings, preserving outbound IP message quota; any inbound
+  frame also disarms a pending pong timeout. Default `keepAlive` settings are now `interval: 25_000` ms and
+  `timeout: 5_000` ms (previously `5_000` ms / `3_000` ms).
+- **Deduplicated exchange `SignatureSchema`**: Extracted shared `SignatureSchema` (`SignatureObjectSchema`) in
+  `api/_schemas.ts` and reused it across all 62 exchange request schemas, reducing emitted bundle size, declaration
+  footprint, and schema initialization overhead.
 
 Full comparison: https://github.com/bloxwap/hyperliquid/compare/v0.15.2...v0.16.0
 

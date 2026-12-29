@@ -1,6 +1,7 @@
 /**
- * Keep-alive watchdog for the WebSocket connection: pings the server on an
- * interval and reconnects when a ping stays unanswered.
+ * Activity-gated keep-alive watchdog for the WebSocket connection: pings the
+ * server only after an idle interval with no inbound frames, and reconnects
+ * when a ping stays unanswered.
  *
  * @module
  */
@@ -13,22 +14,23 @@ import { resolveRuntime, type Runtime, type TimerHandle } from "../runtime.ts";
 /** Configuration options for the keep-alive watchdog. */
 export interface WebSocketKeepAliveOptions {
   /**
-   * Interval between pings in ms.
+   * Idle interval before sending a keep-alive ping, in ms.
    *
+   * Any inbound frame resets the idle window so active sockets send zero redundant pings.
    * The server closes a connection that has been silent for ~60 s, so pings must come more often than that.
    *
-   * Default: `5_000`
+   * Default: `25_000`
    */
   interval?: number;
   /**
-   * Time to wait for a pong before forcing a reconnect, in ms.
+   * Time to wait for a pong (or any inbound frame) before forcing a reconnect, in ms.
    *
-   * Default: `3_000`
+   * Default: `5_000`
    */
   timeout?: number;
 }
 
-/** Pings the server while the connection is open and reconnects when a ping stays unanswered. */
+/** Pings the server when an open connection stays idle and reconnects when a ping stays unanswered. */
 export class WebSocketKeepAlive {
   private readonly _socket: ReconnectingWebSocket;
   private readonly _interval: number;
@@ -36,15 +38,15 @@ export class WebSocketKeepAlive {
   /**
    * The per-IP outbound message budget pings are billed to, or `undefined` when unbudgeted.
    *
-   * Pings are not free: at the 5 s default each open socket spends 12 of the 2000 messages
-   * a minute allows, and that budget is shared by every connection from this host. They are
-   * charged rather than paced — delaying the watchdog is how a half-open socket goes
-   * unnoticed — so heavy ping traffic slows subscribes instead of itself.
+   * Pings are charged rather than paced — delaying the watchdog is how a half-open socket goes
+   * unnoticed — while activity-gating ensures sockets receiving live frames spend zero ping quota.
    */
   private readonly _quota: WebSocketQuota | undefined;
-  private _pingInterval: TimerHandle | undefined;
+  private _active = false;
+  private _lastActivityAt = 0;
+  private _idleTimer: TimerHandle | undefined;
   private _pongTimeout: TimerHandle | undefined;
-  /** Scheduler for the ping interval and pong deadline, resolved once at construction. */
+  /** Scheduler and monotonic clock for the idle check and pong deadline, resolved once at construction. */
   private readonly _runtime: Runtime;
 
   constructor(
@@ -56,8 +58,8 @@ export class WebSocketKeepAlive {
   ) {
     this._runtime = resolveRuntime(runtime);
     this._socket = socket;
-    this._interval = options?.interval ?? 5_000;
-    this._timeout = options?.timeout ?? 3_000;
+    this._interval = options?.interval ?? 25_000;
+    this._timeout = options?.timeout ?? 5_000;
     if (
       !Number.isFinite(this._interval) ||
       this._interval <= 0 ||
@@ -72,25 +74,50 @@ export class WebSocketKeepAlive {
     }
     this._quota = quota;
 
-    hlEvents.addEventListener("pong", () => this._disarm());
+    hlEvents._onActivity = (): void => this.noteActivity();
     socket.addEventListener("open", () => this._start());
     socket.addEventListener("close", () => this._stop());
     socket.addEventListener("error", () => this._stop());
   }
 
+  /**
+   * Records inbound frame activity on the hot path with zero timer churn: updates the monotonic
+   * timestamp checked by the idle timer and disarms any pending pong deadline.
+   */
+  noteActivity(): void {
+    this._lastActivityAt = this._runtime.monotonicNow();
+    if (this._pongTimeout !== undefined) this._disarm();
+  }
+
   private _start(): void {
-    if (this._pingInterval) return;
-    this._pingInterval = this._runtime.setInterval(() => {
-      this._socket.send('{"method":"ping"}');
-      this._quota?.chargeSend();
-      // A half-open connection never answers: reconnect once a ping stays unanswered.
-      this._pongTimeout ??= this._runtime.setTimeout(() => this._socket.reconnect(), this._timeout);
-    }, this._interval);
+    if (this._active) return;
+    this._active = true;
+    this._lastActivityAt = this._runtime.monotonicNow();
+    this._armIdle(this._interval);
+  }
+
+  private _armIdle(delay: number): void {
+    this._idleTimer = this._runtime.setTimeout(() => this._onIdleCheck(), delay);
+  }
+
+  private _onIdleCheck(): void {
+    this._idleTimer = undefined;
+    const elapsed = this._runtime.monotonicNow() - this._lastActivityAt;
+    if (elapsed < this._interval) {
+      this._armIdle(this._interval - elapsed);
+      return;
+    }
+    this._socket.send('{"method":"ping"}');
+    this._quota?.chargeSend();
+    // A half-open connection never answers: reconnect once a ping stays unanswered.
+    this._pongTimeout ??= this._runtime.setTimeout(() => this._socket.reconnect(), this._timeout);
+    this._armIdle(this._interval);
   }
 
   private _stop(): void {
-    this._runtime.clearInterval(this._pingInterval);
-    this._pingInterval = undefined;
+    this._active = false;
+    this._runtime.clearTimeout(this._idleTimer);
+    this._idleTimer = undefined;
     this._disarm();
   }
 
